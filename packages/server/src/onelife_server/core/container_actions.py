@@ -1,0 +1,262 @@
+"""Pure action handlers for put, take, wear, unwear, mount, and dismount."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+
+import msgspec
+from onelife_schema import ServerObjectDef, TileAction
+
+from onelife_server.core.containers import (
+    can_mount_object,
+    can_put_in_container,
+    compute_effective_speed_mult,
+    resolve_wear_slot,
+    stretch_eta_on_put,
+    unstretch_eta_on_remove,
+)
+from onelife_server.core.step_kernel import (
+    AuditEventDelta,
+    ClothingChangedDelta,
+    HeldChangedDelta,
+    MountChangedDelta,
+    PlayerSnapshot,
+    TileChangedDelta,
+    TileSnapshot,
+)
+from onelife_server.core.transition_engine import DEFAULT_ACTION_AGE, can_pickup_ground_object
+from onelife_server.world.entities import CLOTHING_SLOT_ORDER
+
+
+def _aligned_etas(contained_ids: tuple[int, ...], etas: tuple[int, ...]) -> list[int]:
+    out = list(etas[: len(contained_ids)])
+    while len(out) < len(contained_ids):
+        out.append(0)
+    return out
+
+
+def apply_container_wear_mount_action(
+    *,
+    msg: TileAction,
+    p: PlayerSnapshot,
+    coord: tuple[int, int],
+    tile: TileSnapshot,
+    world_objects: Mapping[int, ServerObjectDef],
+    now_ms: int,
+    auto_decay_eta_fn: Callable[[int], int],
+    local_players: dict[int, PlayerSnapshot],
+    local_tiles: dict[tuple[int, int], TileSnapshot],
+    tile_changes: list[TileChangedDelta],
+    held_changes: list[HeldChangedDelta],
+    clothing_changes: list[ClothingChangedDelta],
+    mount_changes: list[MountChangedDelta],
+    audit_events: list[AuditEventDelta],
+) -> bool:
+    """Handle `put`, `take`, `wear`, `unwear`, `mount`, `dismount`; return True if handled."""
+    cur_obj = tile.object_id
+    if (
+        msg.action == "put"
+        and p.held_object_id > 0
+        and not p.held_contained_ids
+        and cur_obj > 0
+        and p.age >= DEFAULT_ACTION_AGE
+    ):
+        c_obj = world_objects.get(cur_obj)
+        i_obj = world_objects.get(p.held_object_id)
+        if c_obj is None or i_obj is None:
+            return True
+        if not can_put_in_container(
+            c_obj, i_obj, tile.contained_ids, container_id=cur_obj, item_id=p.held_object_id
+        ):
+            return True
+        raw_eta = (
+            p.held_decay_eta_ms if p.held_decay_eta_ms > 0 else auto_decay_eta_fn(p.held_object_id)
+        )
+        stretched_eta = stretch_eta_on_put(raw_eta, now_ms, c_obj.slot_time_stretch)
+        new_c_ids = (*tile.contained_ids, p.held_object_id)
+        new_c_etas = (
+            *_aligned_etas(tile.contained_ids, tile.contained_decay_etas_ms),
+            stretched_eta,
+        )
+        local_tiles[coord] = TileSnapshot(
+            cur_obj,
+            new_c_ids,
+            new_c_etas,
+            decay_eta_ms=tile.decay_eta_ms,
+            metadata_id=tile.metadata_id,
+            decay_time_stretch=tile.decay_time_stretch,
+        )
+        local_players[p.entity_id] = msgspec.structs.replace(
+            p,
+            held_object_id=0,
+            held_contained_ids=(),
+            held_contained_etas_ms=(),
+            held_decay_eta_ms=0,
+        )
+        tile_changes.append(
+            TileChangedDelta(
+                msg.x,
+                msg.y,
+                cur_obj,
+                decay_eta_ms=tile.decay_eta_ms,
+                decay_time_stretch=tile.decay_time_stretch,
+                contained_ids=new_c_ids,
+                contained_decay_etas_ms=new_c_etas,
+                metadata_id=tile.metadata_id,
+            )
+        )
+        held_changes.append(HeldChangedDelta(p.entity_id, 0))
+        audit_events.append(
+            AuditEventDelta("container_put", now_ms, p.entity_id, msg.x, msg.y, p.held_object_id)
+        )
+        return True
+
+    if msg.action == "take" and p.held_object_id == 0 and cur_obj > 0 and tile.contained_ids:
+        c_obj = world_objects.get(cur_obj)
+        if c_obj is None or c_obj.slots_locked or p.age < DEFAULT_ACTION_AGE:
+            return True
+        idx = (
+            msg.slot_index
+            if 0 <= msg.slot_index < len(tile.contained_ids)
+            else len(tile.contained_ids) - 1
+        )
+        taken_id = tile.contained_ids[idx]
+        if not can_pickup_ground_object(taken_id, p.age, world_objects):
+            return True
+        aligned_etas = _aligned_etas(tile.contained_ids, tile.contained_decay_etas_ms)
+        unstretched_eta = unstretch_eta_on_remove(
+            aligned_etas[idx], now_ms, c_obj.slot_time_stretch
+        )
+        new_c_ids = tile.contained_ids[:idx] + tile.contained_ids[idx + 1 :]
+        new_c_etas = tuple(aligned_etas[:idx] + aligned_etas[idx + 1 :])
+        local_tiles[coord] = TileSnapshot(
+            cur_obj,
+            new_c_ids,
+            new_c_etas,
+            decay_eta_ms=tile.decay_eta_ms,
+            metadata_id=tile.metadata_id,
+            decay_time_stretch=tile.decay_time_stretch,
+        )
+        local_players[p.entity_id] = msgspec.structs.replace(
+            p,
+            held_object_id=taken_id,
+            held_contained_ids=(),
+            held_contained_etas_ms=(),
+            held_decay_eta_ms=unstretched_eta,
+        )
+        tile_changes.append(
+            TileChangedDelta(
+                msg.x,
+                msg.y,
+                cur_obj,
+                decay_eta_ms=tile.decay_eta_ms,
+                decay_time_stretch=tile.decay_time_stretch,
+                contained_ids=new_c_ids,
+                contained_decay_etas_ms=new_c_etas,
+                metadata_id=tile.metadata_id,
+            )
+        )
+        held_changes.append(
+            HeldChangedDelta(p.entity_id, taken_id, new_held_decay_eta_ms=unstretched_eta)
+        )
+        audit_events.append(
+            AuditEventDelta("container_take", now_ms, p.entity_id, msg.x, msg.y, taken_id)
+        )
+        return True
+
+    if (
+        msg.action == "wear"
+        and p.held_object_id > 0
+        and not p.held_contained_ids
+        and p.age >= DEFAULT_ACTION_AGE
+    ):
+        item_obj = world_objects.get(p.held_object_id)
+        if item_obj is None:
+            return True
+        c_map = dict(p.clothing_slots)
+        slot_key = resolve_wear_slot(item_obj, c_map)
+        if slot_key is None:
+            return True
+        prev_worn = c_map.get(slot_key, 0)
+        c_map[slot_key] = p.held_object_id
+        ordered = tuple((k, c_map[k]) for k in CLOTHING_SLOT_ORDER if k in c_map)
+        new_mult = compute_effective_speed_mult(world_objects, c_map, p.mounted_object_id)
+        local_players[p.entity_id] = msgspec.structs.replace(
+            p,
+            held_object_id=prev_worn,
+            held_contained_ids=(),
+            held_contained_etas_ms=(),
+            held_decay_eta_ms=0,
+            clothing_slots=ordered,
+        )
+        held_changes.append(HeldChangedDelta(p.entity_id, prev_worn))
+        clothing_changes.append(ClothingChangedDelta(p.entity_id, ordered, new_mult))
+        audit_events.append(
+            AuditEventDelta("player_wear", now_ms, p.entity_id, p.x, p.y, item_obj.id)
+        )
+        return True
+
+    if msg.action == "unwear" and p.held_object_id == 0 and p.age >= DEFAULT_ACTION_AGE:
+        c_map = dict(p.clothing_slots)
+        if not c_map:
+            return True
+        slot_key = (
+            CLOTHING_SLOT_ORDER[msg.slot_index]
+            if 0 <= msg.slot_index < len(CLOTHING_SLOT_ORDER)
+            else next((k for k in CLOTHING_SLOT_ORDER if k in c_map), "")
+        )
+        if slot_key not in c_map:
+            return True
+        removed_oid = c_map.pop(slot_key)
+        ordered = tuple((k, c_map[k]) for k in CLOTHING_SLOT_ORDER if k in c_map)
+        new_mult = compute_effective_speed_mult(world_objects, c_map, p.mounted_object_id)
+        local_players[p.entity_id] = msgspec.structs.replace(
+            p,
+            held_object_id=removed_oid,
+            held_contained_ids=(),
+            held_contained_etas_ms=(),
+            held_decay_eta_ms=0,
+            clothing_slots=ordered,
+        )
+        held_changes.append(HeldChangedDelta(p.entity_id, removed_oid))
+        clothing_changes.append(ClothingChangedDelta(p.entity_id, ordered, new_mult))
+        audit_events.append(
+            AuditEventDelta("player_unwear", now_ms, p.entity_id, p.x, p.y, removed_oid)
+        )
+        return True
+
+    if (
+        msg.action == "mount"
+        and p.mounted_object_id == 0
+        and cur_obj > 0
+        and not tile.contained_ids
+        and p.age >= DEFAULT_ACTION_AGE
+    ):
+        m_obj = world_objects.get(cur_obj)
+        if m_obj is None or not can_mount_object(m_obj):
+            return True
+        c_map = dict(p.clothing_slots)
+        new_mult = compute_effective_speed_mult(world_objects, c_map, cur_obj)
+        local_tiles[coord] = TileSnapshot(object_id=0)
+        local_players[p.entity_id] = msgspec.structs.replace(p, mounted_object_id=cur_obj)
+        tile_changes.append(TileChangedDelta(msg.x, msg.y, 0))
+        mount_changes.append(MountChangedDelta(p.entity_id, cur_obj, new_mult))
+        audit_events.append(
+            AuditEventDelta("player_mount", now_ms, p.entity_id, msg.x, msg.y, cur_obj)
+        )
+        return True
+
+    if msg.action == "dismount" and p.mounted_object_id > 0 and cur_obj == 0:
+        dismount_id = p.mounted_object_id
+        c_map = dict(p.clothing_slots)
+        new_mult = compute_effective_speed_mult(world_objects, c_map, 0)
+        local_tiles[coord] = TileSnapshot(object_id=dismount_id)
+        local_players[p.entity_id] = msgspec.structs.replace(p, mounted_object_id=0)
+        tile_changes.append(TileChangedDelta(msg.x, msg.y, dismount_id))
+        mount_changes.append(MountChangedDelta(p.entity_id, 0, new_mult))
+        audit_events.append(
+            AuditEventDelta("player_dismount", now_ms, p.entity_id, msg.x, msg.y, dismount_id)
+        )
+        return True
+
+    return False
