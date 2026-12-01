@@ -1,14 +1,15 @@
-"""Lineage & birth/death state manager for Phase 2B-2 (Eve vs Baby spawning & grave IDs)."""
+"""Lineage, birth/death state manager, appearance randomization & kinship calculation."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
 import msgspec
-from onelife_schema import ServerObjectDef
+from onelife_schema import ServerObjectDef, ServerWorldBundle
 
 from onelife_server.core.physiology import compute_food_capacity
-from onelife_server.world.entities import PlayerEntity
+from onelife_server.world.biome_gen import get_biome
+from onelife_server.world.entities import DEFAULT_PLAYER_OBJECT_ID, PlayerEntity
 
 FERTILE_MIN_AGE: float = 14.0
 FERTILE_MAX_AGE: float = 40.0
@@ -17,6 +18,7 @@ MIN_MOTHER_FOOD: int = 2
 EVE_STARTING_AGE: float = 14.0
 BABY_STARTING_AGE: float = 0.0
 DEFAULT_GRAVE_OBJECT_ID: int = 87  # OneLifeData7/objects/87.txt (Fresh Grave, deathMarker=1)
+EVE_SPIRAL_STEP_TILES: int = 64
 
 
 class LineageBirthResult(msgspec.Struct, frozen=True):
@@ -31,15 +33,79 @@ class LineageBirthResult(msgspec.Struct, frozen=True):
     starting_age: float
     starting_food: int
     starting_max_food: int
+    object_id: int = DEFAULT_PLAYER_OBJECT_ID
+    ancestor_ids: tuple[int, ...] = ()
+
+
+def compute_kinship_label(
+    viewer: PlayerEntity,
+    target: PlayerEntity,
+    world_objects: Mapping[int, ServerObjectDef],
+) -> str:
+    """Compute maternal kinship relation of `target` from `viewer`'s perspective."""
+    if viewer.entity_id == target.entity_id:
+        return "自己"
+    t_obj = world_objects.get(target.object_id)
+    is_male = t_obj.male if t_obj is not None else False
+    if viewer.mother_entity_id == target.entity_id:
+        return "母亲"
+    if target.mother_entity_id == viewer.entity_id:
+        return "儿子" if is_male else "女儿"
+    if (
+        viewer.mother_entity_id is not None
+        and viewer.mother_entity_id == target.mother_entity_id
+    ):
+        return "兄弟" if is_male else "姐妹"
+    if len(viewer.ancestor_ids) >= 2 and viewer.ancestor_ids[1] == target.entity_id:
+        return "外祖母"
+    if len(target.ancestor_ids) >= 2 and target.ancestor_ids[1] == viewer.entity_id:
+        return "外孙" if is_male else "外孙女"
+    if (
+        len(viewer.ancestor_ids) >= 2
+        and target.mother_entity_id is not None
+        and target.mother_entity_id == viewer.ancestor_ids[1]
+    ):
+        return "舅父" if is_male else "姨母"
+    if (
+        len(target.ancestor_ids) >= 2
+        and viewer.mother_entity_id is not None
+        and viewer.mother_entity_id == target.ancestor_ids[1]
+    ):
+        return "外甥" if is_male else "外甥女"
+    if (
+        viewer.lineage_eve_id > 0
+        and viewer.lineage_eve_id == target.lineage_eve_id
+    ):
+        return "同族亲戚"
+    return ""
 
 
 class LineageManager:
-    """Tracks fertile mothers, birth cooldowns, Eve lineage IDs, and grave object ID."""
+    """Tracks fertile mothers, birth cooldowns, Eve spiral placement, and appearance pools."""
 
-    def __init__(self, world_objects: Mapping[int, ServerObjectDef]) -> None:
+    def __init__(
+        self,
+        world_objects: Mapping[int, ServerObjectDef],
+        *,
+        world_bundle: ServerWorldBundle | None = None,
+        world_seed: int = 0x5F3759DF,
+    ) -> None:
         self._world_objects = world_objects
+        self._world_bundle = world_bundle
+        self._world_seed = world_seed
         self._last_birth_ms: dict[int, int] = {}
         self._grave_object_id = self._resolve_grave_object_id(world_objects)
+        self._eve_spawn_count: int = 0
+
+        self._female_pool: list[int] = []
+        self._all_pool: list[int] = []
+        self._pool_by_race: dict[int, list[int]] = {}
+        for oid, obj in sorted(world_objects.items()):
+            if obj.is_person and not obj.person_no_spawn and not obj.is_use_dummy:
+                self._all_pool.append(oid)
+                self._pool_by_race.setdefault(obj.race, []).append(oid)
+                if not obj.male:
+                    self._female_pool.append(oid)
 
     @property
     def grave_object_id(self) -> int:
@@ -54,30 +120,69 @@ class LineageManager:
                 return oid
         return DEFAULT_GRAVE_OBJECT_ID
 
+    def _pick_eve_object_id(self, seed_idx: int) -> int:
+        if self._female_pool:
+            return self._female_pool[seed_idx % len(self._female_pool)]
+        return DEFAULT_PLAYER_OBJECT_ID
+
+    def _pick_baby_object_id(self, mother_object_id: int, seed_idx: int) -> int:
+        m_obj = self._world_objects.get(mother_object_id)
+        if m_obj is not None and m_obj.race in self._pool_by_race:
+            race_pool = self._pool_by_race[m_obj.race]
+            if race_pool:
+                return race_pool[seed_idx % len(race_pool)]
+        if self._all_pool:
+            return self._all_pool[seed_idx % len(self._all_pool)]
+        return DEFAULT_PLAYER_OBJECT_ID
+
+    def _pick_eve_spawn_coord(
+        self, *, cursed: bool = False, curse_score: int = 0
+    ) -> tuple[int, int]:
+        if cursed:
+            return (-2048 - max(1, curse_score) * 64, 0)
+        idx = self._eve_spawn_count
+        if idx == 0:
+            return (0, 0)
+        # Expand westward and along a gentle spiral, preferring temperate biomes
+        for attempt in range(16):
+            step = idx + attempt
+            cand_x = -step * EVE_SPIRAL_STEP_TILES
+            cand_y = ((step % 5) - 2) * 32
+            if self._world_bundle is None or not self._world_bundle.ground_heat:
+                return (cand_x, cand_y)
+            biome = get_biome(cand_x, cand_y, self._world_seed, self._world_bundle)
+            heat = self._world_bundle.ground_heat.get(biome, 0.0)
+            if abs(heat) <= 0.35:
+                return (cand_x, cand_y)
+        return (-idx * EVE_SPIRAL_STEP_TILES, 0)
+
     def assign_birth(
         self,
         live_entities: Iterable[PlayerEntity],
         now_ms: int,
         *,
         next_entity_id: int = 0,
+        cursed: bool = False,
+        curse_score: int = 0,
     ) -> LineageBirthResult:
         """Select an eligible fertile mother or spawn a new Eve (`server.cpp:4375-4380`).
 
         Does NOT mutate mother cooldown until `commit_birth()` is called after persistence.
         """
         eligible: list[PlayerEntity] = []
-        for ent in live_entities:
-            obj = self._world_objects.get(ent.object_id)
-            if obj is not None and obj.male:
-                continue
-            if not (FERTILE_MIN_AGE <= ent.age <= FERTILE_MAX_AGE):
-                continue
-            if ent.food < MIN_MOTHER_FOOD:
-                continue
-            last_ms = self._last_birth_ms.get(ent.entity_id)
-            if last_ms is not None and (now_ms - last_ms) < BIRTH_COOLDOWN_MS:
-                continue
-            eligible.append(ent)
+        if not cursed:
+            for ent in live_entities:
+                obj = self._world_objects.get(ent.object_id)
+                if obj is not None and obj.male:
+                    continue
+                if not (FERTILE_MIN_AGE <= ent.age <= FERTILE_MAX_AGE):
+                    continue
+                if ent.food < MIN_MOTHER_FOOD:
+                    continue
+                last_ms = self._last_birth_ms.get(ent.entity_id)
+                if last_ms is not None and (now_ms - last_ms) < BIRTH_COOLDOWN_MS:
+                    continue
+                eligible.append(ent)
 
         if eligible:
             mother = min(
@@ -85,6 +190,10 @@ class LineageManager:
                 key=lambda e: (self._last_birth_ms.get(e.entity_id, -1), e.entity_id),
             )
             cap = compute_food_capacity(BABY_STARTING_AGE)
+            baby_oid = self._pick_baby_object_id(
+                mother.object_id, next_entity_id ^ (now_ms // 1000)
+            )
+            ancestors = (mother.entity_id, *mother.ancestor_ids[:7])
             return LineageBirthResult(
                 is_eve=False,
                 mother_entity_id=mother.entity_id,
@@ -99,25 +208,35 @@ class LineageManager:
                 starting_age=BABY_STARTING_AGE,
                 starting_food=cap,
                 starting_max_food=cap,
+                object_id=baby_oid,
+                ancestor_ids=ancestors,
             )
 
         cap = compute_food_capacity(EVE_STARTING_AGE)
+        bx, by = self._pick_eve_spawn_coord(cursed=cursed, curse_score=curse_score)
+        eve_oid = self._pick_eve_object_id(self._eve_spawn_count + next_entity_id)
         return LineageBirthResult(
             is_eve=True,
             mother_entity_id=None,
             mother_name="",
-            birth_x=0,
-            birth_y=0,
+            birth_x=bx,
+            birth_y=by,
             lineage_eve_id=next_entity_id,
             starting_age=EVE_STARTING_AGE,
             starting_food=cap,
             starting_max_food=cap,
+            object_id=eve_oid,
+            ancestor_ids=(),
         )
 
-    def commit_birth(self, mother_entity_id: int | None, now_ms: int) -> None:
-        """Commit mother's birth cooldown after birth event has been durably accepted."""
+    def commit_birth(
+        self, mother_entity_id: int | None, now_ms: int, *, is_eve: bool = False
+    ) -> None:
+        """Commit mother's birth cooldown or increment Eve spawn counter after persistence."""
         if mother_entity_id is not None:
             self._last_birth_ms[mother_entity_id] = now_ms
+        elif is_eve:
+            self._eve_spawn_count += 1
 
     def clear_entity(self, entity_id: int) -> None:
         self._last_birth_ms.pop(entity_id, None)

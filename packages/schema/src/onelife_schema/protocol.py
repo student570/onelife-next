@@ -42,6 +42,10 @@ class EntityDelta(msgspec.Struct, frozen=True):
     cursed: bool = False
     mounted_object_id: int = 0
     held_contained_ids: tuple[int, ...] = ()
+    bleeding: bool = False
+    emote: str = ""
+    held_player_id: int = 0
+    carried_by_entity_id: int = 0
 
 
 class SocialBondInfo(msgspec.Struct, frozen=True):
@@ -149,6 +153,11 @@ class PlayerStatsUpdate(msgspec.Struct, tag_field="t", tag="stats_update", froze
     yum_bonus: int
     last_ate_id: int = 0
     craving_id: int = 0
+    home_x: int = 0
+    home_y: int = 0
+    has_home: bool = False
+    bleeding: bool = False
+    dying: bool = False
 
 
 class SoulAwaken(msgspec.Struct, tag_field="t", tag="soul_awaken", frozen=True):

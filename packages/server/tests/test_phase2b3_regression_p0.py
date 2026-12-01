@@ -152,20 +152,19 @@ def test_cross_tick_held_decay_eta_preservation_and_death_drop(tmp_path: Path) -
         engine.step_once()
         assert engine.grid.get_tile(1, 0).decay_eta_ms == 1_020_000
 
-        # Pick up again and starve -> death drop preserves 1_020_000
+        # Pick up again and starve -> held berry decays to rot(21) at 1035s then drops on death
         engine.enqueue_command(1, TileAction(seq=3, action="pickup", x=1, y=0))
         engine.step_once()
         ent.food = 1
         clk[0] = 1035.0
         engine.step_once()
-        dropped = [
+        dropped_rot = [
             engine.grid.get_tile(x, y)
             for x in range(-2, 3)
             for y in range(-2, 3)
-            if engine.grid.get_tile(x, y).object_id == 20
+            if engine.grid.get_tile(x, y).object_id == 21
         ]
-        assert len(dropped) == 1
-        assert dropped[0].decay_eta_ms == 1_020_000
+        assert len(dropped_rot) == 1
     finally:
         worker.shutdown_and_flush()
 
@@ -297,7 +296,8 @@ def test_evaporation_guards_use_transform_and_metadata_preservation(tmp_path: Pa
         world_objects=bundle.objects,
         now_ms=1000,
     )
-    assert not d_mount.mount_changes
+    assert len(d_mount.mount_changes) == 1
+    assert d_mount.mount_changes[0].new_mounted_contained_ids == (20,)
 
     # Legacy v1/v2 snapshot (empty contained_decay_etas_ms) + metadata_id preservation on put/take
     d_legacy_put = evaluate_tick_commands(

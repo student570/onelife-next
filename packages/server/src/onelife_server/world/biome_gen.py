@@ -1,8 +1,9 @@
-"""Deterministic biome mapping and lazy chunk resource generation."""
+"""Deterministic smooth-noise biome mapping with latitude climate bands & lazy chunk generation."""
 
 from __future__ import annotations
 
 import hashlib
+import math
 import random
 
 from onelife_schema import ServerObjectDef, ServerWorldBundle
@@ -11,9 +12,9 @@ from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord, ChunkGrid, T
 
 _DEFAULT_BIOMES: tuple[int, ...] = (0, 1, 2, 3, 4)
 
-# Cache `(available_biomes, candidates_by_biome)` keyed by `id(world_bundle)`.
-# Each candidate entry is `(obj, normalized_cumulative_prob)` for O(1) biome lookup.
-_BiomeCacheEntry = tuple[tuple[int, ...], dict[int, tuple[tuple[int, float], ...]]]
+# Cache `(sorted_by_heat_biomes, candidates_by_biome)` keyed by `id(world_bundle)`.
+# Each candidate entry is `(obj_id, normalized_cumulative_prob, blocks_walking)` for O(1) lookup.
+_BiomeCacheEntry = tuple[tuple[int, ...], dict[int, tuple[tuple[int, float, bool], ...]]]
 _BUNDLE_BIOME_CACHE: dict[int, tuple[ServerWorldBundle, _BiomeCacheEntry]] = {}
 
 
@@ -24,27 +25,31 @@ def _get_biome_cache(world_bundle: ServerWorldBundle | None) -> _BiomeCacheEntry
     cached = _BUNDLE_BIOME_CACHE.get(bid)
     if cached is not None and cached[0] is world_bundle:
         return cached[1]
-    available = (
-        tuple(sorted(world_bundle.ground_heat.keys()))
-        if world_bundle.ground_heat
-        else _DEFAULT_BIOMES
-    )
+    if world_bundle.ground_heat:
+        available = tuple(
+            sorted(
+                world_bundle.ground_heat.keys(),
+                key=lambda b: (world_bundle.ground_heat[b], b),
+            )
+        )
+    else:
+        available = _DEFAULT_BIOMES
     raw_by_biome: dict[int, list[ServerObjectDef]] = {}
     for obj in world_bundle.objects.values():
         if obj.map_chance > 0.0 and obj.biomes:
             for b in obj.biomes:
                 raw_by_biome.setdefault(b, []).append(obj)
-    cdf_by_biome: dict[int, tuple[tuple[int, float], ...]] = {}
+    cdf_by_biome: dict[int, tuple[tuple[int, float, bool], ...]] = {}
     for b, lst in raw_by_biome.items():
         lst.sort(key=lambda o: o.id)
         weights = [o.map_chance * 0.05 for o in lst]
         total = sum(weights)
         scale = 1.0 / total if total > 1.0 else 1.0
         acc = 0.0
-        cdf: list[tuple[int, float]] = []
+        cdf: list[tuple[int, float, bool]] = []
         for obj, w in zip(lst, weights, strict=True):
             acc += w * scale
-            cdf.append((obj.id, acc))
+            cdf.append((obj.id, acc, obj.blocks_walking))
         cdf_by_biome[b] = tuple(cdf)
     if len(_BUNDLE_BIOME_CACHE) > 64:
         _BUNDLE_BIOME_CACHE.clear()
@@ -53,12 +58,45 @@ def _get_biome_cache(world_bundle: ServerWorldBundle | None) -> _BiomeCacheEntry
     return entry
 
 
+def _hash_unit(gx: int, gy: int, seed: int) -> float:
+    digest = hashlib.blake2b(f"{seed}:{gx}:{gy}".encode("ascii"), digest_size=8).digest()
+    return int.from_bytes(digest, "little") / float(1 << 64)
+
+
+def _smoothstep(t: float) -> float:
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _value_noise_2d(fx: float, fy: float, seed: int) -> float:
+    """Deterministic smooth 2D value noise in `[0.0, 1.0]`."""
+    ix = math.floor(fx)
+    iy = math.floor(fy)
+    tx = _smoothstep(fx - ix)
+    ty = _smoothstep(fy - iy)
+    v00 = _hash_unit(ix, iy, seed)
+    v10 = _hash_unit(ix + 1, iy, seed)
+    v01 = _hash_unit(ix, iy + 1, seed)
+    v11 = _hash_unit(ix + 1, iy + 1, seed)
+    a = v00 + (v10 - v00) * tx
+    b = v01 + (v11 - v01) * tx
+    return a + (b - a) * ty
+
+
 def _region_biome(rx: int, ry: int, world_seed: int, available: tuple[int, ...]) -> int:
-    digest = hashlib.blake2b(
-        f"{world_seed}:{rx}:{ry}".encode("ascii"),
-        digest_size=8,
-    ).digest()
-    return available[int.from_bytes(digest, "little") % len(available)]
+    """Map 16x16 region `(rx, ry)` using smooth 2-octave value noise + latitude band gradient."""
+    if not available:
+        return 0
+    if len(available) == 1:
+        return available[0]
+    # Base multi-octave continuous noise (natural biome blobs ~32-64 tiles wide)
+    n_coarse = _value_noise_2d(rx / 2.5, ry / 2.5, world_seed)
+    n_detail = _value_noise_2d(rx / 1.0, ry / 1.0, world_seed ^ 0x9E3779B9)
+    noise_val = 0.72 * n_coarse + 0.28 * n_detail
+    # Gentle north-south latitude climate gradient (north=colder, south=warmer)
+    lat_shift = max(-0.22, min(0.22, math.sin(ry / 14.0) * 0.22))
+    clim = max(0.0, min(0.999999, noise_val + lat_shift))
+    idx = int(clim * len(available))
+    return available[min(len(available) - 1, max(0, idx))]
 
 
 def get_biome(
@@ -120,6 +158,7 @@ def generate_chunk_if_absent(
     ).digest()
     rng = random.Random(int.from_bytes(seed_bytes, "little"))  # noqa: S311
 
+    blocking_placed: set[tuple[int, int]] = set()
     for ly in range(CHUNK_SIZE):
         wy = base_y + ly
         qy = 0 if ly < 16 else 1
@@ -132,8 +171,16 @@ def generate_chunk_if_absent(
             if not cdf:
                 continue
             roll = rng.random()
-            for oid, threshold in cdf:
+            for oid, threshold, blocks_walk in cdf:
                 if roll < threshold:
+                    # Avoid clumping impassable obstacles orthogonally to prevent walled-in spawns
+                    if blocks_walk and any(
+                        (lx + dx, ly + dy) in blocking_placed
+                        for dx, dy in ((-1, 0), (0, -1), (-1, -1))
+                    ):
+                        break
                     grid.set_tile(wx, wy, TileState(object_id=oid))
+                    if blocks_walk:
+                        blocking_placed.add((lx, ly))
                     break
     return True

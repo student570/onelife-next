@@ -270,7 +270,7 @@ def test_phase2b3_e2e_biome_clothing_container_and_cold_restart(tmp_path: Path) 
         snap0 = msgspec.msgpack.decode(row0[0], type=ChunkSnapshot)
         tile_map = {(t[0], t[1]): t for t in snap0.tiles}
         assert (1, 0) in tile_map
-        _, _, oid, contained, _, _, _, c_etas = tile_map[(1, 0)]
+        _, _, oid, contained, _, _, _, c_etas, _ = tile_map[(1, 0)]
         assert oid == 10
         assert contained == (20,)
         assert len(c_etas) == 1

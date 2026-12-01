@@ -1,4 +1,4 @@
-"""Soul visibility (age >= 18.0), I AM self-naming gate, and life_history audit records."""
+"""Soul visibility (age >= 18.0), I AM/YOU ARE naming, age speech cap & life_history records."""
 
 from __future__ import annotations
 
@@ -20,6 +20,23 @@ class LifeHistoryRecord(msgspec.Struct, frozen=True):
     death_y: int
     lineage_eve_id: int
     ts_ms: int
+
+
+def max_speech_length_for_age(age: float) -> int:
+    """Return OHOL age-gated maximum speech character count (0y -> 1 char, scaling up to 512)."""
+    if age < 1.0:
+        return 1
+    if age < 2.0:
+        return 2
+    if age < 3.0:
+        return 4
+    if age < 4.0:
+        return 8
+    if age < 6.0:
+        return 20
+    if age < 10.0:
+        return 64
+    return 512
 
 
 def check_soul_awakening(
@@ -77,7 +94,7 @@ def handle_say_or_self_name(
     entities: EntityTable,
     per_session: dict[int, list[bytes]],
 ) -> bool:
-    """Handle `I AM` / `YOU ARE` naming or `ChatEvent`; returns True if entity dirty."""
+    """Handle `I AM` / `YOU ARE` naming or age-capped `ChatEvent`; returns True if entity dirty."""
     cleaned = text.replace("\r", " ").replace("\n", " ").strip()[:512]
     if not cleaned:
         return False
@@ -135,10 +152,11 @@ def handle_say_or_self_name(
             per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(warn))
             return False
 
+    spoken = cleaned[: max_speech_length_for_age(speaker.age)]
     evt = ChatEvent(
         speaker_entity_id=speaker.entity_id,
         speaker_name=_display_name(speaker),
-        text=cleaned,
+        text=spoken,
     )
     raw = msgspec.msgpack.encode(evt)
     for sid in entities.session_ids():

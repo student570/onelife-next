@@ -186,3 +186,10 @@ class DecayTimingWheel:
                     )
                     restored += 1
         return restored
+
+    def has_timers_in_chunk(self, coord: tuple[int, int]) -> bool:
+        """Return True if any active timer resides within 32x32 chunk `coord`."""
+        cx, cy = coord
+        x0, x1 = cx * 32, cx * 32 + 32
+        y0, y1 = cy * 32, cy * 32 + 32
+        return any(x0 <= x < x1 and y0 <= y < y1 for (x, y, _slot) in self._active)

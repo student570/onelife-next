@@ -6,6 +6,7 @@ import hmac
 import json
 import time
 from collections.abc import Callable
+from typing import cast
 
 import anyio
 import h11
@@ -36,15 +37,30 @@ class InternalAdminServer:
         persistence: PersistenceWorker,
         status_provider: Callable[[], AdminStatusSnapshot],
         account_store: AccountStore | None = None,
+        kick_account_fn: Callable[[str, str | None], None] | None = None,
     ) -> None:
         self._host = validate_loopback_host(host)
         self._port = port
         self._admin_token = admin_token
         self._persistence = persistence
         self._status_provider = status_provider
+        loaded_modules: list[dict[str, object]] = []
+        raw_mods_json = persistence.load_world_meta().get("portal_modules", "")
+        if raw_mods_json:
+            try:
+                parsed_mods: object = json.loads(raw_mods_json)
+                if isinstance(parsed_mods, list):
+                    for m in cast(list[object], parsed_mods):
+                        if isinstance(m, dict):
+                            m_dict = cast(dict[object, object], m)
+                            loaded_modules.append({str(k): v for k, v in m_dict.items()})
+            except json.JSONDecodeError:
+                pass
         self._route_ctx = AdminRouteContext(
             account_store=account_store if account_store is not None else AccountStore(),
             persistence=persistence,
+            portal_modules=loaded_modules,
+            kick_account_fn=kick_account_fn,
         )
         self._log = get_logger("internal_admin")
         self.bound_port: int = port

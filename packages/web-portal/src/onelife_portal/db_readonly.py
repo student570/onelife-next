@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import cast
 
@@ -35,6 +36,7 @@ class ReadOnlyPortalDB:
     def __init__(self, db_path: Path, *, backup_status_path: Path | None = None) -> None:
         self._db_path = db_path
         self._backup_status_path = backup_status_path
+        self._lb_cache: dict[int, tuple[float, dict[str, object]]] = {}
 
     def connect_ro(self) -> sqlite3.Connection | None:
         if not self._db_path.is_file():
@@ -70,8 +72,14 @@ class ReadOnlyPortalDB:
                 out.append((int(seq), int(ts_ms), {str(k): v for k, v in raw_map.items()}))
         return out
 
-    def get_leaderboards(self, *, limit: int = 20) -> dict[str, object]:
+    def get_leaderboards(
+        self, *, limit: int = 20, cache_ttl_sec: float = 5.0
+    ) -> dict[str, object]:
         capped = max(1, min(limit, MAX_LEADERBOARD_LIMIT))
+        now_m = time.monotonic()
+        cached = self._lb_cache.get(capped)
+        if cache_ttl_sec > 0.0 and cached is not None and (now_m - cached[0]) < cache_ttl_sec:
+            return cached[1]
         life_rows = self._read_events("life_history")
         rel_rows = self._read_events("relation_history")
 

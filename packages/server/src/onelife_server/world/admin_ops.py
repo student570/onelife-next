@@ -16,6 +16,7 @@ from onelife_schema import (
 )
 
 from onelife_server.auth.account_store import AccountStore
+from onelife_server.core.physiology import compute_food_capacity
 from onelife_server.persistence.sqlite_writer import AppendEvent
 from onelife_server.world.biome_gen import generate_chunk_if_absent
 from onelife_server.world.chunk_grid import ChunkGrid, world_to_chunk
@@ -129,7 +130,9 @@ def handle_admin_command(
         timing_wheel.cancel_all_slots(tx, ty)
         schedule_tile_fn(tx, ty, oid, now_ms)
         cc, _ = world_to_chunk(tx, ty)
-        changed_tiles_by_chunk.setdefault(cc, []).append(TileDelta(x=tx, y=ty, object_id=oid))
+        changed_tiles_by_chunk.setdefault(cc, []).append(
+            TileDelta(x=tx, y=ty, object_id=oid, floor_id=grid.get_tile(tx, ty).floor_id)
+        )
         _reply(True, f"Spawned {oid} at ({tx}, {ty})")
     elif cmd == "/age":
         if len(args) < 1:
@@ -144,8 +147,11 @@ def handle_admin_command(
             _reply(False, "Age must be finite and in [0, 120]")
             return False, ()
         actor.age = new_age
+        actor.max_food = compute_food_capacity(new_age)
+        actor.food = min(actor.food, actor.max_food)
         dirty = True
-        _reply(True, f"Age set to {actor.age}")
+        warn = " (warning: age >= 60 triggers old_age death)" if new_age >= 60.0 else ""
+        _reply(True, f"Age set to {actor.age} (max_food={actor.max_food}){warn}")
     elif cmd == "/heal":
         actor.food = actor.max_food
         _reply(True, f"Healed to {actor.food}/{actor.max_food}")

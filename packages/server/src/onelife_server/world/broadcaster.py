@@ -1,4 +1,4 @@
-"""AOI chunk delta & entity delta broadcast builder (with same-tick deduplication)."""
+"""AOI chunk delta & AOI-culled entity delta broadcast builder (with 64KiB frame guard)."""
 
 from __future__ import annotations
 
@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import msgspec
-from onelife_schema import ChunkDeltaBatch, EntityDeltaBatch, TileDelta
+from onelife_schema import ChunkDeltaBatch, EntityDelta, EntityDeltaBatch, TileDelta
 
-from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
+from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.entities import EntityTable
+
+MAX_ENTITY_BATCH_BYTES: int = 60_000
 
 
 @dataclass(frozen=True)
@@ -19,6 +21,36 @@ class TickBroadcast:
     per_session_packets: dict[int, list[bytes]]
     tick_number: int
     disconnect_session_ids: tuple[int, ...] = ()
+
+
+def _encode_entity_batches_bounded(
+    tick_number: int,
+    deltas: list[EntityDelta],
+    removed_ids: tuple[int, ...],
+) -> list[bytes]:
+    """Encode EntityDeltaBatch split under 60KiB so frames never exceed the 64KiB WS limit."""
+    if not deltas and not removed_ids:
+        return []
+    full = msgspec.msgpack.encode(
+        EntityDeltaBatch(
+            server_tick=tick_number,
+            entities=tuple(deltas),
+            removed_ids=removed_ids,
+        )
+    )
+    if len(full) <= MAX_ENTITY_BATCH_BYTES or len(deltas) <= 1:
+        return [full]
+    out: list[bytes] = []
+    chunk_size = max(1, len(deltas) // ((len(full) // MAX_ENTITY_BATCH_BYTES) + 1))
+    for i in range(0, len(deltas), chunk_size):
+        sub = tuple(deltas[i : i + chunk_size])
+        rem = removed_ids if i == 0 else ()
+        out.append(
+            msgspec.msgpack.encode(
+                EntityDeltaBatch(server_tick=tick_number, entities=sub, removed_ids=rem)
+            )
+        )
+    return out
 
 
 def build_tick_broadcast(
@@ -32,15 +64,13 @@ def build_tick_broadcast(
     per_session: dict[int, list[bytes]],
     disconnect_session_ids: tuple[int, ...] = (),
 ) -> TickBroadcast:
-    """Assemble per-session AOI ChunkDeltaBatch & EntityDeltaBatch packets."""
-    ent_batch_bytes: bytes | None = None
-    if entity_dirty and (entities.count() > 0 or removed_ids):
-        ent_batch = EntityDeltaBatch(
-            server_tick=tick_number,
-            entities=tuple(e.to_delta() for e in entities.all_entities()),
-            removed_ids=removed_ids,
-        )
-        ent_batch_bytes = msgspec.msgpack.encode(ent_batch)
+    """Assemble per-session AOI ChunkDeltaBatch & AOI-filtered EntityDeltaBatch packets."""
+    all_ents = entities.all_entities()
+    deltas_by_eid: dict[int, EntityDelta] = {}
+    chunk_by_eid: dict[int, ChunkCoord] = {}
+    for e in all_ents:
+        chunk_by_eid[e.entity_id] = world_to_chunk(e.x, e.y)[0]
+    removed_set = set(removed_ids)
 
     for sid in entities.session_ids():
         ent = entities.get_by_session(sid)
@@ -60,8 +90,31 @@ def build_tick_broadcast(
                         ChunkDeltaBatch(chunk_x=coord[0], chunk_y=coord[1], tiles=tuple(tile_list))
                     )
                 )
-        if ent_batch_bytes is not None:
-            packets.append(ent_batch_bytes)
+
+        # AOI-culled entity visibility: always include self + entities in 3x3 AOI chunks
+        visible_now: set[int] = set()
+        visible_deltas: list[EntityDelta] = []
+        for other in all_ents:
+            if (
+                other.entity_id == ent.entity_id
+                or ent.vog_enabled
+                or chunk_by_eid[other.entity_id] in desired_aoi
+            ):
+                visible_now.add(other.entity_id)
+                d = deltas_by_eid.get(other.entity_id)
+                if d is None:
+                    d = other.to_delta()
+                    deltas_by_eid[other.entity_id] = d
+                visible_deltas.append(d)
+
+        prev_vis = ent.visible_entity_ids
+        left_ids = tuple(sorted((prev_vis - visible_now) | removed_set))
+        entered_ids = visible_now - prev_vis
+        ent.visible_entity_ids = visible_now
+
+        if entity_dirty or entered_ids or left_ids:
+            packets.extend(_encode_entity_batches_bounded(tick_number, visible_deltas, left_ids))
+
         if not packets:
             per_session.pop(sid, None)
 

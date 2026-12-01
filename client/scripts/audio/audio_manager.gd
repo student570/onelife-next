@@ -3,6 +3,7 @@ extends Node
 ## Lightweight runtime audio manager loading WAV/OGG via FileAccess with pooling, mute, throttle, and negative cache.
 ## Degrades safely in headless mode or when audio files are missing.
 
+const SettingsScript = preload("res://scripts/settings.gd")
 const POOL_SIZE: int = 8
 const THROTTLE_MS: int = 60
 
@@ -50,7 +51,9 @@ func is_headless() -> bool:
 
 
 func play_sound(sound_id: int, volume: float = 1.0) -> bool:
-	if muted or sound_id <= 0:
+	var cfg_muted: bool = SettingsScript.get_int("soundEffectsOff", 0) == 1
+	var master_vol: float = clampf(SettingsScript.get_float("soundEffectsLoudness", 1.0), 0.0, 1.0)
+	if muted or cfg_muted or master_vol <= 0.001 or sound_id <= 0:
 		return false
 	var now: int = Time.get_ticks_msec()
 	if _last_played_ms.has(sound_id):
@@ -68,14 +71,14 @@ func play_sound(sound_id: int, volume: float = 1.0) -> bool:
 	var player: AudioStreamPlayer = _pool[_next_player]
 	_next_player = (_next_player + 1) % _pool.size()
 	player.stream = stream
-	player.volume_db = linear_to_db(clampf(volume, 0.001, 1.0))
+	player.volume_db = linear_to_db(clampf(volume * master_vol, 0.001, 1.0))
 	player.play()
 	return true
 
 
-func play_sound_spec(spec: String) -> bool:
+func play_sound_spec(spec: String, volume_scale: float = 1.0) -> bool:
 	var trimmed: String = spec.strip_edges()
-	if trimmed == "":
+	if trimmed == "" or volume_scale <= 0.01:
 		return false
 	var normalized: String = trimmed.replace(",", " ").replace("#", " ")
 	var tokens: PackedStringArray = normalized.split(" ", false)
@@ -92,9 +95,22 @@ func play_sound_spec(spec: String) -> bool:
 		var vol: float = 1.0
 		if parts.size() >= 2 and parts[1].is_valid_float():
 			vol = float(parts[1])
-		if play_sound(sid, vol):
+		if play_sound(sid, clampf(vol * volume_scale, 0.001, 1.0)):
 			return true
 	return false
+
+
+func play_sound_spec_at(
+	spec: String,
+	source_tile: Vector2i,
+	listener_tile: Vector2i,
+	max_hear_tiles: float = 14.0,
+) -> bool:
+	var dist: float = Vector2(source_tile - listener_tile).length()
+	if dist >= max_hear_tiles:
+		return false
+	var atten: float = clampf(1.0 - (dist / maxf(1.0, max_hear_tiles)), 0.05, 1.0)
+	return play_sound_spec(spec, atten * atten)
 
 
 func load_sound_stream(sound_id: int) -> AudioStream:

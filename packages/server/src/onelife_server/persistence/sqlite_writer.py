@@ -66,16 +66,24 @@ class PersistenceWorker:
         append_high_watermark: int = 3584,
         flush_interval_sec: float = 0.2,
         checkpoint_every_batches: int = 25,
+        eager_load_chunks: bool = True,
     ) -> None:
         self._db_path = db_path
         self._append_capacity = append_capacity
         self._append_high_watermark = append_high_watermark
         self._flush_interval_sec = flush_interval_sec
         self._checkpoint_every_batches = max(1, checkpoint_every_batches)
+        self._eager_load_chunks = eager_load_chunks
         self._log = get_logger("persistence")
 
         self._dirty_lock = threading.Lock()
         self._dirty_chunks: dict[ChunkCoord, bytes] = {}
+        self._dirty_metadata: dict[int, str] = {}
+        self._dirty_curses: dict[tuple[str, str], bool] = {}
+        self._dirty_world_meta: dict[str, str] = {}
+        self._initial_metadata: dict[int, str] = {}
+        self._initial_curses: list[tuple[str, str]] = []
+        self._initial_world_meta: dict[str, str] = {}
 
         self._append_lock = threading.Lock()
         self._append_queue: deque[AppendEvent] = deque()
@@ -148,6 +156,48 @@ class PersistenceWorker:
         self._started = True
         return dict(self._initial_chunks)
 
+    def load_advanced_state(self) -> tuple[dict[int, str], list[tuple[str, str]]]:
+        """Return persisted `(metadata_texts, [(target_key, giver_key), ...])` loaded at startup."""
+        return dict(self._initial_metadata), list(self._initial_curses)
+
+    def load_chunk_on_demand(self, coord: ChunkCoord) -> bytes | None:
+        """Read a single persisted chunk from SQLite (or pending dirty buffer) on demand."""
+        with self._dirty_lock:
+            if coord in self._dirty_chunks:
+                return self._dirty_chunks[coord]
+        if not self._db_path.exists():
+            return None
+        conn = sqlite3.connect(f"file:{self._db_path}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT payload FROM chunks WHERE cx = ? AND cy = ?",
+                (coord[0], coord[1]),
+            ).fetchone()
+            return bytes(row[0]) if row is not None else None
+        finally:
+            conn.close()
+
+    def enqueue_metadata_text(self, metadata_id: int, text: str) -> None:
+        self._require_healthy_for_write("enqueue_metadata_text")
+        with self._dirty_lock:
+            self._dirty_metadata[metadata_id] = text
+        self._wake_event.set()
+
+    def load_world_meta(self) -> dict[str, str]:
+        return dict(self._initial_world_meta)
+
+    def enqueue_world_meta(self, key: str, value: str) -> None:
+        self._require_healthy_for_write("enqueue_world_meta")
+        with self._dirty_lock:
+            self._dirty_world_meta[key] = value
+        self._wake_event.set()
+
+    def enqueue_curse_change(self, target_key: str, giver_key: str, active: bool) -> None:
+        self._require_healthy_for_write("enqueue_curse_change")
+        with self._dirty_lock:
+            self._dirty_curses[(target_key, giver_key)] = active
+        self._wake_event.set()
+
     def enqueue_chunk_snapshot(self, coord: ChunkCoord, payload: bytes) -> None:
         """Coalesce latest immutable chunk snapshot bytes without blocking the Tick loop."""
         self._require_healthy_for_write("enqueue_chunk_snapshot")
@@ -171,6 +221,17 @@ class PersistenceWorker:
         limit = self._append_high_watermark if respect_high_watermark else self._append_capacity
         with self._append_lock:
             if self._stop_requested or len(self._append_queue) >= limit:
+                return False
+            self._append_queue.append(event)
+        self._wake_event.set()
+        return True
+
+    def enqueue_critical_event(self, event: AppendEvent) -> bool:
+        """Enqueue a high-priority business event (life/relation/admin) bypassing soft cap."""
+        if self.health != WriterHealth.HEALTHY:
+            return False
+        with self._append_lock:
+            if self._stop_requested:
                 return False
             self._append_queue.append(event)
         self._wake_event.set()
@@ -263,32 +324,60 @@ class PersistenceWorker:
                 ts_ms INTEGER NOT NULL,
                 payload BLOB NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_append_events_type_seq
+                ON append_events(event_type, seq DESC);
             CREATE TABLE IF NOT EXISTS world_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS metadata_texts (
+                metadata_id INTEGER PRIMARY KEY,
+                text TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS soul_curses (
+                target_key TEXT NOT NULL,
+                giver_key TEXT NOT NULL,
+                PRIMARY KEY (target_key, giver_key)
             );
             """
         )
         conn.commit()
         return conn
 
-    def _drain_pending(self) -> tuple[dict[ChunkCoord, bytes], list[AppendEvent]]:
+    def _drain_pending(
+        self,
+    ) -> tuple[
+        dict[ChunkCoord, bytes],
+        list[AppendEvent],
+        dict[int, str],
+        dict[tuple[str, str], bool],
+        dict[str, str],
+    ]:
         with self._dirty_lock:
             chunks = self._dirty_chunks
             self._dirty_chunks = {}
+            metas = self._dirty_metadata
+            self._dirty_metadata = {}
+            curses = self._dirty_curses
+            self._dirty_curses = {}
+            wmeta = self._dirty_world_meta
+            self._dirty_world_meta = {}
         with self._append_lock:
             events = list(self._append_queue)
             self._append_queue.clear()
-        return chunks, events
+        return chunks, events, metas, curses, wmeta
 
     def _commit_transaction(
         self,
         conn: sqlite3.Connection,
         chunks: dict[ChunkCoord, bytes],
         events: list[AppendEvent],
+        metas: dict[int, str] | None = None,
+        curses: dict[tuple[str, str], bool] | None = None,
+        wmeta: dict[str, str] | None = None,
     ) -> bool:
         """Commit one batch transaction. Returns True if periodic PASSIVE checkpoint is due."""
-        if not chunks and not events:
+        if not chunks and not events and not metas and not curses and not wmeta:
             return False
         now_ms = int(time.time() * 1000)
         try:
@@ -308,6 +397,32 @@ class PersistenceWorker:
                     conn.executemany(
                         "INSERT INTO append_events(event_type, ts_ms, payload) VALUES (?, ?, ?)",
                         [(ev.event_type, ev.ts_ms, ev.payload) for ev in events],
+                    )
+                if metas:
+                    conn.executemany(
+                        "INSERT INTO metadata_texts(metadata_id, text) VALUES (?, ?) "
+                        "ON CONFLICT(metadata_id) DO UPDATE SET text = excluded.text",
+                        list(metas.items()),
+                    )
+                if curses:
+                    adds = [(tk, gk) for (tk, gk), act in curses.items() if act]
+                    dels = [(tk, gk) for (tk, gk), act in curses.items() if not act]
+                    if adds:
+                        conn.executemany(
+                            "INSERT OR IGNORE INTO soul_curses(target_key, giver_key) "
+                            "VALUES (?, ?)",
+                            adds,
+                        )
+                    if dels:
+                        conn.executemany(
+                            "DELETE FROM soul_curses WHERE target_key = ? AND giver_key = ?",
+                            dels,
+                        )
+                if wmeta:
+                    conn.executemany(
+                        "INSERT INTO world_meta(key, value) VALUES (?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        list(wmeta.items()),
                     )
         except BaseException as exc:
             self._log.error(
@@ -343,8 +458,11 @@ class PersistenceWorker:
         conn: sqlite3.Connection,
         chunks: dict[ChunkCoord, bytes],
         events: list[AppendEvent],
+        metas: dict[int, str] | None = None,
+        curses: dict[tuple[str, str], bool] | None = None,
+        wmeta: dict[str, str] | None = None,
     ) -> None:
-        if self._commit_transaction(conn, chunks, events):
+        if self._commit_transaction(conn, chunks, events, metas, curses, wmeta):
             self._run_checkpoint(conn, "PASSIVE")
 
     def _worker_main(self) -> None:
@@ -352,8 +470,20 @@ class PersistenceWorker:
         initialized = False
         try:
             conn = self._open_connection()
-            rows = conn.execute("SELECT cx, cy, payload FROM chunks").fetchall()
+            if self._eager_load_chunks:
+                rows = conn.execute("SELECT cx, cy, payload FROM chunks").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT cx, cy, payload FROM chunks "
+                    "WHERE cx BETWEEN -1 AND 1 AND cy BETWEEN -1 AND 1"
+                ).fetchall()
             self._initial_chunks = {(int(cx), int(cy)): bytes(payload) for cx, cy, payload in rows}
+            m_rows = conn.execute("SELECT metadata_id, text FROM metadata_texts").fetchall()
+            self._initial_metadata = {int(mid): str(txt) for mid, txt in m_rows}
+            c_rows = conn.execute("SELECT target_key, giver_key FROM soul_curses").fetchall()
+            self._initial_curses = [(str(tk), str(gk)) for tk, gk in c_rows]
+            wm_rows = conn.execute("SELECT key, value FROM world_meta").fetchall()
+            self._initial_world_meta = {str(k): str(v) for k, v in wm_rows}
             with self._state_lock:
                 self._health = WriterHealth.HEALTHY
             initialized = True
@@ -363,18 +493,32 @@ class PersistenceWorker:
                 self._wake_event.wait(timeout=self._flush_interval_sec)
                 self._wake_event.clear()
 
-                chunks, events = self._drain_pending()
-                if chunks or events:
-                    self._commit_batch(conn, chunks, events)
+                chunks, events, metas, curses, wmeta = self._drain_pending()
+                if chunks or events or metas or curses or wmeta:
+                    self._commit_batch(conn, chunks, events, metas, curses, wmeta)
 
                 with self._append_lock:
                     stopping = self._stop_requested
                 if stopping:
                     while True:
-                        rem_chunks, rem_events = self._drain_pending()
-                        if not rem_chunks and not rem_events:
+                        (
+                            rem_chunks,
+                            rem_events,
+                            rem_metas,
+                            rem_curses,
+                            rem_wm,
+                        ) = self._drain_pending()
+                        if (
+                            not rem_chunks
+                            and not rem_events
+                            and not rem_metas
+                            and not rem_curses
+                            and not rem_wm
+                        ):
                             break
-                        self._commit_batch(conn, rem_chunks, rem_events)
+                        self._commit_batch(
+                            conn, rem_chunks, rem_events, rem_metas, rem_curses, rem_wm
+                        )
 
                     busy, log_frames, checkpointed = self._run_checkpoint(conn, "TRUNCATE")
                     if (

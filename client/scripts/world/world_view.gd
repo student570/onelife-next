@@ -193,7 +193,7 @@ func apply_entity_delta(msg: Dictionary) -> void:
 			_last_cull_chunk = p_chunk
 			_hydration_queue.cull_far_chunks(
 				p_chunk, CULL_RADIUS_CHUNKS, CHUNK_SIZE, _hydrated_chunks,
-				_quad_biomes, _quad_nodes, _tile_nodes, _tiles, _ground_nodes, _ground_biomes
+				_quad_biomes, _quad_nodes, _tile_nodes, _tiles, _ground_nodes, _ground_biomes, _floor_nodes
 			)
 
 
@@ -437,6 +437,13 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 		_tile_nodes[coord] = view
 	var prev_oid: int = view.object_id
 	view.set_object(oid, asset_loader)
+	if asset_loader != null:
+		var fdef: Dictionary = asset_loader.resolve_object(oid)
+		var ftags_v: Variant = fdef.get("tags", {})
+		if ftags_v is Dictionary and bool((ftags_v as Dictionary).get("floor_hugging", false)):
+			view.z_index = -1
+		else:
+			view.z_index = 0
 	var old_cont: Node = view.get_node_or_null("Contained")
 	if old_cont != null:
 		view.remove_child(old_cont)
@@ -458,10 +465,17 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 			cont_root.add_child(cv)
 			cv.set_object(coid, asset_loader)
 	if is_hydrated and prev_oid != oid and audio_manager != null and asset_loader != null:
-		var odef: Dictionary = asset_loader.resolve_object(oid)
-		var cs: String = str(odef.get("creation_sound", ""))
-		if cs != "":
-			audio_manager.play_sound_spec(cs)
+		var listener_pos: Vector2i = get_local_tile_pos()
+		if prev_oid > 0:
+			var pdef: Dictionary = asset_loader.resolve_object(prev_oid)
+			var ds: String = str(pdef.get("decay_sound", ""))
+			if ds != "":
+				audio_manager.play_sound_spec_at(ds, coord, listener_pos)
+		if oid > 0:
+			var odef: Dictionary = asset_loader.resolve_object(oid)
+			var cs: String = str(odef.get("creation_sound", ""))
+			if cs != "":
+				audio_manager.play_sound_spec_at(cs, coord, listener_pos)
 
 
 func _refresh_entity_visual(eid: int, ed: Dictionary) -> void:
@@ -486,9 +500,67 @@ func _refresh_entity_visual(eid: int, ed: Dictionary) -> void:
 			_camera.position = ev.position
 			_camera.reset_smoothing()
 	ev.update_from_delta(ed, asset_loader)
+	var cur_step_tile: Vector2i = Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
+	if was_hydrated and ev.position.distance_to(Vector2(cur_step_tile.x, -cur_step_tile.y) * TILE_SIZE) > 8.0 and audio_manager != null and asset_loader != null:
+		var step_td: Dictionary = _to_dict(_tiles.get(cur_step_tile, {}))
+		var step_fl: int = int(step_td.get("floor_id", 0))
+		if step_fl > 0:
+			var sfdef: Dictionary = asset_loader.resolve_object(step_fl)
+			var sfs: String = str(sfdef.get("using_sound", ""))
+			if sfs != "":
+				audio_manager.play_sound_spec_at(sfs, cur_step_tile, get_local_tile_pos())
 	var new_held_id: int = int(ed.get("held_object_id", 0))
 	if was_hydrated and new_held_id > 0 and new_held_id != prev_held_id and audio_manager != null and asset_loader != null:
 		var hdef: Dictionary = asset_loader.resolve_object(new_held_id)
 		var us: String = str(hdef.get("using_sound", ""))
 		if us != "":
-			audio_manager.play_sound_spec(us)
+			var src_tile: Vector2i = Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
+			audio_manager.play_sound_spec_at(us, src_tile, get_local_tile_pos())
+
+
+func is_tile_walkable(tile: Vector2i) -> bool:
+	if asset_loader == null:
+		return true
+	var td: Dictionary = _to_dict(_tiles.get(tile, {}))
+	var oid: int = int(td.get("object_id", 0))
+	if oid > 0:
+		var odef: Dictionary = asset_loader.resolve_object(oid)
+		var tags_v: Variant = odef.get("tags", {})
+		if tags_v is Dictionary and bool((tags_v as Dictionary).get("blocks_walking", false)):
+			return false
+	for r: int in range(1, 4):
+		var ltd: Dictionary = _to_dict(_tiles.get(tile + Vector2i(-r, 0), {}))
+		var loid: int = int(ltd.get("object_id", 0))
+		if loid > 0:
+			var ldef: Dictionary = asset_loader.resolve_object(loid)
+			var ltags_v: Variant = ldef.get("tags", {})
+			if ltags_v is Dictionary:
+				var ltags: Dictionary = ltags_v
+				if bool(ltags.get("blocks_walking", false)) and int(ltags.get("right_blocking_radius", 0)) >= r:
+					return false
+		var rtd: Dictionary = _to_dict(_tiles.get(tile + Vector2i(r, 0), {}))
+		var roid: int = int(rtd.get("object_id", 0))
+		if roid > 0:
+			var rdef: Dictionary = asset_loader.resolve_object(roid)
+			var rtags_v: Variant = rdef.get("tags", {})
+			if rtags_v is Dictionary:
+				var rtags: Dictionary = rtags_v
+				if bool(rtags.get("blocks_walking", false)) and int(rtags.get("left_blocking_radius", 0)) >= r:
+					return false
+	return true
+
+
+func play_local_action_feedback(action: String, held_oid: int = 0) -> void:
+	if _entity_nodes.has(local_entity_id):
+		var ev_v: Variant = _entity_nodes[local_entity_id]
+		if ev_v is EntityViewScript:
+			var ev: EntityViewScript = ev_v
+			if action == "eat" or action == "feed":
+				ev.trigger_action_anim(4, 0.5)
+			else:
+				ev.trigger_action_anim(5, 0.35)
+	if (action == "eat" or action == "feed") and held_oid > 0 and audio_manager != null and asset_loader != null:
+		var fdef: Dictionary = asset_loader.resolve_object(held_oid)
+		var es: String = str(fdef.get("eating_sound", ""))
+		if es != "":
+			audio_manager.play_sound_spec(es)

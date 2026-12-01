@@ -169,7 +169,7 @@ class WSGateway:
                 send_stream.close()
                 recv_stream.close()
                 if slot.authenticated:
-                    self._tick_engine.remove_player_session(session_id)
+                    self._tick_engine.handle_player_disconnect(session_id)
 
     async def _reject_over_capacity(self, stream: SocketStream, ws: wsproto.WSConnection) -> None:
         try:

@@ -1,4 +1,4 @@
-"""World lifecycle operations: biome ground_heat, physiology, and death drops."""
+"""World lifecycle operations: biome ground_heat, physiology, nursing, and death drops."""
 
 from __future__ import annotations
 
@@ -15,7 +15,10 @@ from onelife_schema import (
 
 from onelife_server.core.physiology import (
     BASE_HUNGER_INTERVAL_SEC,
+    STARVATION_GRACE_MS,
+    canonical_yum_food_id,
     compute_clothing_r,
+    r_combine,
     step_physiology,
 )
 from onelife_server.core.social import SocialModifiers
@@ -27,6 +30,78 @@ from onelife_server.world.decay_ops import drop_item_to_world, find_nearest_empt
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.indoors_ops import compute_indoors_status
 from onelife_server.world.timing_wheel import DecayTimingWheel
+
+NURSE_INTERVAL_MS: int = 4_000
+
+
+def drop_player_belongings(
+    ent: PlayerEntity,
+    *,
+    grid: ChunkGrid,
+    timing_wheel: DecayTimingWheel,
+    transition_index: TransitionIndex,
+    epoch_seconds: int,
+    now_ms: int,
+    changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
+) -> None:
+    """Drop player's held item, clothing, and mount (with contents) safely to ground."""
+    if ent.held_object_id > 0:
+        drop_item_to_world(
+            grid=grid,
+            timing_wheel=timing_wheel,
+            transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
+            cx=ent.x,
+            cy=ent.y,
+            oid=ent.held_object_id,
+            eta_ms=ent.held_decay_eta_ms,
+            contained_ids=ent.held_contained_ids,
+            contained_etas_ms=ent.held_contained_etas_ms,
+            now_ms=now_ms,
+            changed_tiles_by_chunk=changed_tiles_by_chunk,
+        )
+        ent.held_object_id = 0
+        ent.held_contained_ids = ()
+        ent.held_contained_etas_ms = ()
+        ent.held_decay_eta_ms = 0
+
+    for worn_oid in ent.clothing_slots.values():
+        if worn_oid > 0:
+            drop_item_to_world(
+                grid=grid,
+                timing_wheel=timing_wheel,
+                transition_index=transition_index,
+                epoch_seconds=epoch_seconds,
+                cx=ent.x,
+                cy=ent.y,
+                oid=worn_oid,
+                eta_ms=0,
+                now_ms=now_ms,
+                changed_tiles_by_chunk=changed_tiles_by_chunk,
+            )
+    ent.clothing_slots.clear()
+
+    if ent.mounted_object_id > 0:
+        drop_item_to_world(
+            grid=grid,
+            timing_wheel=timing_wheel,
+            transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
+            cx=ent.x,
+            cy=ent.y,
+            oid=ent.mounted_object_id,
+            eta_ms=ent.mounted_decay_eta_ms,
+            contained_ids=ent.mounted_contained_ids,
+            contained_etas_ms=ent.mounted_contained_etas_ms,
+            metadata_id=ent.mounted_metadata_id,
+            now_ms=now_ms,
+            changed_tiles_by_chunk=changed_tiles_by_chunk,
+        )
+        ent.mounted_object_id = 0
+        ent.mounted_contained_ids = ()
+        ent.mounted_contained_etas_ms = ()
+        ent.mounted_decay_eta_ms = 0
+        ent.mounted_metadata_id = 0
 
 
 def sample_nearby_heat(
@@ -74,14 +149,40 @@ def step_all_physiology(
     bond_count_fn: Callable[[int], int] | None = None,
     on_death_fn: Callable[[PlayerEntity, str, int], None] | None = None,
 ) -> tuple[bool, tuple[int, ...]]:
-    """Advance physiology for all live players; handle death drops, graves & stats updates."""
+    """Advance physiology for all live players; handle nursing, death drops, graves & stats."""
     entity_dirty = False
     disconnect_sids: list[int] = []
 
-    for sid in list(entities.session_ids()):
-        ent = entities.get_by_session(sid)
-        if ent is None:
-            continue
+    for ent in list(entities.all_entities()):
+        sid = ent.session_id
+        if (
+            ent.carried_by_entity_id > 0
+            and entities.get_by_entity_id(ent.carried_by_entity_id) is None
+        ):
+            ent.carried_by_entity_id = 0
+        # Adult female automatically nurses held infant (< 3y) on cooldown
+        if ent.held_player_id > 0:
+            baby = entities.get_by_entity_id(ent.held_player_id)
+            if baby is None or baby.carried_by_entity_id != ent.entity_id:
+                ent.held_player_id = 0
+            else:
+                carrier_obj = world_bundle.objects.get(ent.object_id)
+                is_female = carrier_obj is None or not carrier_obj.male
+                if (
+                    is_female
+                    and ent.age >= 14.0
+                    and baby.age < 3.0
+                    and baby.food < baby.max_food
+                    and ent.food > 2
+                    and (now_ms - ent.last_nurse_ms >= NURSE_INTERVAL_MS)
+                ):
+                    baby.food = min(baby.max_food, baby.food + 1)
+                    baby.starving_since_ms = 0
+                    ent.food -= 1
+                    ent.last_nurse_ms = now_ms
+                    phys_events.append(
+                        AuditEventDelta("baby_nurse", now_ms, ent.entity_id, ent.x, ent.y, 0)
+                    )
 
         prev_age_int = int(ent.age)
         clothing_r_map = {
@@ -92,7 +193,7 @@ def step_all_physiology(
         clothing_r = compute_clothing_r(clothing_r_map)
         is_indoors, indoor_r = compute_indoors_status(grid, world_bundle.objects, ent.x, ent.y)
         if is_indoors:
-            clothing_r += indoor_r
+            clothing_r = r_combine(clothing_r, indoor_r)
         biome = get_biome(ent.x, ent.y, world_seed, world_bundle)
         ground_heat = world_bundle.ground_heat.get(biome, 0.0)
         nearby_heat = sample_nearby_heat(grid, world_bundle.objects, ent.x, ent.y)
@@ -102,6 +203,21 @@ def step_all_physiology(
             if s_mod is not None and s_mod.hunger_reduction > 0.0
             else base_hunger_interval_sec
         )
+
+        is_bleeding = ent.bleeding_until_ms > now_ms
+        if not is_bleeding and ent.bleeding_until_ms > 0:
+            ent.bleeding_until_ms = 0
+            ent.bleed_lethal_at_ms = 0
+        is_intoxicated = ent.alcohol_until_ms > now_ms
+        if not is_intoxicated and ent.alcohol_until_ms > 0:
+            ent.alcohol_until_ms = 0
+        alcohol_temp_bonus = 0.08 if is_intoxicated else 0.0
+        if is_intoxicated:
+            eff_hunger_sec *= 0.85
+        if ent.emote_until_ms > 0 and now_ms >= ent.emote_until_ms:
+            ent.emote = ""
+            ent.emote_until_ms = 0
+            entity_dirty = True
 
         res = step_physiology(
             age=ent.age,
@@ -114,7 +230,12 @@ def step_all_physiology(
             clothing_r=clothing_r,
             seconds_per_year=seconds_per_year,
             base_hunger_interval_sec=eff_hunger_sec,
-            temp_delta=s_mod.temp_delta if s_mod is not None else 0.0,
+            temp_delta=(s_mod.temp_delta if s_mod is not None else 0.0) + alcohol_temp_bonus,
+            now_ms=now_ms,
+            starving_since_ms=ent.starving_since_ms,
+            starvation_grace_ms=STARVATION_GRACE_MS,
+            bleeding=is_bleeding,
+            bleed_lethal_at_ms=ent.bleed_lethal_at_ms,
         )
         ent.age, ent.food, ent.max_food = res.new_age, res.new_food, res.new_max_food
         ent.yum_bonus, ent.temperature, ent.hunger_acc_sec = (
@@ -122,60 +243,31 @@ def step_all_physiology(
             res.new_temperature,
             res.new_hunger_acc_sec,
         )
+        ent.starving_since_ms = res.new_starving_since_ms
         if int(ent.age) != prev_age_int:
             entity_dirty = True
 
         if res.death_reason is not None:
-            if ent.held_object_id > 0:
-                drop_item_to_world(
-                    grid=grid,
-                    timing_wheel=timing_wheel,
-                    transition_index=transition_index,
-                    epoch_seconds=epoch_seconds,
-                    cx=ent.x,
-                    cy=ent.y,
-                    oid=ent.held_object_id,
-                    eta_ms=ent.held_decay_eta_ms,
-                    contained_ids=ent.held_contained_ids,
-                    contained_etas_ms=ent.held_contained_etas_ms,
-                    now_ms=now_ms,
-                    changed_tiles_by_chunk=changed_tiles_by_chunk,
-                )
-                ent.held_object_id = 0
-                ent.held_contained_ids = ()
-                ent.held_contained_etas_ms = ()
-                ent.held_decay_eta_ms = 0
+            # Release carried baby or detach from carrier
+            if ent.held_player_id > 0:
+                if (carried := entities.get_by_entity_id(ent.held_player_id)) is not None:
+                    carried.carried_by_entity_id = 0
+                ent.held_player_id = 0
+            if ent.carried_by_entity_id > 0:
+                if (carrier := entities.get_by_entity_id(ent.carried_by_entity_id)) is not None:
+                    if carrier.held_player_id == ent.entity_id:
+                        carrier.held_player_id = 0
+                ent.carried_by_entity_id = 0
 
-            for worn_oid in ent.clothing_slots.values():
-                if worn_oid > 0:
-                    drop_item_to_world(
-                        grid=grid,
-                        timing_wheel=timing_wheel,
-                        transition_index=transition_index,
-                        epoch_seconds=epoch_seconds,
-                        cx=ent.x,
-                        cy=ent.y,
-                        oid=worn_oid,
-                        eta_ms=0,
-                        now_ms=now_ms,
-                        changed_tiles_by_chunk=changed_tiles_by_chunk,
-                    )
-            ent.clothing_slots.clear()
-
-            if ent.mounted_object_id > 0:
-                drop_item_to_world(
-                    grid=grid,
-                    timing_wheel=timing_wheel,
-                    transition_index=transition_index,
-                    epoch_seconds=epoch_seconds,
-                    cx=ent.x,
-                    cy=ent.y,
-                    oid=ent.mounted_object_id,
-                    eta_ms=0,
-                    now_ms=now_ms,
-                    changed_tiles_by_chunk=changed_tiles_by_chunk,
-                )
-                ent.mounted_object_id = 0
+            drop_player_belongings(
+                ent,
+                grid=grid,
+                timing_wheel=timing_wheel,
+                transition_index=transition_index,
+                epoch_seconds=epoch_seconds,
+                now_ms=now_ms,
+                changed_tiles_by_chunk=changed_tiles_by_chunk,
+            )
 
             grave_spot = find_nearest_empty_tile(grid, ent.x, ent.y, max_radius=2)
             recorded_grave_id = 0
@@ -186,58 +278,79 @@ def step_all_physiology(
                 schedule_tile_fn(gx, gy, grave_object_id, now_ms)
                 c_coord, _ = world_to_chunk(gx, gy)
                 changed_tiles_by_chunk.setdefault(c_coord, []).append(
-                    TileDelta(x=gx, y=gy, object_id=grave_object_id)
+                    TileDelta(
+                        x=gx,
+                        y=gy,
+                        object_id=grave_object_id,
+                        floor_id=grid.get_tile(gx, gy).floor_id,
+                    )
                 )
 
-            zero_stats = PlayerStatsUpdate(
-                age=ent.age,
-                food=0,
-                max_food=ent.max_food,
-                temperature=ent.temperature,
-                yum_bonus=ent.yum_bonus,
-                last_ate_id=ent.last_ate_id,
-                craving_id=ent.craving_id,
-            )
-            per_session.setdefault(sid, []).append(msgspec.msgpack.encode(zero_stats))
-            summary = DeathSummary(
-                age_years=round(ent.age),
-                character_name=ent.character_name.upper()[:32],
-                soul_id=ent.soul_id if ent.age >= 18.0 else None,
-                lineage_eve_id=ent.lineage_eve_id,
-                death_reason=res.death_reason,
-                yum_bonus=ent.yum_bonus,
-                active_bond_count=bond_count_fn(ent.entity_id) if bond_count_fn else 0,
-            )
-            per_session.setdefault(sid, []).append(msgspec.msgpack.encode(summary))
+            if sid > 0:
+                zero_stats = PlayerStatsUpdate(
+                    age=ent.age,
+                    food=0,
+                    max_food=ent.max_food,
+                    temperature=ent.temperature,
+                    yum_bonus=ent.yum_bonus,
+                    last_ate_id=ent.last_ate_id,
+                    craving_id=ent.craving_id,
+                )
+                per_session.setdefault(sid, []).append(msgspec.msgpack.encode(zero_stats))
+                summary = DeathSummary(
+                    age_years=round(ent.age),
+                    character_name=ent.character_name.upper()[:32],
+                    soul_id=ent.soul_id if ent.age >= 18.0 else None,
+                    lineage_eve_id=ent.lineage_eve_id,
+                    death_reason=res.death_reason,
+                    yum_bonus=ent.yum_bonus,
+                    active_bond_count=bond_count_fn(ent.entity_id) if bond_count_fn else 0,
+                )
+                per_session.setdefault(sid, []).append(msgspec.msgpack.encode(summary))
             phys_events.append(
                 AuditEventDelta("player_death", now_ms, ent.entity_id, gx, gy, recorded_grave_id)
             )
             if on_death_fn is not None:
                 on_death_fn(ent, res.death_reason, now_ms)
-            remove_session_fn(sid)
-            disconnect_sids.append(sid)
+            if sid > 0:
+                remove_session_fn(sid)
+                disconnect_sids.append(sid)
+            else:
+                entities.remove_entity(ent.entity_id)
             entity_dirty = True
             continue
 
-        if ent.craving_id > 0 and ent.last_ate_id == ent.craving_id:
-            edible = [
+        ate_obj = world_bundle.objects.get(ent.last_ate_id) if ent.last_ate_id > 0 else None
+        ate_canon = canonical_yum_food_id(ate_obj) if ate_obj is not None else 0
+        if ent.craving_id > 0 and (
+            ent.last_ate_id == ent.craving_id or ate_canon == ent.craving_id
+        ):
+            edible = sorted(
                 oid
                 for oid, obj in world_bundle.objects.items()
                 if obj.food_value > 0
                 and not obj.is_use_dummy
                 and not obj.is_variable_dummy
                 and oid not in ent.eaten_food_ids
-            ]
+            )
             if edible:
-                ent.craving_id = edible[0]
+                pick_idx = (world_seed ^ ent.entity_id ^ len(ent.eaten_food_ids) ^ (now_ms // 1000))
+                ent.craving_id = edible[abs(pick_idx) % len(edible)]
+        if sid <= 0:
+            continue
         temp_q = round(ent.temperature * 100)
         age_int = int(ent.age)
+        cur_home = (ent.home_x, ent.home_y, ent.has_home)
+        cur_dying = ent.starving_since_ms > 0 and ent.food <= 0
         if (
             ent.food != ent.last_sent_food
             or age_int != ent.last_sent_age_int
             or ent.yum_bonus != ent.last_sent_yum
             or temp_q != ent.last_sent_temp_q
             or ent.craving_id != ent.last_sent_craving
+            or cur_home != ent.last_sent_home
+            or is_bleeding != ent.last_sent_bleeding
+            or cur_dying != ent.last_sent_dying
             or (now_ms - ent.last_stats_sent_ms >= 5000)
         ):
             ent.last_sent_food = ent.food
@@ -245,6 +358,9 @@ def step_all_physiology(
             ent.last_sent_yum = ent.yum_bonus
             ent.last_sent_temp_q = temp_q
             ent.last_sent_craving = ent.craving_id
+            ent.last_sent_home = cur_home
+            ent.last_sent_bleeding = is_bleeding
+            ent.last_sent_dying = cur_dying
             ent.last_stats_sent_ms = now_ms
             upd = PlayerStatsUpdate(
                 age=ent.age,
@@ -254,6 +370,11 @@ def step_all_physiology(
                 yum_bonus=ent.yum_bonus,
                 last_ate_id=ent.last_ate_id,
                 craving_id=ent.craving_id,
+                home_x=ent.home_x,
+                home_y=ent.home_y,
+                has_home=ent.has_home,
+                bleeding=is_bleeding,
+                dying=cur_dying,
             )
             per_session.setdefault(sid, []).append(msgspec.msgpack.encode(upd))
 

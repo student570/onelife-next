@@ -105,8 +105,8 @@ func _show_recipes(oid: int) -> void:
 
 
 func _fmt_id(oid: int) -> String:
-	if oid <= 0:
-		return "空"
 	if oid == -1:
 		return "时间/自动"
+	if oid <= 0:
+		return "空"
 	return asset_loader.get_object_display_name(oid) if asset_loader != null else "#%d" % oid

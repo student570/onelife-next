@@ -20,6 +20,8 @@ var _is_moving: bool = false
 var _move_hold_sec: float = 0.0
 var _anim_time: float = 0.0
 var _override_anim_type: int = -1
+var _action_anim_type: int = -1
+var _action_anim_timer: float = 0.0
 var _last_anim_type: int = -1
 var _last_flipped: bool = false
 
@@ -148,6 +150,14 @@ func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 
 	_apply_clothing(ed.get("clothing_ids", []), asset_loader, _last_flipped)
 	_sync_clothing_positions(_last_flipped)
+	var is_bleeding: bool = bool(ed.get("bleeding", false))
+	body_view.modulate = Color(1.0, 0.55, 0.55, 1.0) if is_bleeding else Color(1.0, 1.0, 1.0, 1.0)
+	var emote_str: String = str(ed.get("emote", ""))
+	if emote_str != "" and not is_bubble_visible():
+		show_chat_bubble("[" + emote_str + "]", false, 1.5)
+	var carried_by: int = int(ed.get("carried_by_entity_id", 0))
+	z_index = 6 if carried_by > 0 else 0
+	body_view.position = Vector2(10.0 if not _last_flipped else -10.0, -14.0) if carried_by > 0 else Vector2.ZERO
 
 
 func _rebuild_body_anchors(oid: int, asset_loader: AssetBundleLoader) -> void:
@@ -238,6 +248,11 @@ func set_anim_override(anim_type: int) -> void:
 	_override_anim_type = anim_type
 
 
+func trigger_action_anim(anim_type: int, duration_sec: float = 0.45) -> void:
+	_action_anim_type = anim_type
+	_action_anim_timer = maxf(0.1, duration_sec)
+
+
 func show_chat_bubble(text: String, is_curse: bool = false, duration_sec: float = 4.0) -> void:
 	if _bubble_label == null:
 		return
@@ -261,6 +276,10 @@ func step_animation(delta: float, asset_loader: AssetBundleLoader, anim_loader: 
 		_bubble_timer -= delta
 		if _bubble_timer <= 0.0 and _bubble_label != null:
 			_bubble_label.visible = false
+	if _action_anim_timer > 0.0:
+		_action_anim_timer -= delta
+		if _action_anim_timer <= 0.0:
+			_action_anim_type = -1
 	if _is_moving:
 		_move_hold_sec -= delta
 		if _move_hold_sec <= 0.0:
@@ -270,7 +289,9 @@ func step_animation(delta: float, asset_loader: AssetBundleLoader, anim_loader: 
 		return
 
 	var target_type: int = _override_anim_type if _override_anim_type >= 0 else (
-		LayeredAnimatorScript.ANIM_MOVING if _is_moving else LayeredAnimatorScript.ANIM_GROUND
+		_action_anim_type if _action_anim_type >= 0 else (
+			LayeredAnimatorScript.ANIM_MOVING if _is_moving else LayeredAnimatorScript.ANIM_GROUND
+		)
 	)
 	if body_view.object_id != _cached_body_oid or target_type != _cached_body_type:
 		_cached_body_oid = body_view.object_id

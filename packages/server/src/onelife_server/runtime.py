@@ -41,6 +41,7 @@ class ServerRuntime:
             append_high_watermark=config.append_high_watermark,
             flush_interval_sec=config.writer_flush_interval_sec,
             checkpoint_every_batches=config.checkpoint_every_batches,
+            eager_load_chunks=False,
         )
         self._clock_fn = clock_fn
         self.last_flush_stats: FlushStats | None = None
@@ -74,6 +75,7 @@ class ServerRuntime:
                 seconds_per_year=self._config.seconds_per_year,
                 base_hunger_interval_sec=self._config.base_hunger_interval_sec,
                 account_store=account_store,
+                reconnect_grace_ms=30_000,
             )
             ws_gateway = WSGateway(
                 host=self._config.ws_host,
@@ -97,6 +99,7 @@ class ServerRuntime:
                     connections=ws_gateway.connection_count(),
                 ),
                 account_store=tick_engine.account_store,
+                kick_account_fn=tick_engine.queue_kick_account,
             )
 
             async with anyio.create_task_group() as tg:

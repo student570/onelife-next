@@ -78,6 +78,7 @@ func cull_far_chunks(
 	tiles: Dictionary,
 	ground_nodes: Dictionary,
 	ground_biomes: Dictionary,
+	floor_nodes: Dictionary = {},
 ) -> void:
 	var to_unload: Array[Vector2i] = []
 	for ck_v: Variant in hydrated_chunks.keys():
@@ -101,6 +102,8 @@ func cull_far_chunks(
 		_erase_chunk_coords(tiles, ck, chunk_size, false)
 		_erase_chunk_coords(ground_nodes, ck, chunk_size, true)
 		_erase_chunk_coords(ground_biomes, ck, chunk_size, false)
+		if not floor_nodes.is_empty():
+			_erase_chunk_coords(floor_nodes, ck, chunk_size, true)
 
 
 static func _erase_chunk_coords(

@@ -19,6 +19,8 @@ SECONDS_PER_YEAR: float = 60.0
 FORCE_DEATH_AGE: float = 60.0
 R_AIR: float = 0.04
 BASE_HUNGER_INTERVAL_SEC: float = 15.0
+STARVATION_GRACE_MS: int = 5000
+CRAVING_BONUS_YUM: int = 2
 
 # Clothing slot insulation weights (`../OneLife/server/server.cpp:4793-4798`).
 # Note: all 6 slots sum to 1.10 and are clamped to 1.0 in `compute_clothing_r()`,
@@ -41,6 +43,7 @@ class EatOutcome(msgspec.Struct, frozen=True):
     new_yum_bonus: int
     was_yummy: bool
     new_eaten_food_ids: frozenset[int]
+    satisfied_craving: bool = False
 
 
 class PhysiologyStepOutcome(msgspec.Struct, frozen=True):
@@ -53,6 +56,7 @@ class PhysiologyStepOutcome(msgspec.Struct, frozen=True):
     new_temperature: float
     new_hunger_acc_sec: float
     death_reason: str | None
+    new_starving_since_ms: int = 0
 
 
 def advance_age(
@@ -110,6 +114,15 @@ def compute_hunger_rate_multiplier(temperature: float) -> float:
     return 1.0 + 3.0 * abs(temperature - 0.5)
 
 
+def canonical_yum_food_id(food_obj: ServerObjectDef) -> int:
+    """Normalize food identity: prefer `yum_parent_id`, then `use_dummy_parent`, else `id`."""
+    if food_obj.yum_parent_id > 0:
+        return food_obj.yum_parent_id
+    if food_obj.is_use_dummy and food_obj.use_dummy_parent > 0:
+        return food_obj.use_dummy_parent
+    return food_obj.id
+
+
 def evaluate_eat(
     food_obj: ServerObjectDef,
     *,
@@ -118,14 +131,14 @@ def evaluate_eat(
     yum_bonus: int,
     eaten_food_ids: frozenset[int],
     yum_bonus_cap: int = -1,
+    craving_id: int = 0,
 ) -> EatOutcome:
     """Evaluate eating `food_obj` (`../OneLife/server/server.cpp:208, 8229-8320, 28878`).
 
     - Rejects eating when `current_food >= max_food` (`server.cpp:28878`).
-    - Normalizes `useDummy` objects to `use_dummy_parent` so multi-bite foods do not
-      re-trigger `+YUM` (`server.cpp:8229-8231`).
-    - `canYumChainBreak` defaults to `0` (`server.cpp:208`): repeating a food grants no
-      bonus without breaking the prior YUM chain.
+    - Normalizes `yum_parent_id` and `use_dummy_parent` so equivalent foods do not
+      re-trigger `+YUM`.
+    - Grants extra `+YUM` bonus when satisfying the player's current `craving_id`.
     """
     if food_obj.food_value <= 0 or current_food >= max_food:
         return EatOutcome(
@@ -134,13 +147,10 @@ def evaluate_eat(
             new_yum_bonus=yum_bonus,
             was_yummy=False,
             new_eaten_food_ids=eaten_food_ids,
+            satisfied_craving=False,
         )
 
-    base_food_id = (
-        food_obj.use_dummy_parent
-        if (food_obj.is_use_dummy and food_obj.use_dummy_parent > 0)
-        else food_obj.id
-    )
+    base_food_id = canonical_yum_food_id(food_obj)
     was_yummy = base_food_id not in eaten_food_ids
     new_eaten = eaten_food_ids | {base_food_id} if was_yummy else eaten_food_ids
     new_yum = yum_bonus
@@ -150,6 +160,10 @@ def evaluate_eat(
             chain_bonus = min(chain_bonus, yum_bonus_cap)
         new_yum += chain_bonus
 
+    satisfied_craving = craving_id > 0 and (food_obj.id == craving_id or base_food_id == craving_id)
+    if satisfied_craving:
+        new_yum += CRAVING_BONUS_YUM
+
     new_food = min(max_food, current_food + food_obj.food_value)
     return EatOutcome(
         ate=True,
@@ -157,6 +171,7 @@ def evaluate_eat(
         new_yum_bonus=new_yum,
         was_yummy=was_yummy,
         new_eaten_food_ids=new_eaten,
+        satisfied_craving=satisfied_craving,
     )
 
 
@@ -173,8 +188,13 @@ def step_physiology(
     seconds_per_year: float = SECONDS_PER_YEAR,
     base_hunger_interval_sec: float = BASE_HUNGER_INTERVAL_SEC,
     temp_delta: float = 0.0,
+    now_ms: int = 0,
+    starving_since_ms: int = 0,
+    starvation_grace_ms: int = 0,
+    bleeding: bool = False,
+    bleed_lethal_at_ms: int = 0,
 ) -> PhysiologyStepOutcome:
-    """Advance player age, temperature, hunger, and check starvation / old-age death."""
+    """Advance player age, temperature, hunger, bleeding, and check death conditions."""
     new_age = advance_age(age, dt_sec, seconds_per_year=seconds_per_year)
     new_max_food = compute_food_capacity(new_age)
     new_temp = max(
@@ -183,7 +203,10 @@ def step_physiology(
 
     new_food = min(food, new_max_food)
     new_yum = yum_bonus
-    new_acc = hunger_acc_sec + max(0.0, dt_sec) * compute_hunger_rate_multiplier(new_temp)
+    hunger_mult = compute_hunger_rate_multiplier(new_temp)
+    if bleeding:
+        hunger_mult *= 2.0
+    new_acc = hunger_acc_sec + max(0.0, dt_sec) * hunger_mult
     interval = max(0.1, base_hunger_interval_sec)
 
     while new_acc >= interval:
@@ -193,11 +216,23 @@ def step_physiology(
         elif new_food > 0:
             new_food -= 1
 
+    new_starving_since = starving_since_ms
     death_reason: str | None = None
     if new_age >= FORCE_DEATH_AGE:
         death_reason = "old_age"
+    elif bleeding and bleed_lethal_at_ms > 0 and now_ms >= bleed_lethal_at_ms:
+        death_reason = "bleeding"
     elif new_food <= 0:
-        death_reason = "starvation"
+        if starvation_grace_ms <= 0:
+            death_reason = "starvation"
+        elif new_starving_since <= 0:
+            new_starving_since = now_ms if now_ms > 0 else 1
+            if dt_sec * 1000.0 >= starvation_grace_ms:
+                death_reason = "starvation"
+        elif now_ms - new_starving_since >= starvation_grace_ms:
+            death_reason = "starvation"
+    else:
+        new_starving_since = 0
 
     return PhysiologyStepOutcome(
         new_age=new_age,
@@ -207,4 +242,5 @@ def step_physiology(
         new_temperature=new_temp,
         new_hunger_acc_sec=new_acc,
         death_reason=death_reason,
+        new_starving_since_ms=new_starving_since,
     )

@@ -453,6 +453,8 @@ def dispatch_chat_social_admin(
                     entities,
                     grid,
                     social._find_target,  # pyright: ignore[reportPrivateUsage]
+                    world_objects=world_bundle.objects,
+                    now_ms=now_ms,
                 )
                 if handled:
                     if adv_dirty:

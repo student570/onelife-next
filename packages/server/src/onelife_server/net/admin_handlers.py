@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -22,6 +23,7 @@ class AdminRouteContext:
     account_store: AccountStore
     persistence: PersistenceWorker
     portal_modules: list[dict[str, object]] = field(default_factory=list)
+    kick_account_fn: Callable[[str, str | None], None] | None = None
 
 
 def _record_audit(
@@ -165,6 +167,8 @@ def _handle_account_status(
     rec = ctx.account_store.set_status(identifier, status)
     if rec is None:
         return 404, {"error": "account_not_found"}
+    if rec.status == "banned" and ctx.kick_account_fn is not None:
+        ctx.kick_account_fn(rec.email, rec.soul_id)
     if not _record_audit(
         ctx.persistence, "account_status", {"email": rec.email, "status": rec.status}
     ):
@@ -179,8 +183,11 @@ def _handle_account_delete(
     email = str(data.get("email", "")).strip().lower()
     if not email:
         return 400, {"error": "email_required"}
+    rec_before = ctx.account_store.get_by_identifier(email)
     if not ctx.account_store.delete_account(email):
         return 404, {"error": "account_not_found"}
+    if ctx.kick_account_fn is not None:
+        ctx.kick_account_fn(email, rec_before.soul_id if rec_before is not None else None)
     if not _record_audit(ctx.persistence, "account_delete", {"email": email}):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "email": email}
@@ -215,6 +222,7 @@ def _handle_portal_modules_post(
             }
         )
     ctx.portal_modules[:] = normalized
+    ctx.persistence.enqueue_world_meta("portal_modules", json.dumps(normalized, ensure_ascii=False))
     if not _record_audit(ctx.persistence, "portal_modules_update", {"count": len(normalized)}):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "modules": list(ctx.portal_modules)}
@@ -261,6 +269,14 @@ def dispatch_internal_admin_route(
     if data is None:
         return 400, {"error": "invalid_json"}
 
+    if target == "/internal/accounts/get":
+        ident = str(data.get("identifier", "")).strip()
+        if not ident:
+            return 400, {"error": "identifier_required"}
+        rec = ctx.account_store.get_by_identifier(ident)
+        if rec is None:
+            return 404, {"error": "account_not_found"}
+        return 200, {"ok": True, "account": _account_dict(rec)}
     if target == "/internal/auth/verify":
         return _handle_auth_verify(data, ctx)
     if target == "/internal/activate":

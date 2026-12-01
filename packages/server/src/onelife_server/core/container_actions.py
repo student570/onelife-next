@@ -129,6 +129,8 @@ def apply_container_wear_mount_action(
         unstretched_eta = unstretch_eta_on_remove(
             aligned_etas[idx], now_ms, c_obj.slot_time_stretch
         )
+        if unstretched_eta <= 0:
+            unstretched_eta = auto_decay_eta_fn(taken_id)
         new_c_ids = tile.contained_ids[:idx] + tile.contained_ids[idx + 1 :]
         new_c_etas = tuple(aligned_etas[:idx] + aligned_etas[idx + 1 :])
         local_tiles[coord] = TileSnapshot(
@@ -182,6 +184,7 @@ def apply_container_wear_mount_action(
         if slot_key is None:
             return True
         prev_worn = c_map.get(slot_key, 0)
+        prev_worn_eta = auto_decay_eta_fn(prev_worn) if prev_worn > 0 else 0
         c_map[slot_key] = p.held_object_id
         ordered = tuple((k, c_map[k]) for k in CLOTHING_SLOT_ORDER if k in c_map)
         new_mult = compute_effective_speed_mult(world_objects, c_map, p.mounted_object_id)
@@ -190,10 +193,12 @@ def apply_container_wear_mount_action(
             held_object_id=prev_worn,
             held_contained_ids=(),
             held_contained_etas_ms=(),
-            held_decay_eta_ms=0,
+            held_decay_eta_ms=prev_worn_eta,
             clothing_slots=ordered,
         )
-        held_changes.append(HeldChangedDelta(p.entity_id, prev_worn))
+        held_changes.append(
+            HeldChangedDelta(p.entity_id, prev_worn, new_held_decay_eta_ms=prev_worn_eta)
+        )
         clothing_changes.append(ClothingChangedDelta(p.entity_id, ordered, new_mult))
         audit_events.append(
             AuditEventDelta("player_wear", now_ms, p.entity_id, p.x, p.y, item_obj.id)
@@ -212,6 +217,7 @@ def apply_container_wear_mount_action(
         if slot_key not in c_map:
             return True
         removed_oid = c_map.pop(slot_key)
+        removed_eta = auto_decay_eta_fn(removed_oid)
         ordered = tuple((k, c_map[k]) for k in CLOTHING_SLOT_ORDER if k in c_map)
         new_mult = compute_effective_speed_mult(world_objects, c_map, p.mounted_object_id)
         local_players[p.entity_id] = msgspec.structs.replace(
@@ -219,10 +225,12 @@ def apply_container_wear_mount_action(
             held_object_id=removed_oid,
             held_contained_ids=(),
             held_contained_etas_ms=(),
-            held_decay_eta_ms=0,
+            held_decay_eta_ms=removed_eta,
             clothing_slots=ordered,
         )
-        held_changes.append(HeldChangedDelta(p.entity_id, removed_oid))
+        held_changes.append(
+            HeldChangedDelta(p.entity_id, removed_oid, new_held_decay_eta_ms=removed_eta)
+        )
         clothing_changes.append(ClothingChangedDelta(p.entity_id, ordered, new_mult))
         audit_events.append(
             AuditEventDelta("player_unwear", now_ms, p.entity_id, p.x, p.y, removed_oid)
@@ -233,7 +241,6 @@ def apply_container_wear_mount_action(
         msg.action == "mount"
         and p.mounted_object_id == 0
         and cur_obj > 0
-        and not tile.contained_ids
         and p.age >= DEFAULT_ACTION_AGE
     ):
         m_obj = world_objects.get(cur_obj)
@@ -241,10 +248,28 @@ def apply_container_wear_mount_action(
             return True
         c_map = dict(p.clothing_slots)
         new_mult = compute_effective_speed_mult(world_objects, c_map, cur_obj)
-        local_tiles[coord] = TileSnapshot(object_id=0)
-        local_players[p.entity_id] = msgspec.structs.replace(p, mounted_object_id=cur_obj)
-        tile_changes.append(TileChangedDelta(msg.x, msg.y, 0))
-        mount_changes.append(MountChangedDelta(p.entity_id, cur_obj, new_mult))
+        m_eta = tile.decay_eta_ms if tile.decay_eta_ms > 0 else auto_decay_eta_fn(cur_obj)
+        local_tiles[coord] = TileSnapshot(object_id=0, floor_id=tile.floor_id)
+        local_players[p.entity_id] = msgspec.structs.replace(
+            p,
+            mounted_object_id=cur_obj,
+            mounted_contained_ids=tile.contained_ids,
+            mounted_contained_etas_ms=tile.contained_decay_etas_ms,
+            mounted_decay_eta_ms=m_eta,
+            mounted_metadata_id=tile.metadata_id,
+        )
+        tile_changes.append(TileChangedDelta(msg.x, msg.y, 0, floor_id=tile.floor_id))
+        mount_changes.append(
+            MountChangedDelta(
+                p.entity_id,
+                cur_obj,
+                new_mult,
+                new_mounted_contained_ids=tile.contained_ids,
+                new_mounted_contained_etas_ms=tile.contained_decay_etas_ms,
+                new_mounted_decay_eta_ms=m_eta,
+                new_mounted_metadata_id=tile.metadata_id,
+            )
+        )
         audit_events.append(
             AuditEventDelta("player_mount", now_ms, p.entity_id, msg.x, msg.y, cur_obj)
         )
@@ -254,9 +279,39 @@ def apply_container_wear_mount_action(
         dismount_id = p.mounted_object_id
         c_map = dict(p.clothing_slots)
         new_mult = compute_effective_speed_mult(world_objects, c_map, 0)
-        local_tiles[coord] = TileSnapshot(object_id=dismount_id)
-        local_players[p.entity_id] = msgspec.structs.replace(p, mounted_object_id=0)
-        tile_changes.append(TileChangedDelta(msg.x, msg.y, dismount_id))
+        d_eta = (
+            p.mounted_decay_eta_ms
+            if p.mounted_decay_eta_ms > 0
+            else auto_decay_eta_fn(dismount_id)
+        )
+        local_tiles[coord] = TileSnapshot(
+            object_id=dismount_id,
+            contained_ids=p.mounted_contained_ids,
+            contained_decay_etas_ms=p.mounted_contained_etas_ms,
+            decay_eta_ms=d_eta,
+            metadata_id=p.mounted_metadata_id,
+            floor_id=tile.floor_id,
+        )
+        local_players[p.entity_id] = msgspec.structs.replace(
+            p,
+            mounted_object_id=0,
+            mounted_contained_ids=(),
+            mounted_contained_etas_ms=(),
+            mounted_decay_eta_ms=0,
+            mounted_metadata_id=0,
+        )
+        tile_changes.append(
+            TileChangedDelta(
+                msg.x,
+                msg.y,
+                dismount_id,
+                decay_eta_ms=d_eta,
+                contained_ids=p.mounted_contained_ids,
+                contained_decay_etas_ms=p.mounted_contained_etas_ms,
+                metadata_id=p.mounted_metadata_id,
+                floor_id=tile.floor_id,
+            )
+        )
         mount_changes.append(MountChangedDelta(p.entity_id, 0, new_mult))
         audit_events.append(
             AuditEventDelta("player_dismount", now_ms, p.entity_id, msg.x, msg.y, dismount_id)

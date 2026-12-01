@@ -150,17 +150,21 @@ class WebPortalServer:
         if not soul_id or not key:
             await self._send_json(stream, conn, 400, {"error": "missing_soul_id_or_key"})
             return
-        if not token or token not in self._activation_tokens:
+        email = self._activation_tokens.pop(token, None) if token else None
+        if email is None:
             await self._send_json(stream, conn, 400, {"error": "invalid_or_expired_token"})
             return
-        email = self._activation_tokens[token]
-        status, resp = await self._admin_client.request_json(
-            "POST",
-            "/internal/activate",
-            {"email": email, "soulId": soul_id, "key": key},
-        )
-        if status == 200:
-            self._activation_tokens.pop(token, None)
+        try:
+            status, resp = await self._admin_client.request_json(
+                "POST",
+                "/internal/activate",
+                {"email": email, "soulId": soul_id, "key": key},
+            )
+        except BaseException:
+            self._activation_tokens.setdefault(token, email)
+            raise
+        if status != 200:
+            self._activation_tokens.setdefault(token, email)
         await self._send_json(stream, conn, status, resp)
 
     async def _handle_portal_api(
@@ -211,7 +215,8 @@ class WebPortalServer:
 
         if method == "GET" and path == "/api/portal/leaderboards":
             limit = int(qs.get("limit", ["20"])[0]) if qs.get("limit", ["20"])[0].isdigit() else 20
-            await self._send_json(stream, conn, 200, self._db.get_leaderboards(limit=limit))
+            lb = await anyio.to_thread.run_sync(lambda: self._db.get_leaderboards(limit=limit))
+            await self._send_json(stream, conn, 200, lb)
             return
 
         if method == "GET" and path == "/api/portal/modules":
@@ -227,16 +232,15 @@ class WebPortalServer:
         if method == "GET" and path == "/api/portal/me":
             from typing import cast
 
-            _, accs = await self._admin_client.request_json("GET", "/internal/accounts")
-            raw_list = accs.get("accounts")
-            accounts_list = cast(list[object], raw_list) if isinstance(raw_list, list) else []
-            mine: dict[str, object] | None = None
-            for item in accounts_list:
-                if isinstance(item, dict):
-                    item_d = {str(k): v for k, v in cast(dict[object, object], item).items()}
-                    if item_d.get("email") == sess.subject:
-                        mine = item_d
-                        break
+            st_me, acc_resp = await self._admin_client.request_json(
+                "POST", "/internal/accounts/get", {"identifier": sess.subject}
+            )
+            raw_acc = acc_resp.get("account") if st_me == 200 else None
+            mine: dict[str, object] | None = (
+                {str(k): v for k, v in cast(dict[object, object], raw_acc).items()}
+                if isinstance(raw_acc, dict)
+                else None
+            )
             soul_id = mine.get("soulId") if mine is not None else None
             await self._send_json(
                 stream,
@@ -248,8 +252,9 @@ class WebPortalServer:
                         "email": sess.subject,
                         "soulId": soul_id,
                         "role": mine.get("role", "player") if mine is not None else "player",
-                        "stats": self._db.get_player_stats(
-                            str(soul_id) if isinstance(soul_id, str) else None
+                        "stats": await anyio.to_thread.run_sync(
+                            self._db.get_player_stats,
+                            str(soul_id) if isinstance(soul_id, str) else None,
                         ),
                     },
                 },
@@ -276,19 +281,17 @@ class WebPortalServer:
             eve_only = qs.get("eveOnly", ["0"])[0] == "1"
             soul_id = qs.get("soulId", [""])[0] or None
             q = qs.get("q", [""])[0]
-            await self._send_json(
-                stream,
-                conn,
-                200,
-                self._db.query_history(
+            hist = await anyio.to_thread.run_sync(
+                lambda: self._db.query_history(
                     soul_id=soul_id,
                     q=q,
                     min_age=min_age,
                     eve_only=eve_only,
                     page=page,
                     page_size=ps,
-                ),
+                )
             )
+            await self._send_json(stream, conn, 200, hist)
             return
 
         await self._send_json(stream, conn, 404, {"error": "not_found"})
@@ -348,14 +351,17 @@ class WebPortalServer:
             return
 
         if method == "GET" and path == "/api/overview":
-            await self._send_json(stream, conn, 200, self._db.get_overview())
+            ov = await anyio.to_thread.run_sync(self._db.get_overview)
+            await self._send_json(stream, conn, 200, ov)
             return
         if method == "GET" and path == "/api/audit":
             limit = int(qs.get("limit", ["50"])[0]) if qs.get("limit", ["50"])[0].isdigit() else 50
-            await self._send_json(stream, conn, 200, {"items": self._db.get_audit_log(limit=limit)})
+            items = await anyio.to_thread.run_sync(lambda: self._db.get_audit_log(limit=limit))
+            await self._send_json(stream, conn, 200, {"items": items})
             return
         if method == "GET" and path == "/api/backup-status":
-            await self._send_json(stream, conn, 200, self._db.get_backup_status())
+            bk = await anyio.to_thread.run_sync(self._db.get_backup_status)
+            await self._send_json(stream, conn, 200, bk)
             return
         if method == "GET" and path == "/api/accounts":
             status, resp = await self._admin_client.request_json("GET", "/internal/accounts")

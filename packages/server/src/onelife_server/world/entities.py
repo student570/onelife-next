@@ -28,12 +28,18 @@ class PlayerEntity:
     held_contained_ids: tuple[int, ...] = ()
     held_contained_etas_ms: tuple[int, ...] = ()
     held_decay_eta_ms: int = 0
+    held_decay_time_stretch: float = 1.0
     mounted_object_id: int = 0
+    mounted_contained_ids: tuple[int, ...] = ()
+    mounted_contained_etas_ms: tuple[int, ...] = ()
+    mounted_decay_eta_ms: int = 0
+    mounted_metadata_id: int = 0
     speed_mult: float = 1.0
     last_move_ms: int = 0
     move_budget_tiles: float = 8.0
     role: RoleLevel = RoleLevel.PLAYER
     aoi_chunks: set[ChunkCoord] = field(default_factory=set)
+    visible_entity_ids: set[int] = field(default_factory=set)
     last_seq: int = 0
     food: int = 18
     max_food: int = 18
@@ -46,18 +52,29 @@ class PlayerEntity:
     has_home: bool = False
     temperature: float = 0.5
     hunger_acc_sec: float = 0.0
+    starving_since_ms: int = 0
     clothing_slots: dict[str, int] = field(default_factory=dict)
     is_eve: bool = True
     mother_entity_id: int | None = None
     mother_name: str = ""
     character_name: str = ""
     lineage_eve_id: int = 0
+    ancestor_ids: tuple[int, ...] = ()
     soul_id: str | None = None
     account_email: str = ""
     soul_awakened: bool = False
     vog_enabled: bool = False
     cursed: bool = False
     bleeding_until_ms: int = 0
+    bleed_lethal_at_ms: int = 0
+    hazard_immune_until_ms: int = 0
+    alcohol_until_ms: int = 0
+    emote: str = ""
+    emote_until_ms: int = 0
+    held_player_id: int = 0
+    carried_by_entity_id: int = 0
+    last_nurse_ms: int = 0
+    disconnected_at_ms: int = 0
     curse_tokens: int = 1
     curse_score: int = 0
     leader_entity_id: int = 0
@@ -67,6 +84,9 @@ class PlayerEntity:
     last_sent_yum: int = -1
     last_sent_temp_q: int = -1
     last_sent_craving: int = -1
+    last_sent_home: tuple[int, int, bool] = (0, 0, False)
+    last_sent_bleeding: bool = False
+    last_sent_dying: bool = False
 
     def to_delta(self) -> EntityDelta:
         return EntityDelta(
@@ -85,6 +105,10 @@ class PlayerEntity:
             cursed=self.cursed,
             mounted_object_id=self.mounted_object_id,
             held_contained_ids=self.held_contained_ids,
+            bleeding=self.bleeding_until_ms > 0,
+            emote=self.emote,
+            held_player_id=self.held_player_id,
+            carried_by_entity_id=self.carried_by_entity_id,
         )
 
 
@@ -116,6 +140,7 @@ class EntityTable:
         mother_name: str = "",
         character_name: str = "",
         lineage_eve_id: int = 0,
+        ancestor_ids: tuple[int, ...] = (),
         soul_id: str | None = None,
         account_email: str = "",
     ) -> PlayerEntity:
@@ -138,11 +163,67 @@ class EntityTable:
             mother_name=mother_name,
             character_name=character_name,
             lineage_eve_id=resolved_eve_id,
+            ancestor_ids=ancestor_ids,
             soul_id=soul_id,
             account_email=account_email,
         )
         self._entities[eid] = ent
         self._session_to_entity[session_id] = eid
+        return ent
+
+    def detach_session(self, session_id: int, now_ms: int) -> PlayerEntity | None:
+        """Detach socket session while keeping entity alive during reconnect grace period."""
+        eid = self._session_to_entity.pop(session_id, None)
+        if eid is None:
+            return None
+        ent = self._entities.get(eid)
+        if ent is not None:
+            ent.session_id = 0
+            ent.disconnected_at_ms = now_ms
+            ent.aoi_chunks.clear()
+        return ent
+
+    def reattach_session(self, entity_id: int, new_session_id: int) -> PlayerEntity | None:
+        """Reattach a disconnected entity to a new WebSocket session."""
+        ent = self._entities.get(entity_id)
+        if ent is None:
+            return None
+        if ent.session_id > 0:
+            self._session_to_entity.pop(ent.session_id, None)
+        ent.session_id = new_session_id
+        ent.disconnected_at_ms = 0
+        self._session_to_entity[new_session_id] = entity_id
+        return ent
+
+    def find_disconnected_by_account(
+        self, *, soul_id: str | None = None, account_email: str = "", identifier: str = ""
+    ) -> PlayerEntity | None:
+        """Locate a disconnected player entity eligible for reconnect recovery."""
+        for ent in self._entities.values():
+            if ent.session_id != 0 or ent.disconnected_at_ms <= 0:
+                continue
+            if soul_id and ent.soul_id and ent.soul_id.lower() == soul_id.lower():
+                return ent
+            if (
+                account_email
+                and ent.account_email
+                and ent.account_email.lower() == account_email.lower()
+            ):
+                return ent
+            if (
+                not soul_id
+                and not account_email
+                and identifier
+                and ent.identifier == identifier
+            ):
+                return ent
+        return None
+
+    def remove_entity(self, entity_id: int) -> PlayerEntity | None:
+        """Remove an entity directly by entity_id (even when already detached)."""
+        ent = self._entities.pop(entity_id, None)
+        if ent is not None and ent.session_id > 0:
+            self._session_to_entity.pop(ent.session_id, None)
         return ent
 
     def remove_session(self, session_id: int) -> int | None:
