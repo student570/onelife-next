@@ -72,9 +72,7 @@ class ReadOnlyPortalDB:
                 out.append((int(seq), int(ts_ms), {str(k): v for k, v in raw_map.items()}))
         return out
 
-    def get_leaderboards(
-        self, *, limit: int = 20, cache_ttl_sec: float = 5.0
-    ) -> dict[str, object]:
+    def get_leaderboards(self, *, limit: int = 20, cache_ttl_sec: float = 5.0) -> dict[str, object]:
         capped = max(1, min(limit, MAX_LEADERBOARD_LIMIT))
         now_m = time.monotonic()
         cached = self._lb_cache.get(capped)

@@ -210,12 +210,7 @@ class EntityTable:
                 and ent.account_email.lower() == account_email.lower()
             ):
                 return ent
-            if (
-                not soul_id
-                and not account_email
-                and identifier
-                and ent.identifier == identifier
-            ):
+            if not soul_id and not account_email and identifier and ent.identifier == identifier:
                 return ent
         return None
 

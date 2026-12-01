@@ -9,6 +9,7 @@ const COLOR_CREAM: Color = Color(0.945, 0.902, 0.824, 1.0)
 const COLOR_GOLD: Color = Color(1.0, 0.843, 0.350, 1.0)
 const COLOR_CRIMSON: Color = Color(0.920, 0.320, 0.280, 1.0)
 const COLOR_MINT: Color = Color(0.520, 0.860, 0.560, 1.0)
+const COLOR_MUTED: Color = Color(0.760, 0.700, 0.610, 1.0)
 
 static var _font: Font = null
 static var _wood_tex: Texture2D = null

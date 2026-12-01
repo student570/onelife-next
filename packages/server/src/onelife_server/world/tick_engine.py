@@ -482,13 +482,17 @@ class TickEngine:
             epoch_seconds=self._epoch_seconds,
         )
 
-        entity_dirty = self._pending_entity_dirty or held_decay_dirty or bool(
-            deltas.moves
-            or deltas.held_changes
-            or deltas.clothing_changes
-            or deltas.mount_changes
-            or deltas.carry_changes
-            or self._pending_removed_eids
+        entity_dirty = (
+            self._pending_entity_dirty
+            or held_decay_dirty
+            or bool(
+                deltas.moves
+                or deltas.held_changes
+                or deltas.clothing_changes
+                or deltas.mount_changes
+                or deltas.carry_changes
+                or self._pending_removed_eids
+            )
         )
         self._pending_entity_dirty = False
 
@@ -534,9 +538,10 @@ class TickEngine:
 
         # Monument / apocalypse trigger broadcasts
         for tc in deltas.tile_changes:
-            if tc.new_object_id > 0 and (
-                m_obj := self._world_bundle.objects.get(tc.new_object_id)
-            ) is not None:
+            if (
+                tc.new_object_id > 0
+                and (m_obj := self._world_bundle.objects.get(tc.new_object_id)) is not None
+            ):
                 announce = self._advanced.record_monument_or_apocalypse(m_obj)
                 if announce:
                     ann_pkt = msgspec.msgpack.encode(

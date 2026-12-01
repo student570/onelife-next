@@ -137,9 +137,7 @@ def _decay_slot_sequence(
                 if rule.target_change_chance < 1.0 and (
                     rule.target_change_chance <= 0.0 or rng.random() >= rule.target_change_chance
                 ):
-                    new_oid = (
-                        rule.new_target_no_change if rule.new_target_no_change >= 0 else cid
-                    )
+                    new_oid = rule.new_target_no_change if rule.new_target_no_change >= 0 else cid
                 new_oid = resolve_prob_set(new_oid, world_bundle.categories, rng)
                 if new_oid <= 0:
                     ids.pop(i)
@@ -202,9 +200,7 @@ def process_player_item_decays(
                     if new_held > 0:
                         next_rule = lookup_auto_decay(transition_index, new_held)
                         if next_rule is not None:
-                            dur = compute_decay_duration_ms(
-                                next_rule, epoch_seconds=epoch_seconds
-                            )
+                            dur = compute_decay_duration_ms(next_rule, epoch_seconds=epoch_seconds)
                             if dur > 0:
                                 next_eta = now_ms + dur
                     ent.held_object_id = new_held
@@ -495,9 +491,7 @@ def process_due_decays(
                         ensure_chunk_fn
                         if ensure_chunk_fn is not None
                         else (
-                            lambda cc: generate_chunk_if_absent(
-                                grid, cc, world_bundle, world_seed
-                            )
+                            lambda cc: generate_chunk_if_absent(grid, cc, world_bundle, world_seed)
                         )
                     ),
                 )

@@ -280,9 +280,7 @@ def apply_container_wear_mount_action(
         c_map = dict(p.clothing_slots)
         new_mult = compute_effective_speed_mult(world_objects, c_map, 0)
         d_eta = (
-            p.mounted_decay_eta_ms
-            if p.mounted_decay_eta_ms > 0
-            else auto_decay_eta_fn(dismount_id)
+            p.mounted_decay_eta_ms if p.mounted_decay_eta_ms > 0 else auto_decay_eta_fn(dismount_id)
         )
         local_tiles[coord] = TileSnapshot(
             object_id=dismount_id,

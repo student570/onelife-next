@@ -51,10 +51,7 @@ def compute_kinship_label(
         return "母亲"
     if target.mother_entity_id == viewer.entity_id:
         return "儿子" if is_male else "女儿"
-    if (
-        viewer.mother_entity_id is not None
-        and viewer.mother_entity_id == target.mother_entity_id
-    ):
+    if viewer.mother_entity_id is not None and viewer.mother_entity_id == target.mother_entity_id:
         return "兄弟" if is_male else "姐妹"
     if len(viewer.ancestor_ids) >= 2 and viewer.ancestor_ids[1] == target.entity_id:
         return "外祖母"
@@ -72,10 +69,7 @@ def compute_kinship_label(
         and viewer.mother_entity_id == target.ancestor_ids[1]
     ):
         return "外甥" if is_male else "外甥女"
-    if (
-        viewer.lineage_eve_id > 0
-        and viewer.lineage_eve_id == target.lineage_eve_id
-    ):
+    if viewer.lineage_eve_id > 0 and viewer.lineage_eve_id == target.lineage_eve_id:
         return "同族亲戚"
     return ""
 

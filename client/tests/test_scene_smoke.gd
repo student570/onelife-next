@@ -64,7 +64,8 @@ func _run_smoke() -> bool:
 	if not hud.death_modal.is_modal_open() or hud._login_box.visible:
 		push_error("DeathModal should remain open and login box hidden on session_ended")
 		return false
-	if not hud.death_modal.get_summary_text().contains("60") or not hud.death_modal.get_summary_text().contains("old_age"):
+	var death_txt: String = hud.death_modal.get_summary_text()
+	if not death_txt.contains("60") or (not death_txt.contains("old_age") and not death_txt.contains("寿终正寝")):
 		push_error("DeathModal missing summary fields")
 		return false
 	hud.death_modal.call("_on_confirm_pressed")

@@ -427,9 +427,7 @@ def evaluate_tick_commands(
                     HeldChangedDelta(p.entity_id, picked_floor, new_held_decay_eta_ms=held_eta)
                 )
                 audit_events.append(
-                    AuditEventDelta(
-                        "floor_pickup", now_ms, p.entity_id, msg.x, msg.y, picked_floor
-                    )
+                    AuditEventDelta("floor_pickup", now_ms, p.entity_id, msg.x, msg.y, picked_floor)
                 )
 
         elif msg.action == "swap" and p.held_object_id > 0 and cur_obj > 0:

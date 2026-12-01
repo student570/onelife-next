@@ -195,12 +195,14 @@ def test_bug03_portal_ban_kicks_online_session_and_bug05_bug06_sqlite(tmp_path: 
             persistence=worker,
             kick_account_fn=eng.queue_kick_account,
         )
-        status, _ = dispatch_internal_admin_route(
+        res = dispatch_internal_admin_route(
             "POST",
             "/internal/accounts/status",
             b'{"identifier":"bad@example.com","status":"banned"}',
             ctx,
         )
+        assert res is not None
+        status, _ = res
         assert status == 200
         out = eng.step_once()
         assert 1 in out.disconnect_session_ids
@@ -271,19 +273,23 @@ def test_bug09_stretch_bug10_age_bug11_portal_meta_bug12_single_lookup(tmp_path:
 
         # BUG-11 & BUG-12: portal_modules persists to world_meta & /internal/accounts/get works
         ctx = AdminRouteContext(account_store=store, persistence=worker)
-        st_m, _ = dispatch_internal_admin_route(
+        res_m = dispatch_internal_admin_route(
             "POST",
             "/internal/portal-modules",
             b'{"modules":[{"id":"news","title":"Notice","content":"Hi"}]}',
             ctx,
         )
+        assert res_m is not None
+        st_m, _ = res_m
         assert st_m == 200
-        st_g, resp_g = dispatch_internal_admin_route(
+        res_g = dispatch_internal_admin_route(
             "POST",
             "/internal/accounts/get",
             b'{"identifier":"alice@example.com"}',
             ctx,
         )
+        assert res_g is not None
+        st_g, resp_g = res_g
         assert st_g == 200 and resp_g["account"]["soulId"] == "ALICE"  # type: ignore[index]
     finally:
         worker.shutdown_and_flush()

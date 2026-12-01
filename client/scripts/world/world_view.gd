@@ -440,7 +440,11 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 	if asset_loader != null:
 		var fdef: Dictionary = asset_loader.resolve_object(oid)
 		var ftags_v: Variant = fdef.get("tags", {})
-		if ftags_v is Dictionary and bool((ftags_v as Dictionary).get("floor_hugging", false)):
+		var is_floor_hugging: bool = false
+		if ftags_v is Dictionary:
+			var ftags: Dictionary = ftags_v
+			is_floor_hugging = bool(ftags.get("floor_hugging", false))
+		if is_floor_hugging:
 			view.z_index = -1
 		else:
 			view.z_index = 0
@@ -526,8 +530,10 @@ func is_tile_walkable(tile: Vector2i) -> bool:
 	if oid > 0:
 		var odef: Dictionary = asset_loader.resolve_object(oid)
 		var tags_v: Variant = odef.get("tags", {})
-		if tags_v is Dictionary and bool((tags_v as Dictionary).get("blocks_walking", false)):
-			return false
+		if tags_v is Dictionary:
+			var tags: Dictionary = tags_v
+			if bool(tags.get("blocks_walking", false)):
+				return false
 	for r: int in range(1, 4):
 		var ltd: Dictionary = _to_dict(_tiles.get(tile + Vector2i(-r, 0), {}))
 		var loid: int = int(ltd.get("object_id", 0))

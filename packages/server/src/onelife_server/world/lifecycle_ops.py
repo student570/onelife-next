@@ -334,7 +334,7 @@ def step_all_physiology(
                 and oid not in ent.eaten_food_ids
             )
             if edible:
-                pick_idx = (world_seed ^ ent.entity_id ^ len(ent.eaten_food_ids) ^ (now_ms // 1000))
+                pick_idx = world_seed ^ ent.entity_id ^ len(ent.eaten_food_ids) ^ (now_ms // 1000)
                 ent.craving_id = edible[abs(pick_idx) % len(edible)]
         if sid <= 0:
             continue
