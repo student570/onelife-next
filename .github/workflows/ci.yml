@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  python-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python 3.12 workspace
+        run: uv sync --python 3.12
+
+      - name: Ruff lint & format check
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: BasedPyright strict type check
+        run: uv run basedpyright
+
+      - name: Run unit & schema tests
+        run: uv run pytest
+
+      - name: Module line-count review warning (non-blocking)
+        run: uv run python scripts/check_loc.py
+
+  godot-ci:
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'workflow_dispatch'
+    # Path-filtered execution once Phase 3 client/ lands:
+    # on.push/pull_request paths: ['client/**', 'tests/golden/**']
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Godot headless placeholder check (Phase 3+)
+        run: |
+          if [ ! -f client/project.godot ]; then
+            echo "Phase 3 client not yet initialized; skipping Godot checks."
+            exit 0
+          fi
+          echo "Run godot4 --headless validation when Phase 3 client exists."

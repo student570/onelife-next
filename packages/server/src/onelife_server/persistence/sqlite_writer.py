@@ -1,0 +1,419 @@
+"""Single-Writer SQLite WAL Persistence Worker on a dedicated OS thread."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from collections import deque
+from enum import StrEnum
+from pathlib import Path
+
+import msgspec
+
+from onelife_server.observability.logging import get_logger
+
+ChunkCoord = tuple[int, int]
+
+
+class WriterHealth(StrEnum):
+    """Lifecycle and health state of the dedicated SQLite PersistenceWorker."""
+
+    STARTING = "starting"
+    HEALTHY = "healthy"
+    STOPPING = "stopping"
+    FAILED = "failed"
+    STOPPED = "stopped"
+
+
+class AppendEvent(msgspec.Struct, frozen=True):
+    """Immutable append-only audit/world event queued for durable WAL commit."""
+
+    event_type: str
+    ts_ms: int
+    payload: bytes
+
+
+class FlushStats(msgspec.Struct, frozen=True):
+    """Persistence diagnostics and shutdown flush summary."""
+
+    batches_committed: int
+    chunks_written: int
+    events_written: int
+    checkpoint_runs: int
+    remaining_dirty_chunks: int
+    remaining_append_events: int
+    clean_shutdown: bool
+    health: str = "stopped"
+
+
+class PersistenceWorker:
+    """Dedicated OS thread owning the sole writable SQLite WAL connection.
+
+    Dual-model persistence isolation:
+    1. Chunk state (Latest-State-Wins): `enqueue_chunk_snapshot()` stores immutable
+       serialized chunk bytes in a short-lock coalescing dict and wakes the writer.
+    2. Append-only events: `try_enqueue_event()` / `enqueue_accepted_event()` use a
+       bounded deque with ingress Admission Control (`can_accept_event()`); accepted
+       events are never silently dropped and are fully drained on shutdown.
+    """
+
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        append_capacity: int = 4096,
+        append_high_watermark: int = 3584,
+        flush_interval_sec: float = 0.2,
+        checkpoint_every_batches: int = 25,
+    ) -> None:
+        self._db_path = db_path
+        self._append_capacity = append_capacity
+        self._append_high_watermark = append_high_watermark
+        self._flush_interval_sec = flush_interval_sec
+        self._checkpoint_every_batches = max(1, checkpoint_every_batches)
+        self._log = get_logger("persistence")
+
+        self._dirty_lock = threading.Lock()
+        self._dirty_chunks: dict[ChunkCoord, bytes] = {}
+
+        self._append_lock = threading.Lock()
+        self._append_queue: deque[AppendEvent] = deque()
+
+        self._state_lock = threading.Lock()
+        self._health: WriterHealth = WriterHealth.STARTING
+
+        self._wake_event = threading.Event()
+        self._ready_event = threading.Event()
+        self._stop_requested = False
+        self._started = False
+        self._thread: threading.Thread | None = None
+        self._startup_error: BaseException | None = None
+        self._fatal_error: BaseException | None = None
+        self._initial_chunks: dict[ChunkCoord, bytes] = {}
+
+        self._stats_lock = threading.Lock()
+        self._batches_committed = 0
+        self._chunks_written = 0
+        self._events_written = 0
+        self._checkpoint_runs = 0
+        self._clean_shutdown = False
+
+    @property
+    def health(self) -> WriterHealth:
+        with self._state_lock:
+            return self._health
+
+    @property
+    def fatal_error(self) -> BaseException | None:
+        with self._state_lock:
+            return self._fatal_error
+
+    @property
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def _require_healthy_for_write(self, operation: str) -> None:
+        with self._state_lock:
+            health = self._health
+            fatal = self._fatal_error
+        if health == WriterHealth.FAILED:
+            raise RuntimeError(f"PersistenceWorker is FAILED during {operation}") from fatal
+        if health != WriterHealth.HEALTHY:
+            raise RuntimeError(f"PersistenceWorker is {health.value}; rejecting {operation}")
+
+    def start(self) -> dict[ChunkCoord, bytes]:
+        """Start the dedicated OS thread, initialize SQLite WAL, and return persisted chunks."""
+        if self._started:
+            raise RuntimeError("PersistenceWorker already started")
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._state_lock:
+            self._health = WriterHealth.STARTING
+            self._startup_error = None
+            self._fatal_error = None
+        with self._stats_lock:
+            self._clean_shutdown = False
+        self._stop_requested = False
+        self._ready_event.clear()
+        self._thread = threading.Thread(
+            target=self._worker_main,
+            name="onelife-sqlite-writer",
+            daemon=False,
+        )
+        self._thread.start()
+        self._ready_event.wait()
+        if self._startup_error is not None:
+            self._thread.join(timeout=5.0)
+            raise RuntimeError("SQLite writer failed to start") from self._startup_error
+        self._started = True
+        return dict(self._initial_chunks)
+
+    def enqueue_chunk_snapshot(self, coord: ChunkCoord, payload: bytes) -> None:
+        """Coalesce latest immutable chunk snapshot bytes without blocking the Tick loop."""
+        self._require_healthy_for_write("enqueue_chunk_snapshot")
+        with self._dirty_lock:
+            self._dirty_chunks[coord] = payload
+        self._wake_event.set()
+
+    def can_accept_event(self) -> bool:
+        """Ingress Admission Control predicate against writer health and high watermark."""
+        if self.health != WriterHealth.HEALTHY:
+            return False
+        with self._append_lock:
+            return (
+                not self._stop_requested and len(self._append_queue) < self._append_high_watermark
+            )
+
+    def try_enqueue_event(self, event: AppendEvent, *, respect_high_watermark: bool = True) -> bool:
+        """Try to accept and enqueue an append-only event. Returns False if unhealthy/full."""
+        if self.health != WriterHealth.HEALTHY:
+            return False
+        limit = self._append_high_watermark if respect_high_watermark else self._append_capacity
+        with self._append_lock:
+            if self._stop_requested or len(self._append_queue) >= limit:
+                return False
+            self._append_queue.append(event)
+        self._wake_event.set()
+        return True
+
+    def enqueue_accepted_event(self, event: AppendEvent) -> None:
+        """Enqueue an event already admitted at ingress; raises on unhealthy or hard cap."""
+        self._require_healthy_for_write("enqueue_accepted_event")
+        with self._append_lock:
+            if self._stop_requested:
+                raise RuntimeError("PersistenceWorker is stopping; cannot accept new event")
+            if len(self._append_queue) >= self._append_capacity:
+                raise OverflowError("Append event queue exceeded hard capacity")
+            self._append_queue.append(event)
+        self._wake_event.set()
+
+    def pending_counts(self) -> tuple[int, int]:
+        """Return (dirty_chunks_count, append_events_count)."""
+        with self._dirty_lock:
+            dirty_n = len(self._dirty_chunks)
+        with self._append_lock:
+            append_n = len(self._append_queue)
+        return dirty_n, append_n
+
+    def get_stats(self) -> FlushStats:
+        dirty_n, append_n = self.pending_counts()
+        health = self.health
+        with self._stats_lock:
+            return FlushStats(
+                batches_committed=self._batches_committed,
+                chunks_written=self._chunks_written,
+                events_written=self._events_written,
+                checkpoint_runs=self._checkpoint_runs,
+                remaining_dirty_chunks=dirty_n,
+                remaining_append_events=append_n,
+                clean_shutdown=self._clean_shutdown,
+                health=health.value,
+            )
+
+    def shutdown_and_flush(self, timeout_sec: float = 10.0) -> FlushStats:
+        """Signal shutdown, wake writer thread, and block until drained & WAL checkpointed.
+
+        Must be called via `await anyio.to_thread.run_sync(...)` when invoked from AnyIO.
+        Raises RuntimeError if the writer failed at runtime or did not cleanly checkpoint.
+        """
+        if self._thread is not None and self._started:
+            with self._state_lock:
+                if self._health == WriterHealth.HEALTHY:
+                    self._health = WriterHealth.STOPPING
+            with self._append_lock:
+                self._stop_requested = True
+            self._wake_event.set()
+            self._thread.join(timeout=timeout_sec)
+            if self._thread.is_alive():
+                raise TimeoutError(f"PersistenceWorker did not exit within {timeout_sec}s")
+            self._started = False
+
+        with self._state_lock:
+            fatal = self._fatal_error
+            health = self._health
+        with self._stats_lock:
+            clean = self._clean_shutdown
+
+        if fatal is not None:
+            raise RuntimeError(f"PersistenceWorker failed: {fatal}") from fatal
+        if health == WriterHealth.FAILED:
+            raise RuntimeError("PersistenceWorker is in FAILED state")
+        if self._thread is not None and not clean:
+            raise RuntimeError("PersistenceWorker did not complete a clean shutdown")
+        return self.get_stats()
+
+    def _open_connection(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self._db_path)
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS chunks (
+                cx INTEGER NOT NULL,
+                cy INTEGER NOT NULL,
+                payload BLOB NOT NULL,
+                updated_ms INTEGER NOT NULL,
+                PRIMARY KEY (cx, cy)
+            );
+            CREATE TABLE IF NOT EXISTS append_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                event_type TEXT NOT NULL,
+                ts_ms INTEGER NOT NULL,
+                payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS world_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """
+        )
+        conn.commit()
+        return conn
+
+    def _drain_pending(self) -> tuple[dict[ChunkCoord, bytes], list[AppendEvent]]:
+        with self._dirty_lock:
+            chunks = self._dirty_chunks
+            self._dirty_chunks = {}
+        with self._append_lock:
+            events = list(self._append_queue)
+            self._append_queue.clear()
+        return chunks, events
+
+    def _commit_transaction(
+        self,
+        conn: sqlite3.Connection,
+        chunks: dict[ChunkCoord, bytes],
+        events: list[AppendEvent],
+    ) -> bool:
+        """Commit one batch transaction. Returns True if periodic PASSIVE checkpoint is due."""
+        if not chunks and not events:
+            return False
+        now_ms = int(time.time() * 1000)
+        try:
+            with conn:
+                if chunks:
+                    conn.executemany(
+                        """
+                        INSERT INTO chunks(cx, cy, payload, updated_ms)
+                        VALUES (?, ?, ?, ?)
+                        ON CONFLICT(cx, cy) DO UPDATE SET
+                            payload = excluded.payload,
+                            updated_ms = excluded.updated_ms
+                        """,
+                        [(cx, cy, payload, now_ms) for (cx, cy), payload in chunks.items()],
+                    )
+                if events:
+                    conn.executemany(
+                        "INSERT INTO append_events(event_type, ts_ms, payload) VALUES (?, ?, ?)",
+                        [(ev.event_type, ev.ts_ms, ev.payload) for ev in events],
+                    )
+        except BaseException as exc:
+            self._log.error(
+                "sqlite_transaction_failed",
+                dirty_chunks=len(chunks),
+                append_events=len(events),
+                error=str(exc),
+            )
+            raise
+
+        with self._stats_lock:
+            self._batches_committed += 1
+            self._chunks_written += len(chunks)
+            self._events_written += len(events)
+            return self._batches_committed % self._checkpoint_every_batches == 0
+
+    def _run_checkpoint(self, conn: sqlite3.Connection, mode: str) -> tuple[int, int, int]:
+        """Execute PRAGMA wal_checkpoint and return (busy, log_frames, checkpointed)."""
+        try:
+            row = conn.execute(f"PRAGMA wal_checkpoint({mode});").fetchone()
+        except BaseException as exc:
+            self._log.error("sqlite_checkpoint_failed", mode=mode, error=str(exc))
+            raise
+        if row is None or len(row) < 3:
+            raise RuntimeError(f"Unexpected wal_checkpoint({mode}) result: {row!r}")
+        busy, log_frames, checkpointed = int(row[0]), int(row[1]), int(row[2])
+        with self._stats_lock:
+            self._checkpoint_runs += 1
+        return busy, log_frames, checkpointed
+
+    def _commit_batch(
+        self,
+        conn: sqlite3.Connection,
+        chunks: dict[ChunkCoord, bytes],
+        events: list[AppendEvent],
+    ) -> None:
+        if self._commit_transaction(conn, chunks, events):
+            self._run_checkpoint(conn, "PASSIVE")
+
+    def _worker_main(self) -> None:
+        conn: sqlite3.Connection | None = None
+        initialized = False
+        try:
+            conn = self._open_connection()
+            rows = conn.execute("SELECT cx, cy, payload FROM chunks").fetchall()
+            self._initial_chunks = {(int(cx), int(cy)): bytes(payload) for cx, cy, payload in rows}
+            with self._state_lock:
+                self._health = WriterHealth.HEALTHY
+            initialized = True
+            self._ready_event.set()
+
+            while True:
+                self._wake_event.wait(timeout=self._flush_interval_sec)
+                self._wake_event.clear()
+
+                chunks, events = self._drain_pending()
+                if chunks or events:
+                    self._commit_batch(conn, chunks, events)
+
+                with self._append_lock:
+                    stopping = self._stop_requested
+                if stopping:
+                    while True:
+                        rem_chunks, rem_events = self._drain_pending()
+                        if not rem_chunks and not rem_events:
+                            break
+                        self._commit_batch(conn, rem_chunks, rem_events)
+
+                    busy, log_frames, checkpointed = self._run_checkpoint(conn, "TRUNCATE")
+                    if (
+                        busy != 0
+                        or log_frames < 0
+                        or checkpointed < 0
+                        or log_frames != checkpointed
+                    ):
+                        self._log.error(
+                            "sqlite_shutdown_checkpoint_busy",
+                            busy=busy,
+                            log_frames=log_frames,
+                            checkpointed=checkpointed,
+                        )
+                        with self._state_lock:
+                            self._fatal_error = RuntimeError(
+                                f"WAL truncate checkpoint incomplete: busy={busy}, "
+                                f"log={log_frames}, checkpointed={checkpointed}"
+                            )
+                            self._health = WriterHealth.FAILED
+                        with self._stats_lock:
+                            self._clean_shutdown = False
+                        break
+
+                    with self._stats_lock:
+                        self._clean_shutdown = True
+                    with self._state_lock:
+                        self._health = WriterHealth.STOPPED
+                    break
+        except BaseException as exc:  # pragma: no cover - defensive boundary
+            with self._state_lock:
+                if not initialized:
+                    self._startup_error = exc
+                self._fatal_error = exc
+                self._health = WriterHealth.FAILED
+            with self._stats_lock:
+                self._clean_shutdown = False
+            self._ready_event.set()
+            self._log.error("sqlite_writer_fatal_error", initialized=initialized, error=str(exc))
+        finally:
+            if conn is not None:
+                conn.close()

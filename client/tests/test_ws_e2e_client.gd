@@ -1,0 +1,105 @@
+extends SceneTree
+## Headless GDScript E2E test: connects WSClient to live onelife-server.
+## Supports normal play loop AND --expect-auth-fail drain verification.
+
+var _ws: WSClient = null
+var _expect_auth_fail: bool = false
+var _saw_auth_rejected: bool = false
+var _welcome_received: bool = false
+var _entity_id: int = 0
+var _step_stage: int = 0
+var _saw_dropped_at_2_0: bool = false
+var _failed: String = ""
+var _start_ms: int = 0
+
+
+func _init() -> void:
+	var args: PackedStringArray = OS.get_cmdline_user_args()
+	var port: int = 8005
+	for i: int in range(args.size()):
+		if args[i] == "--port" and i + 1 < args.size():
+			port = int(args[i + 1])
+		elif args[i] == "--expect-auth-fail":
+			_expect_auth_fail = true
+
+	_ws = WSClient.new()
+	root.add_child(_ws)
+	_ws.auth_received.connect(_on_auth)
+	_ws.welcome_received.connect(_on_welcome)
+	_ws.chunk_delta_received.connect(_on_chunk_delta)
+	_ws.protocol_error.connect(func(e: String) -> void: _failed = "protocol_error:" + e)
+	_ws.disconnected.connect(_on_disconnected)
+
+	_start_ms = Time.get_ticks_msec()
+	var dv: int = 9999 if _expect_auth_fail else 441
+	_ws.connect_to_server("ws://127.0.0.1:%d" % port, "godot_e2e_bot", "", dv)
+
+
+func _process(_delta: float) -> bool:
+	_ws.poll_network()
+	if _failed != "":
+		push_error(_failed)
+		quit(1)
+		return true
+	if _expect_auth_fail and _saw_auth_rejected:
+		if _ws.is_connected_ready():
+			push_error("is_connected_ready must stay false after auth reject")
+			quit(1)
+			return true
+		print("GODOT_WS_AUTH_FAIL_DRAIN_OK")
+		quit(0)
+		return true
+	if _saw_dropped_at_2_0:
+		print("GODOT_WS_E2E_OK entity_id=%d" % _entity_id)
+		_ws.disconnect_from_server()
+		quit(0)
+		return true
+	if Time.get_ticks_msec() - _start_ms > 10000:
+		push_error("timeout stage=%d" % _step_stage)
+		quit(1)
+		return true
+	return false
+
+
+func _on_auth(msg: Dictionary) -> void:
+	var ok: bool = bool(msg.get("ok", false))
+	if _expect_auth_fail:
+		if not ok:
+			_saw_auth_rejected = true
+		else:
+			_failed = "expected auth failure, got ok=true"
+	elif not ok:
+		_failed = "auth_rejected:" + str(msg)
+
+
+func _on_welcome(msg: Dictionary) -> void:
+	_welcome_received = true
+	_entity_id = int(msg.get("player_entity_id", 0))
+	_step_stage = 1
+	_ws.send_move(1, 0)
+	_ws.send_tile_action("pickup", 1, 0)
+	_ws.send_move(2, 0)
+	_ws.send_tile_action("drop", 2, 0)
+
+
+func _on_chunk_delta(msg: Dictionary) -> void:
+	if not _welcome_received or _step_stage < 1:
+		return
+	var tiles_v: Variant = msg.get("tiles", [])
+	if not (tiles_v is Array):
+		return
+	var tiles: Array = tiles_v
+	for tv: Variant in tiles:
+		if not (tv is Dictionary):
+			continue
+		var td: Dictionary = tv
+		if int(td.get("x", 0)) == 2 and int(td.get("y", 0)) == 0 and int(td.get("object_id", 0)) == 33:
+			_saw_dropped_at_2_0 = true
+
+
+func _on_disconnected(reason: String) -> void:
+	if _expect_auth_fail:
+		if not _saw_auth_rejected:
+			_failed = "closed_without_auth_result:" + reason
+	elif not _saw_dropped_at_2_0:
+		_failed = "disconnected_early:" + reason

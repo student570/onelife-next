@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "baseline_tag": "v441",
+  "data_version_number": 441,
+  "code_version_number": 441,
+  "legacy_repositories": {
+    "OneLife": {
+      "path": "../OneLife",
+      "remote": "https://github.com/student570/OneLife.git",
+      "commit": "96faadc5f60d357d2363c5b5294ebb761b8ee4b8",
+      "license": "Public Domain (no_copyright.txt)",
+      "status": "read-only reference until Phase 3 parity verified"
+    },
+    "OneLifeData7": {
+      "path": "../OneLifeData7",
+      "remote": "https://github.com/student570/OneLifeData7.git",
+      "commit": "60d01c496caeb7a6c5d412a8eba3738bd158545f",
+      "license": "Public Domain (no_copyright.txt)",
+      "status": "read-only external authoring asset source"
+    },
+    "minorGems": {
+      "path": "../minorGems",
+      "remote": "https://github.com/student570/minorGems.git",
+      "commit": "6cbb927f28728a6c5d412a8eba3738bd158545f",
+      "license": "Public Domain (no_copyright.txt)",
+      "status": "retired in onelife-next; read-only reference until Phase 3 archive"
+    }
+  }
+}

@@ -1,0 +1,3 @@
+email	pure_key	role	status	created_at	note	soul_id
+admin@test.local	ADMIN_KEY_123	admin	active	0		SOUL_ADMIN_1
+player1@test.local	PLAYER_KEY_123	player	active	0		

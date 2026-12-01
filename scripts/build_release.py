@@ -1,0 +1,398 @@
+"""Reproducible Phase 4B client release preflight, isolated export, and manifest generator.
+
+Strictly zero ``os.environ`` usage; all configuration is passed via CLI flags.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import msgspec
+from onelife_schema import ASSET_SCHEMA_VERSION, PROTOCOL_VERSION
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_verify import (
+    PRESET_PLATFORMS,
+    AssetSummary,
+    scan_forbidden_files,
+    validate_client_assets,
+    validate_export_presets,
+    verify_pck_contents,
+)
+
+CLIENT_STAGE_ITEMS: tuple[str, ...] = (
+    "client_catalog.msgpack",
+    "client_animations.msgpack",
+    "atlases",
+    "audio",
+    "ground",
+    "ui",
+)
+PLATFORM_SLUGS: dict[str, str] = {
+    "Linux/X11": "linux-x86_64",
+    "Windows Desktop": "windows-x86_64",
+}
+_KEEP_IMPORT_EXTS: frozenset[str] = frozenset({".png", ".wav", ".ogg"})
+_KEEP_IMPORT_SIDECAR: str = '[remap]\n\nimporter="keep"\n'
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(65536):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def stage_client_assets(source_dir: Path, staging_dir: Path) -> Path:
+    """Copy only allowlisted client assets from a compiled bundle dir into staging_dir."""
+    src_res = source_dir.resolve()
+    dst_res = staging_dir.resolve()
+    if not src_res.is_dir():
+        raise FileNotFoundError(f"Source bundle dir not found: {src_res}")
+    if src_res == dst_res or src_res in dst_res.parents or dst_res in src_res.parents:
+        raise ValueError(
+            f"Refusing to stage: source_dir ({src_res}) and staging_dir ({dst_res}) overlap"
+        )
+    if dst_res.exists():
+        shutil.rmtree(dst_res)
+    dst_res.mkdir(parents=True, exist_ok=True)
+    for item in CLIENT_STAGE_ITEMS:
+        src = src_res / item
+        if not src.exists():
+            continue
+        dst = dst_res / item
+        if src.is_dir():
+            shutil.copytree(src, dst)
+        else:
+            shutil.copy2(src, dst)
+    return dst_res
+
+
+def prepare_export_workspace(client_dir: Path, assets_dir: Path, workspace_dir: Path) -> Path:
+    """Create an isolated Godot export workspace with assets & importer='keep' sidecars."""
+    src_client = client_dir.resolve()
+    src_assets = assets_dir.resolve()
+    ws = workspace_dir.resolve()
+    if ws.exists():
+        shutil.rmtree(ws)
+
+    def _ignore_dev(_dir: str, names: list[str]) -> set[str]:
+        cur = Path(_dir).resolve()
+        ignored: set[str] = {".godot", "__pycache__", ".git"}
+        if cur == src_client:
+            ignored.update({"tests", "assets"})
+        if cur == src_client / "addons":
+            ignored.add("onelife_tools")
+        return ignored & set(names)
+
+    shutil.copytree(src_client, ws, ignore=_ignore_dev)
+    shutil.copytree(src_assets, ws / "assets")
+    leaks = scan_forbidden_files(ws, label="export_workspace")
+    if leaks:
+        raise ValueError("; ".join(leaks))
+
+    for p in sorted((ws / "assets").rglob("*")):
+        if p.is_file() and p.suffix.lower() in _KEEP_IMPORT_EXTS:
+            sidecar = Path(f"{p}.import")
+            sidecar.write_text(_KEEP_IMPORT_SIDECAR, encoding="utf-8")
+    return ws
+
+
+def _find_godot_bin(explicit: Path | None) -> Path:
+    if explicit is not None:
+        resolved = explicit.resolve()
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Godot binary not found: {resolved}")
+        return resolved
+    found = shutil.which("godot") or shutil.which("godot4")
+    if found:
+        return Path(found).resolve()
+    local = (Path.home() / ".local" / "bin" / "godot").resolve()
+    if local.is_file():
+        return local
+    raise FileNotFoundError("Godot 4 binary not found in PATH or ~/.local/bin/godot")
+
+
+def _godot_template_tag(godot_bin: Path) -> str:
+    proc = subprocess.run(  # noqa: S603
+        [str(godot_bin), "--version"], capture_output=True, text=True, timeout=15
+    )
+    raw = proc.stdout.strip() or "4.3.stable"
+    m = re.match(r"^(\d+\.\d+(?:\.\d+)?\.(?:stable|rc\d*|beta\d*|alpha\d*))", raw)
+    return m.group(1) if m else "4.3.stable"
+
+
+def check_export_template(preset: str, godot_bin: Path, templates_root: Path) -> Path:
+    """Verify the Godot export template required for preset exists."""
+    tag = _godot_template_tag(godot_bin)
+    template_dir = templates_root.resolve() / tag
+    filename = "linux_release.x86_64" if preset == "Linux/X11" else "windows_release_x86_64.exe"
+    tpl = template_dir / filename
+    if not tpl.is_file():
+        raise FileNotFoundError(
+            f"Missing Godot export template '{tpl}' for preset '{preset}'. "
+            f"Install Godot {tag} Export Templates into '{template_dir}' "
+            f"(Editor -> Manage Export Templates -> Download and Install)."
+        )
+    return tpl
+
+
+def _archive_paths(
+    files_with_arcnames: list[tuple[Path, str]], archive_path: Path, preset: str
+) -> Path:
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    if preset == "Windows Desktop" or archive_path.suffix == ".zip":
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for src, arcname in files_with_arcnames:
+                zf.write(src, arcname)
+    else:
+        with tarfile.open(archive_path, "w:gz") as tf:
+            for src, arcname in files_with_arcnames:
+                tf.add(src, arcname=arcname)
+    return archive_path
+
+
+def write_manifest_and_sums(
+    output_dir: Path,
+    *,
+    version: str,
+    preset: str,
+    mode: str,
+    r2_prefix: str,
+    summary: AssetSummary,
+    artifact_paths: list[Path],
+) -> tuple[Path, Path]:
+    """Write release_manifest.json and SHA256SUMS.txt for Cloudflare R2 distribution."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    artifacts: list[dict[str, Any]] = []
+    sum_lines: list[str] = []
+    for path in artifact_paths:
+        digest = _sha256_file(path)
+        rel_name = path.relative_to(output_dir).as_posix()
+        artifacts.append(
+            {
+                "filename": rel_name,
+                "bytes": path.stat().st_size,
+                "sha256": digest,
+                "r2_key": f"{r2_prefix}/{rel_name}",
+            }
+        )
+        sum_lines.append(f"{digest}  {rel_name}")
+
+    manifest = {
+        "release_version": version,
+        "protocol_version": PROTOCOL_VERSION,
+        "asset_schema_version": ASSET_SCHEMA_VERSION,
+        "data_version": summary.data_version,
+        "preset": preset,
+        "mode": mode,
+        "r2_prefix": r2_prefix,
+        "assets_summary": {
+            "base_objects": summary.base_object_count,
+            "atlas_pages": summary.atlas_page_count,
+            "ground_textures": summary.ground_texture_count,
+            "sounds": summary.sound_count,
+        },
+        "artifacts": artifacts,
+    }
+    manifest_path = output_dir / "release_manifest.json"
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    sums_path = output_dir / "SHA256SUMS.txt"
+    sums_path.write_text("\n".join(sum_lines) + ("\n" if sum_lines else ""), encoding="utf-8")
+    return manifest_path, sums_path
+
+
+def _run_export(
+    args: argparse.Namespace,
+    client_dir: Path,
+    assets_dir: Path,
+    output_dir: Path,
+) -> tuple[int, list[Path]]:
+    try:
+        godot_bin = _find_godot_bin(args.godot_bin)
+        check_export_template(args.preset, godot_bin, args.templates_dir)
+    except FileNotFoundError as exc:
+        print(f"[EXPORT TEMPLATE ERROR] {exc}")
+        return 2, []
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if args.export_pack_only:
+        out_file = (output_dir / f"OneLifeNext-{args.version}.pck").resolve()
+        flag = "--export-pack"
+    elif args.preset == "Windows Desktop":
+        out_file = (output_dir / f"OneLifeNext-{args.version}.exe").resolve()
+        flag = "--export-release"
+    else:
+        out_file = (output_dir / f"OneLifeNext-{args.version}.x86_64").resolve()
+        flag = "--export-release"
+
+    with tempfile.TemporaryDirectory(prefix="onelife_export_") as tmp:
+        try:
+            ws = prepare_export_workspace(client_dir, assets_dir, Path(tmp) / "client_ws")
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"[SECURITY ERROR] {exc}")
+            return 1, []
+
+        imp_proc = subprocess.run(  # noqa: S603
+            [str(godot_bin), "--headless", "--path", str(ws), "--import"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if imp_proc.returncode != 0:
+            print(f"[EXPORT ERROR] --import failed ({imp_proc.returncode}):\n{imp_proc.stderr}")
+            return 1, []
+
+        proc = subprocess.run(  # noqa: S603
+            [str(godot_bin), "--headless", "--path", str(ws), flag, args.preset, str(out_file)],
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+        if proc.returncode != 0 or not out_file.is_file():
+            err_msg = f"[EXPORT ERROR] Godot export failed ({proc.returncode}):"
+            print(f"{err_msg}\n{proc.stdout}\n{proc.stderr}")
+            return 1, []
+
+    pck_candidate = out_file if out_file.suffix == ".pck" else out_file.with_suffix(".pck")
+    if not pck_candidate.is_file():
+        print(f"[PCK ERROR] Expected .pck not generated: {pck_candidate}")
+        return 1, []
+    try:
+        verify_pck_contents(pck_candidate)
+    except ValueError as exc:
+        print(f"[PCK ERROR] {exc}")
+        return 1, []
+
+    artifacts: list[Path] = [out_file]
+    if pck_candidate != out_file:
+        artifacts.append(pck_candidate)
+    if args.archive:
+        ext = "zip" if args.preset == "Windows Desktop" else "tar.gz"
+        slug = PLATFORM_SLUGS[args.preset]
+        arch_path = output_dir / f"OneLifeNext-{args.version}-{slug}.{ext}"
+        pairs = [(p, p.name) for p in artifacts]
+        artifacts.append(_archive_paths(pairs, arch_path, args.preset))
+    return 0, artifacts
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="OneLife-Next Phase 4B release builder & security gate")
+    p.add_argument("--version", default="0.4.0", help="Release version tag")
+    p.add_argument("--assets-dir", type=Path, required=True, help="Client-only assets dir")
+    p.add_argument("--stage-from", type=Path, default=None, help="Optional compiled dist dir")
+    p.add_argument("--output-dir", type=Path, required=True, help="Release output dir")
+    p.add_argument(
+        "--client-dir", type=Path, default=Path(__file__).resolve().parents[1] / "client"
+    )
+    p.add_argument("--preset", default="Linux/X11", choices=tuple(PRESET_PLATFORMS))
+    p.add_argument("--godot-bin", type=Path, default=None, help="Path to Godot 4.3 binary")
+    p.add_argument(
+        "--templates-dir",
+        type=Path,
+        default=Path.home() / ".local" / "share" / "godot" / "export_templates",
+    )
+    p.add_argument("--check-only", action="store_true", help="Preflight & manifest only")
+    p.add_argument("--export", action="store_true", help="Run Godot headless release export")
+    p.add_argument("--export-pack-only", action="store_true", help="Export .pck via --export-pack")
+    p.add_argument("--archive", action="store_true", help="Create .tar.gz/.zip archive")
+    return p.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
+    if args.check_only and (args.export or args.export_pack_only):
+        print("[ARG ERROR] --check-only cannot be combined with --export or --export-pack-only")
+        return 1
+
+    client_dir = args.client_dir.resolve()
+    assets_dir = args.assets_dir.resolve()
+    output_dir = args.output_dir.resolve()
+
+    if args.stage_from is not None:
+        try:
+            stage_client_assets(args.stage_from, assets_dir)
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            print(f"[STAGE ERROR] {exc}")
+            return 1
+
+    preset_errors = validate_export_presets(
+        client_dir / "export_presets.cfg",
+        client_dir / "project.godot",
+    )
+    if preset_errors:
+        for err in preset_errors:
+            print(f"[PRESET ERROR] {err}")
+        return 1
+
+    forbidden = scan_forbidden_files(assets_dir, label="assets_dir")
+    forbidden.extend(scan_forbidden_files(output_dir, label="output_dir"))
+    forbidden.extend(scan_forbidden_files(client_dir, label="client_dir", allow_onelife_tools=True))
+    if forbidden:
+        for hit in forbidden:
+            print(f"[SECURITY ERROR] {hit}")
+        return 1
+
+    try:
+        summary = validate_client_assets(assets_dir)
+    except (FileNotFoundError, ValueError, msgspec.MsgspecError) as exc:
+        print(f"[ASSET ERROR] {exc}")
+        return 1
+
+    mode = "export" if (args.export or args.export_pack_only) else "check-only"
+    artifact_paths: list[Path] = []
+    if mode == "export":
+        rc, artifact_paths = _run_export(args, client_dir, assets_dir, output_dir)
+        if rc != 0:
+            return rc
+        r2_prefix = f"releases/{args.version}/{PLATFORM_SLUGS[args.preset]}"
+    else:
+        r2_prefix = f"releases/{args.version}/assets"
+        if args.archive:
+            ext = "zip" if args.preset == "Windows Desktop" else "tar.gz"
+            arch = output_dir / f"onelife-next-client-assets-{args.version}.{ext}"
+            pairs = [
+                (p, p.relative_to(assets_dir).as_posix())
+                for p in sorted(assets_dir.rglob("*"))
+                if p.is_file()
+            ]
+            artifact_paths.append(_archive_paths(pairs, arch, args.preset))
+        else:
+            if assets_dir == output_dir:
+                print("[ASSET ERROR] --assets-dir and --output-dir must be distinct")
+                return 1
+            output_dir.mkdir(parents=True, exist_ok=True)
+            for rel in ("client_catalog.msgpack", "client_animations.msgpack"):
+                dst = output_dir / rel
+                shutil.copy2(assets_dir / rel, dst)
+                artifact_paths.append(dst)
+
+    manifest_path, sums_path = write_manifest_and_sums(
+        output_dir,
+        version=args.version,
+        preset=args.preset,
+        mode=mode,
+        r2_prefix=r2_prefix,
+        summary=summary,
+        artifact_paths=artifact_paths,
+    )
+    print(f"[RELEASE OK] mode={mode} manifest={manifest_path} sums={sums_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

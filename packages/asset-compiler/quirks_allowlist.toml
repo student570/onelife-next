@@ -1,0 +1,32 @@
+# Auditable allowlist of known upstream quirks in ../OneLifeData7 (read-only source).
+# Any discrepancy NOT listed here is treated as a fatal error in --strict mode.
+
+[metadata]
+source_repo = "../OneLifeData7"
+source_commit = "60d01c496caeb7a6c5d412a8eba3738bd158545f"
+data_version = 441
+
+[unused_sprites]
+# Sprites present in sprites/*.txt + sprites_hd/*.png not referenced by any object layer.
+reason = "Upstream OneLifeData7 deprecated/unreferenced sprite assets"
+ids = [
+    358, 360, 361, 362, 504, 505, 506, 507, 508, 509, 510, 511,
+    724, 725, 726, 727, 932, 954, 1011, 1062, 1073, 1152, 1336, 1343,
+    1351, 1352, 1427, 1430, 1431, 1439, 1546, 1547, 1840, 1888, 1889,
+    1890, 1891, 1945, 1946, 1947, 1960, 2021, 2027, 2159, 2160, 2433,
+    2788, 2789, 2790, 2791, 2792, 2793, 2794, 2795, 2807, 2890, 3013, 3200,
+]
+
+[unused_sounds]
+# Sound files in sounds/ not referenced by any object or animation soundParam.
+reason = "Upstream OneLifeData7 deprecated/unreferenced audio files"
+ids = [476, 480, 911, 1678, 1680, 1681, 1682, 1683, 1684, 1741]
+
+[truncated_slot_parent_objects]
+# Upstream objects/*.txt where trailing `slotPos=...,parent=` is empty;
+# C++ objectBank.cpp:1575 initializes r->slotParent[i] = -1 prior to sscanf().
+reason = "Upstream truncated trailing parent= field safely defaulted to -1 matching objectBank.cpp"
+ids = [
+    1521, 1522, 1567, 1568, 1569, 1571, 1572, 1573, 1588, 1589, 1590,
+    1591, 3785, 3794,
+]

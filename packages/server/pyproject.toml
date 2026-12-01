@@ -1,0 +1,25 @@
+[project]
+name = "onelife-server"
+version = "0.1.0"
+description = "Authoritative AnyIO + SQLite WAL game server for onelife-next"
+requires-python = ">=3.12"
+dependencies = [
+    "onelife-schema",
+    "anyio>=4.8.0",
+    "wsproto>=1.2.0",
+    "h11>=0.14.0",
+    "structlog>=25.1.0",
+]
+
+[project.scripts]
+onelife-server = "onelife_server.cli:main"
+
+[tool.uv.sources]
+onelife-schema = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/onelife_server"]

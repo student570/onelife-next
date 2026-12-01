@@ -1,0 +1,82 @@
+[tool.uv.workspace]
+members = [
+    "packages/schema",
+    "packages/asset-compiler",
+    "packages/server",
+    "packages/web-portal",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.29.0",
+    "pytest>=8.3.0",
+    "ruff>=0.11.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = [
+    ".venv",
+    "dist",
+    "build",
+    "tests/golden/fixtures",
+]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "B",
+    "UP",
+    "N",
+    "S",
+    "RUF",
+]
+ignore = [
+    "S101",   # assert allowed in tests and invariants
+    "RUF001", # Chinese localization text intentionally uses fullwidth punctuation
+    "UP040",  # msgspec inspects runtime TypeAlias values directly
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S603"]
+"packages/**/tests/**" = ["S101", "S603"]
+
+[tool.basedpyright]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+extraPaths = [
+    "packages/schema/src",
+    "packages/asset-compiler/src",
+    "packages/server/src",
+    "packages/web-portal/src",
+]
+include = [
+    "packages",
+    "scripts",
+    "tests",
+]
+exclude = [
+    "**/.venv",
+    "**/dist",
+    "**/__pycache__",
+    "tests/golden/fixtures",
+]
+reportMissingTypeStubs = "warning"
+reportUnusedImport = "error"
+reportUnusedVariable = "error"
+
+[tool.pytest.ini_options]
+testpaths = [
+    "packages/schema/tests",
+    "packages/asset-compiler/tests",
+    "packages/server/tests",
+    "packages/web-portal/tests",
+    "tests",
+]
+addopts = "-ra"
