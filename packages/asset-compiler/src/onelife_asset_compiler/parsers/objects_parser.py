@@ -55,6 +55,13 @@ def _parse_tags(raw_desc: str, floor_hugging: bool) -> ObjectTags:
     if m_use is not None:
         become_use = int(m_use.group(1))
 
+    def _int_tag(prefix: str, default: int = -1) -> int:
+        m = re.search(rf"{re.escape(prefix)}(-?\d+)", raw_desc)
+        return int(m.group(1)) if m is not None else default
+
+    written = "&written" in raw_desc
+    writable = "&writable" in raw_desc
+
     return ObjectTags(
         raw_description=raw_desc,
         base_name=base_name,
@@ -70,6 +77,14 @@ def _parse_tags(raw_desc: str, floor_hugging: bool) -> ObjectTags:
         become_use_target=become_use,
         var_is_numeral="+varNumeral" in raw_desc,
         use_var_serial_numbers="+varSerialNumber" in raw_desc,
+        yum_parent_id=_int_tag("+yum"),
+        road_parent_id=_int_tag("+road"),
+        alcohol=_int_tag("+alcohol", 0),
+        written=written,
+        writable=writable,
+        may_have_metadata=written or writable,
+        force_biome=_int_tag("+biomeSet"),
+        normal_only="+normalOnly" in raw_desc,
     )
 
 
@@ -405,6 +420,14 @@ def parse_object_txt(text: str) -> ObjectDef:
         become_use_target=base_tags.become_use_target,
         var_is_numeral=base_tags.var_is_numeral,
         use_var_serial_numbers=base_tags.use_var_serial_numbers,
+        yum_parent_id=base_tags.yum_parent_id,
+        road_parent_id=base_tags.road_parent_id,
+        alcohol=base_tags.alcohol,
+        written=base_tags.written,
+        writable=base_tags.writable,
+        may_have_metadata=base_tags.may_have_metadata,
+        force_biome=base_tags.force_biome,
+        normal_only=base_tags.normal_only,
     )
 
     return ObjectDef(

@@ -82,7 +82,7 @@ def handle_say_or_self_name(
     if not cleaned:
         return False
     upper = cleaned.upper()
-    if upper.startswith("I AM "):
+    if upper == "I AM" or upper.startswith("I AM "):
         if not can_self_name(speaker.age):
             warn = ChatEvent(
                 speaker_entity_id=0,
@@ -92,17 +92,48 @@ def handle_say_or_self_name(
             )
             per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(warn))
             return False
-        new_name = cleaned[5:].strip()[:32]
-        if new_name:
-            speaker.character_name = new_name.upper()[:32]
-            return True
-        return False
+        new_name = cleaned[4:].strip()[:32]
+        if not new_name:
+            hint = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="用法: I AM <名字>",
+                is_system=True,
+            )
+            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(hint))
+            return False
+        speaker.character_name = new_name.upper()[:32]
+        ok_msg = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text=f"已自命名为: {speaker.character_name}",
+            is_system=True,
+        )
+        per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(ok_msg))
+        return True
 
     dirty = False
-    if upper.startswith("YOU ARE "):
-        given_name = cleaned[8:].strip()[:32]
-        if given_name:
-            dirty = _apply_mother_naming(speaker, given_name, entities)
+    if upper == "YOU ARE" or upper.startswith("YOU ARE "):
+        given_name = cleaned[7:].strip()[:32]
+        if not given_name:
+            hint = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="用法: YOU ARE <名字>",
+                is_system=True,
+            )
+            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(hint))
+            return False
+        dirty = _apply_mother_naming(speaker, given_name, entities)
+        if not dirty:
+            warn = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="附近 8 格内没有可命名的无名子女",
+                is_system=True,
+            )
+            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(warn))
+            return False
 
     evt = ChatEvent(
         speaker_entity_id=speaker.entity_id,

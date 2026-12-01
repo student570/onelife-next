@@ -75,11 +75,17 @@ def handle_admin_command(
     if cmd == "/help":
         _reply(True, ADMIN_COMMAND_HELP)
     elif cmd == "/who":
-        names = [f"{e.entity_id}:{e.identifier}({e.x},{e.y})" for e in entities.all_entities()]
+        names = [
+            f"{e.entity_id}:{e.character_name or e.identifier}({e.x},{e.y})"
+            for e in entities.all_entities()
+        ]
         _reply(True, ", ".join(names))
     elif cmd == "/pos":
         _reply(True, f"({actor.x}, {actor.y})")
-    elif cmd == "/tp" and len(args) >= 2:
+    elif cmd == "/tp":
+        if len(args) < 2:
+            _reply(False, "Usage: /tp <x> <y>")
+            return False, ()
         try:
             nx, ny = int(args[0]), int(args[1])
         except ValueError:
@@ -90,9 +96,15 @@ def handle_admin_command(
             return False, ()
         actor.x, actor.y = nx, ny
         _populate_aoi(grid, nx, ny, world_bundle, world_seed)
+        if actor.vog_enabled:
+            vog_pkt = VogStateUpdate(enabled=True, center_x=actor.x, center_y=actor.y)
+            per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(vog_pkt))
         dirty = True
         _reply(True, f"Teleported to ({actor.x}, {actor.y})")
-    elif cmd == "/summon" and len(args) >= 1:
+    elif cmd == "/summon":
+        if len(args) < 1:
+            _reply(False, "Usage: /summon <name|id>")
+            return False, ()
         target = _find_player(entities, args[0])
         if target is None:
             _reply(False, "Target not found")
@@ -100,8 +112,11 @@ def handle_admin_command(
             target.x, target.y = actor.x, actor.y
             _populate_aoi(grid, target.x, target.y, world_bundle, world_seed)
             dirty = True
-            _reply(True, f"Summoned {target.identifier}")
-    elif cmd == "/spawn" and len(args) >= 1:
+            _reply(True, f"Summoned {target.character_name or target.identifier}")
+    elif cmd == "/spawn":
+        if len(args) < 1:
+            _reply(False, "Usage: /spawn <object_id>")
+            return False, ()
         try:
             oid = int(args[0])
         except ValueError:
@@ -116,7 +131,10 @@ def handle_admin_command(
         cc, _ = world_to_chunk(tx, ty)
         changed_tiles_by_chunk.setdefault(cc, []).append(TileDelta(x=tx, y=ty, object_id=oid))
         _reply(True, f"Spawned {oid} at ({tx}, {ty})")
-    elif cmd == "/age" and len(args) >= 1:
+    elif cmd == "/age":
+        if len(args) < 1:
+            _reply(False, "Usage: /age <years>")
+            return False, ()
         try:
             new_age = float(args[0])
         except ValueError:
@@ -131,7 +149,10 @@ def handle_admin_command(
     elif cmd == "/heal":
         actor.food = actor.max_food
         _reply(True, f"Healed to {actor.food}/{actor.max_food}")
-    elif cmd == "/say" and args:
+    elif cmd == "/say":
+        if not args:
+            _reply(False, "Usage: /say <text>")
+            return False, ()
         msg = ChatEvent(
             speaker_entity_id=0,
             speaker_name="ADMIN",
@@ -142,23 +163,44 @@ def handle_admin_command(
         for sid in entities.session_ids():
             per_session.setdefault(sid, []).append(raw_msg)
         _reply(True, "Broadcast sent")
-    elif cmd == "/kick" and len(args) >= 1:
+    elif cmd == "/kick":
+        if len(args) < 1:
+            _reply(False, "Usage: /kick <name|id>")
+            return False, ()
         target = _find_player(entities, args[0])
         if target is None:
             _reply(False, "Target not found")
         else:
             kicked_sids.append(target.session_id)
             dirty = True
-            _reply(True, f"Kicked {target.identifier}")
-    elif cmd == "/ban" and len(args) >= 1:
-        rec = account_store.set_status(args[0], "banned")
-        if (target := _find_player(entities, args[0])) is not None:
+            _reply(True, f"Kicked {target.character_name or target.identifier}")
+    elif cmd == "/ban":
+        if len(args) < 1:
+            _reply(False, "Usage: /ban <name|email|id>")
+            return False, ()
+        target = _find_player(entities, args[0])
+        ban_key = (
+            (target.account_email or target.soul_id or target.identifier)
+            if target is not None
+            else args[0]
+        )
+        rec = account_store.set_status(ban_key, "banned")
+        if target is not None:
             kicked_sids.append(target.session_id)
             dirty = True
-        _reply(True, f"Banned {args[0]}" if rec is not None else "Account not found")
-    elif cmd == "/unban" and len(args) >= 1:
+        if rec is not None:
+            _reply(True, f"Banned {ban_key}")
+        else:
+            _reply(False, f"Account not found: {args[0]}")
+    elif cmd == "/unban":
+        if len(args) < 1:
+            _reply(False, "Usage: /unban <email|soul_id>")
+            return False, ()
         rec = account_store.set_status(args[0], "active")
-        _reply(True, f"Unbanned {args[0]}" if rec is not None else "Account not found")
+        if rec is not None:
+            _reply(True, f"Unbanned {args[0]}")
+        else:
+            _reply(False, f"Account not found: {args[0]}")
     elif cmd == "/vog":
         actor.vog_enabled = not actor.vog_enabled
         vog_pkt = VogStateUpdate(enabled=actor.vog_enabled, center_x=actor.x, center_y=actor.y)
@@ -179,6 +221,8 @@ def _find_player(entities: EntityTable, token: str) -> PlayerEntity | None:
         if e.account_email and e.account_email.lower() == low:
             return e
         if e.soul_id and e.soul_id.lower() == low:
+            return e
+        if e.character_name and e.character_name.lower() == low:
             return e
         if e.identifier.lower() == low:
             return e

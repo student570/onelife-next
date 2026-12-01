@@ -91,6 +91,14 @@ class ObjectTags(msgspec.Struct, frozen=True):
     var_is_numeral: bool = False
     use_var_serial_numbers: bool = False
     is_variable_hidden: bool = False
+    yum_parent_id: int = -1
+    road_parent_id: int = -1
+    alcohol: int = 0
+    written: bool = False
+    writable: bool = False
+    may_have_metadata: bool = False
+    force_biome: int = -1
+    normal_only: bool = False
 
 
 class ObjectDef(msgspec.Struct, frozen=True):

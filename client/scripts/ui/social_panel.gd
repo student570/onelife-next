@@ -4,6 +4,12 @@ extends Control
 
 const UiThemeScript = preload("res://scripts/ui/ui_theme.gd")
 const BOND_TYPES: Array[String] = ["lover", "bestie", "bro", "family"]
+const BOND_LABELS: Dictionary = {
+	"lover": "恋人",
+	"bestie": "挚友",
+	"bro": "兄弟",
+	"family": "家人",
+}
 
 signal social_cmd_requested(op: String, bond_type: String, target: String)
 
@@ -33,8 +39,8 @@ func _init() -> void:
 	_panel.anchor_bottom = 0.0
 	_panel.offset_left = -402.0
 	_panel.offset_right = -12.0
-	_panel.offset_top = 84.0
-	_panel.offset_bottom = 404.0
+	_panel.offset_top = 64.0
+	_panel.offset_bottom = 384.0
 	_panel.visible = false
 	_panel.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
 	add_child(_panel)
@@ -47,6 +53,12 @@ func _init() -> void:
 	var title: Label = UiThemeScript.make_label("社交羁绊 [R]", UiThemeScript.COLOR_AMBER, 16)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
+	var find_btn: Button = UiThemeScript.make_button("查找")
+	find_btn.pressed.connect(func() -> void: social_cmd_requested.emit("find", "", ""))
+	hdr.add_child(find_btn)
+	var soul_btn: Button = UiThemeScript.make_button("灵魂")
+	soul_btn.pressed.connect(func() -> void: social_cmd_requested.emit("soul", "", ""))
+	hdr.add_child(soul_btn)
 	var close_btn: Button = UiThemeScript.make_button("X")
 	close_btn.pressed.connect(func() -> void: _panel.visible = false)
 	hdr.add_child(close_btn)
@@ -59,13 +71,13 @@ func _init() -> void:
 	_bond_select = OptionButton.new()
 	_bond_select.focus_mode = Control.FOCUS_NONE
 	for bt: String in BOND_TYPES:
-		_bond_select.add_item(bt)
+		_bond_select.add_item(str(BOND_LABELS.get(bt, bt)))
 	inv_row.add_child(_bond_select)
 
 	_target_edit = LineEdit.new()
 	_target_edit.max_length = 128
 	_target_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_target_edit.placeholder_text = "目标名称/灵魂ID"
+	_target_edit.placeholder_text = "目标名称/灵魂ID (留空自动匹配)"
 	_target_edit.text_submitted.connect(func(_t: String) -> void: _on_invite_pressed())
 	inv_row.add_child(_target_edit)
 
@@ -86,10 +98,10 @@ func _init() -> void:
 	_invite_banner.anchor_right = 0.5
 	_invite_banner.anchor_top = 0.0
 	_invite_banner.anchor_bottom = 0.0
-	_invite_banner.offset_left = -240.0
-	_invite_banner.offset_right = 240.0
-	_invite_banner.offset_top = 84.0
-	_invite_banner.offset_bottom = 128.0
+	_invite_banner.offset_left = -220.0
+	_invite_banner.offset_right = 220.0
+	_invite_banner.offset_top = 16.0
+	_invite_banner.offset_bottom = 56.0
 	_invite_banner.visible = false
 	_invite_banner.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT, UiThemeScript.COLOR_GOLD))
 	add_child(_invite_banner)
@@ -148,10 +160,6 @@ func reset() -> void:
 
 func _on_invite_pressed() -> void:
 	var target: String = _target_edit.text.strip_edges()
-	if target == "":
-		if _status_lbl != null:
-			_status_lbl.text = "请输入目标名称或灵魂ID"
-		return
 	var idx: int = _bond_select.selected
 	var bt: String = BOND_TYPES[idx] if (idx >= 0 and idx < BOND_TYPES.size()) else "lover"
 	social_cmd_requested.emit("invite", bt, target)
@@ -188,7 +196,12 @@ func update_social(msg: Dictionary) -> void:
 	var status_msg: String = str(msg.get("status_message", ""))
 	if _status_lbl != null:
 		_status_lbl.text = status_msg
+	if status_msg == "结缘成功" or status_msg == "已拒绝邀约":
+		_invite_active = false
+		if _invite_banner != null:
+			_invite_banner.visible = false
 	for ch: Node in _bonds_box.get_children():
+		_bonds_box.remove_child(ch)
 		ch.queue_free()
 	var raw_bonds: Variant = msg.get("bonds", [])
 	_bonds = raw_bonds if raw_bonds is Array else []
@@ -202,9 +215,10 @@ func update_social(msg: Dictionary) -> void:
 		var raw_soul: Variant = bd.get("partner_soul_id", null)
 		var psoul: String = str(raw_soul) if (raw_soul != null and str(raw_soul) != "") else "未觉醒"
 		var btype: String = str(bd.get("bond_type", ""))
+		var blabel: String = str(BOND_LABELS.get(btype, btype))
 		var golden: bool = bool(bd.get("is_golden_couple", false))
 		var badge: String = " [金色伴侣]" if golden else ""
-		var lbl_txt: String = "[%s] %s (%s)%s" % [btype, pname, psoul, badge]
+		var lbl_txt: String = "[%s] %s (%s)%s" % [blabel, pname, psoul, badge]
 		var lbl: Label = UiThemeScript.make_label(lbl_txt, UiThemeScript.COLOR_GOLD if golden else UiThemeScript.COLOR_CREAM, 13)
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(lbl)

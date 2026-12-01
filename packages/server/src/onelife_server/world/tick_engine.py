@@ -28,6 +28,7 @@ from onelife_server.core.step_kernel import (
 from onelife_server.core.transition_engine import build_transition_index, lookup_auto_decay
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import AppendEvent, PersistenceWorker, WriterHealth
+from onelife_server.world.advanced_ops import AdvancedWorldState
 from onelife_server.world.biome_gen import generate_chunk_if_absent
 from onelife_server.world.broadcaster import TickBroadcast, build_tick_broadcast
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState
@@ -93,6 +94,7 @@ class TickEngine:
         self._timing_wheel = DecayTimingWheel()
         self._lineage = LineageManager(world_bundle.objects)
         self._social = SocialManager()
+        self._advanced = AdvancedWorldState()
         self._pending_commands: list[SimInputCommand] = []
         self._pending_social_cmds: list[tuple[int, object]] = []
         self._pending_social_packets: dict[int, list[bytes]] = {}
@@ -231,6 +233,16 @@ class TickEngine:
             soul_id=soul_id,
             account_email=account_email,
         )
+        ent.home_x = birth.birth_x
+        ent.home_y = birth.birth_y
+        ent.has_home = True
+        edible = sorted(
+            oid
+            for oid, obj in self._world_bundle.objects.items()
+            if obj.food_value > 0 and not obj.is_use_dummy and not obj.is_variable_dummy
+        )
+        if edible:
+            ent.craving_id = edible[(self._rng_seed + next_eid) % len(edible)]
         aoi = set(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
         for coord in sorted(aoi):
             generate_chunk_if_absent(self._grid, coord, self._world_bundle, self._rng_seed)
@@ -355,6 +367,7 @@ class TickEngine:
             per_session=per_session,
             append_events=social_append_events,
             changed_tiles_by_chunk=changed_tiles_by_chunk,  # type: ignore[arg-type]
+            advanced=self._advanced,
         )
         for ksid in kicked_sids:
             self.remove_player_session(ksid)

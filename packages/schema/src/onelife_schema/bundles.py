@@ -181,6 +181,14 @@ class ServerObjectDef(msgspec.Struct, frozen=True):
     variable_dummy_parent: int = 0
     variable_dummy_index: int = -1
     variable_dummy_ids: tuple[int, ...] = ()
+    yum_parent_id: int = -1
+    road_parent_id: int = -1
+    alcohol: int = 0
+    written: bool = False
+    writable: bool = False
+    may_have_metadata: bool = False
+    force_biome: int = -1
+    normal_only: bool = False
 
 
 class ServerWorldBundle(msgspec.Struct, frozen=True):
@@ -193,6 +201,7 @@ class ServerWorldBundle(msgspec.Struct, frozen=True):
     categories: dict[int, CategoryDef]
     transitions: tuple[TransitionRule, ...]
     ground_heat: dict[int, float]
+    content_settings: dict[str, str] = msgspec.field(default_factory=dict)
 
 
 # --- 2. Client Catalog Bundle (Visual metadata + inheritance deltas) ---
@@ -223,6 +232,12 @@ class ClientBaseObjectDef(msgspec.Struct, frozen=True):
     creation_sound_initial_only: bool = False
     creation_sound_force: bool = False
     cached_height: int = -1
+    use_distance: int = 1
+    deadly_distance: int = 0
+    heat_value: int = 0
+    r_value: float = 0.0
+    blocks_walking: bool = False
+    side_access: bool = False
 
 
 class ClientDummyOverride(msgspec.Struct, frozen=True):
@@ -260,6 +275,8 @@ class ClientCatalogBundle(msgspec.Struct, frozen=True):
     ground_textures: dict[str, str]
     sounds: dict[int, SoundAsset]
     i18n: I18nBundle
+    transitions: tuple[tuple[int, int, int, int], ...] = ()
+    content_settings: dict[str, str] = msgspec.field(default_factory=dict)
 
 
 # --- 3. Client Animations Bundle (Compact animation-only tracks) ---

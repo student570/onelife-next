@@ -104,16 +104,22 @@ class WebPortalServer:
             await self._send_html(stream, conn, 200, ADMIN_HTML)
             return
 
-        if method == "POST" and path == "/api/activate":
+        api_path = path[6:] if path.startswith("/admin/api/") else path
+
+        if method == "POST" and api_path == "/api/activate":
             await self._handle_activate(stream, conn, bytes(body))
             return
 
-        if path.startswith("/api/portal/"):
-            await self._handle_portal_api(stream, conn, method, path, qs, cookie_hdr, bytes(body))
+        if api_path.startswith("/api/portal/"):
+            await self._handle_portal_api(
+                stream, conn, method, api_path, qs, cookie_hdr, bytes(body)
+            )
             return
 
-        if path.startswith("/api/"):
-            await self._handle_admin_api(stream, conn, method, path, qs, cookie_hdr, bytes(body))
+        if api_path.startswith("/api/"):
+            await self._handle_admin_api(
+                stream, conn, method, api_path, qs, cookie_hdr, bytes(body)
+            )
             return
 
         await self._send_json(stream, conn, 404, {"error": "not_found"})
@@ -140,6 +146,10 @@ class WebPortalServer:
             return
         token = str(data.get("token", "")).strip()
         soul_id = str(data.get("soulId", "")).strip()
+        key = str(data.get("key", "")).strip()
+        if not soul_id or not key:
+            await self._send_json(stream, conn, 400, {"error": "missing_soul_id_or_key"})
+            return
         if not token or token not in self._activation_tokens:
             await self._send_json(stream, conn, 400, {"error": "invalid_or_expired_token"})
             return
@@ -147,7 +157,7 @@ class WebPortalServer:
         status, resp = await self._admin_client.request_json(
             "POST",
             "/internal/activate",
-            {"email": email, "soulId": soul_id, "key": str(data.get("key", "")).strip()},
+            {"email": email, "soulId": soul_id, "key": key},
         )
         if status == 200:
             self._activation_tokens.pop(token, None)
@@ -408,6 +418,7 @@ class WebPortalServer:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         hdrs: list[tuple[bytes, bytes]] = [
             (b"content-type", b"application/json; charset=utf-8"),
+            (b"cache-control", b"no-store"),
             (b"content-length", str(len(raw)).encode("ascii")),
             (b"connection", b"close"),
         ]

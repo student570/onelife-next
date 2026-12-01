@@ -25,6 +25,7 @@ class TileDelta(msgspec.Struct, frozen=True):
     object_id: int
     contained_ids: tuple[int, ...] = ()
     metadata_id: int = 0
+    floor_id: int = 0
 
 
 class EntityDelta(msgspec.Struct, frozen=True):
@@ -39,6 +40,8 @@ class EntityDelta(msgspec.Struct, frozen=True):
     name: str = ""
     soul_id: str | None = None
     cursed: bool = False
+    mounted_object_id: int = 0
+    held_contained_ids: tuple[int, ...] = ()
 
 
 class SocialBondInfo(msgspec.Struct, frozen=True):

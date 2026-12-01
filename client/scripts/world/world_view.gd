@@ -30,12 +30,14 @@ var _ground_biomes: Dictionary = {}
 var _ground_nodes: Dictionary = {}
 var _tiles: Dictionary = {}
 var _tile_nodes: Dictionary = {}
+var _floor_nodes: Dictionary = {}
 var _hydrated_chunks: Dictionary = {}
 var _entities: Dictionary = {}
 var _entity_nodes: Dictionary = {}
 var _camera: Camera2D = null
 var _vog_enabled: bool = false
 var _vog_pos: Vector2 = Vector2.ZERO
+var _camera_paused: bool = false
 var _hydration_queue: ChunkHydrationQueueScript = ChunkHydrationQueueScript.new()
 var _last_cull_chunk: Vector2i = Vector2i.ZERO
 var _has_cull_chunk: bool = false
@@ -149,10 +151,12 @@ func apply_chunk_delta(msg: Dictionary) -> void:
 		var has_biome: bool = td.has("biome_id")
 		var biome_id: int = int(td.get("biome_id", 0))
 		_tiles[coord] = td
+		var floor_id: int = int(td.get("floor_id", 0))
 		if sync_apply:
 			_hydration_queue.remove_coord(coord)
 			if has_biome:
 				_refresh_ground_visual(coord, biome_id)
+			_refresh_floor_visual(coord, floor_id)
 			_refresh_tile_visual(coord, oid, is_hydrated)
 		else:
 			_hydration_queue.enqueue(coord, oid, biome_id, has_biome, is_hydrated)
@@ -200,6 +204,48 @@ func get_local_tile_pos() -> Vector2i:
 	return Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
 
 
+func get_tile_data(tile: Vector2i) -> Dictionary:
+	return _to_dict(_tiles.get(tile, {}))
+
+
+func get_local_entity_data() -> Dictionary:
+	return _to_dict(_entities.get(local_entity_id, {}))
+
+
+func get_other_entity_at_tile(tile: Vector2i) -> int:
+	for eid_v: Variant in _entities.keys():
+		var eid: int = int(eid_v)
+		if eid == local_entity_id:
+			continue
+		var ed: Dictionary = _to_dict(_entities[eid])
+		if roundi(float(ed.get("x", 0.0))) == tile.x and roundi(float(ed.get("y", 0.0))) == tile.y:
+			return eid
+	return 0
+
+
+func get_hover_summary(screen_pos: Vector2) -> String:
+	var tile: Vector2i = screen_to_tile(screen_pos)
+	for eid_v: Variant in _entities.keys():
+		var eid: int = int(eid_v)
+		var ed: Dictionary = _to_dict(_entities[eid])
+		if roundi(float(ed.get("x", 0.0))) == tile.x and roundi(float(ed.get("y", 0.0))) == tile.y:
+			var ename: String = str(ed.get("name", ""))
+			var eage: int = roundi(float(ed.get("age", 0.0)))
+			var label: String = ename if ename != "" else ("实体 #%d" % eid)
+			return "%s (%d岁) @(%d,%d)" % [label, eage, tile.x, tile.y]
+	if _tiles.has(tile):
+		var td: Dictionary = _to_dict(_tiles[tile])
+		var oid: int = int(td.get("object_id", 0))
+		if oid > 0 and asset_loader != null:
+			var oname: String = asset_loader.get_object_display_name(oid)
+			var extra: String = ""
+			var cont: Array = _to_arr(td.get("contained_ids", []))
+			if not cont.is_empty():
+				extra = " [含 %d 件]" % cont.size()
+			return "%s (#%d)%s @(%d,%d)" % [oname, oid, extra, tile.x, tile.y]
+	return ""
+
+
 func screen_to_tile(screen_pos: Vector2) -> Vector2i:
 	var world_pos: Vector2 = get_canvas_transform().affine_inverse() * screen_pos
 	return Vector2i(roundi(world_pos.x / TILE_SIZE), roundi(-world_pos.y / TILE_SIZE))
@@ -218,6 +264,20 @@ func set_vog_state(msg: Dictionary) -> void:
 				var local_node: Node2D = ln_v
 				_camera.position = local_node.position
 				_camera.reset_smoothing()
+
+
+func toggle_camera_pause() -> bool:
+	_camera_paused = not _camera_paused
+	return _camera_paused
+
+
+func pan_vog(dir: Vector2i, delta: float) -> void:
+	if not _vog_enabled or dir == Vector2i.ZERO:
+		return
+	var pan_speed_px: float = 12.0 * TILE_SIZE
+	_vog_pos += Vector2(float(dir.x), -float(dir.y)) * pan_speed_px * delta
+	if _camera != null:
+		_camera.position = _vog_pos
 
 
 func show_entity_chat_bubble(msg: Dictionary) -> void:
@@ -260,7 +320,7 @@ func _process(delta: float) -> void:
 	if _camera != null:
 		if _vog_enabled:
 			_camera.position = _vog_pos
-		elif _entity_nodes.has(local_entity_id):
+		elif not _camera_paused and _entity_nodes.has(local_entity_id):
 			var ln_v: Variant = _entity_nodes[local_entity_id]
 			if ln_v is Node2D:
 				var local_node: Node2D = ln_v
@@ -333,6 +393,27 @@ func _refresh_ground_visual(coord: Vector2i, biome_id: int) -> void:
 				sp.scale = Vector2(TILE_SIZE / sz.x, TILE_SIZE / sz.y)
 
 
+func _refresh_floor_visual(coord: Vector2i, floor_id: int) -> void:
+	if floor_id <= 0:
+		if _floor_nodes.has(coord):
+			var old_v: Variant = _floor_nodes[coord]
+			if old_v is Node:
+				var old_node: Node = old_v
+				old_node.queue_free()
+			_floor_nodes.erase(coord)
+		return
+	var fview: LayeredObjectViewScript
+	if _floor_nodes.has(coord) and _floor_nodes[coord] is LayeredObjectViewScript:
+		fview = _floor_nodes[coord]
+	else:
+		fview = LayeredObjectViewScript.new()
+		fview.position = Vector2(float(coord.x), -float(coord.y)) * TILE_SIZE
+		fview.z_index = 1
+		_ground_layer.add_child(fview)
+		_floor_nodes[coord] = fview
+	fview.set_object(floor_id, asset_loader)
+
+
 func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) -> void:
 	if oid <= 0:
 		if _tile_nodes.has(coord):
@@ -356,6 +437,26 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 		_tile_nodes[coord] = view
 	var prev_oid: int = view.object_id
 	view.set_object(oid, asset_loader)
+	var old_cont: Node = view.get_node_or_null("Contained")
+	if old_cont != null:
+		view.remove_child(old_cont)
+		old_cont.queue_free()
+	var td: Dictionary = _to_dict(_tiles.get(coord, {}))
+	var cont_ids: Array = _to_arr(td.get("contained_ids", []))
+	if not cont_ids.is_empty():
+		var cont_root: Node2D = Node2D.new()
+		cont_root.name = "Contained"
+		cont_root.z_index = 2
+		view.add_child(cont_root)
+		for ci: int in range(mini(cont_ids.size(), 4)):
+			var coid: int = int(cont_ids[ci])
+			if coid <= 0:
+				continue
+			var cv: LayeredObjectViewScript = LayeredObjectViewScript.new()
+			cv.scale = Vector2(0.55, 0.55)
+			cv.position = Vector2(float(ci % 2) * 14.0 - 7.0, -float(int(ci / 2)) * 12.0 - 6.0)
+			cont_root.add_child(cv)
+			cv.set_object(coid, asset_loader)
 	if is_hydrated and prev_oid != oid and audio_manager != null and asset_loader != null:
 		var odef: Dictionary = asset_loader.resolve_object(oid)
 		var cs: String = str(odef.get("creation_sound", ""))

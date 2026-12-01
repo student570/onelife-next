@@ -85,6 +85,7 @@ def apply_container_wear_mount_action(
             decay_eta_ms=tile.decay_eta_ms,
             metadata_id=tile.metadata_id,
             decay_time_stretch=tile.decay_time_stretch,
+            floor_id=tile.floor_id,
         )
         local_players[p.entity_id] = msgspec.structs.replace(
             p,
@@ -103,6 +104,7 @@ def apply_container_wear_mount_action(
                 contained_ids=new_c_ids,
                 contained_decay_etas_ms=new_c_etas,
                 metadata_id=tile.metadata_id,
+                floor_id=tile.floor_id,
             )
         )
         held_changes.append(HeldChangedDelta(p.entity_id, 0))
@@ -136,6 +138,7 @@ def apply_container_wear_mount_action(
             decay_eta_ms=tile.decay_eta_ms,
             metadata_id=tile.metadata_id,
             decay_time_stretch=tile.decay_time_stretch,
+            floor_id=tile.floor_id,
         )
         local_players[p.entity_id] = msgspec.structs.replace(
             p,
@@ -154,6 +157,7 @@ def apply_container_wear_mount_action(
                 contained_ids=new_c_ids,
                 contained_decay_etas_ms=new_c_etas,
                 metadata_id=tile.metadata_id,
+                floor_id=tile.floor_id,
             )
         )
         held_changes.append(

@@ -28,6 +28,7 @@ class TileSnapshot(msgspec.Struct, frozen=True):
     decay_eta_ms: int = 0
     metadata_id: int = 0
     decay_time_stretch: float = 1.0
+    floor_id: int = 0
 
 
 class PlayerSnapshot(msgspec.Struct, frozen=True):
@@ -77,6 +78,7 @@ class TileChangedDelta(msgspec.Struct, frozen=True):
     contained_decay_etas_ms: tuple[int, ...] = ()
     metadata_id: int = 0
     overflow_drops: tuple[tuple[int, int], ...] = ()
+    floor_id: int = 0
 
 
 class HeldChangedDelta(msgspec.Struct, frozen=True):
@@ -194,6 +196,22 @@ def evaluate_tick_commands(
 
         msg = cmd.msg
         if isinstance(msg, PlayerMove):
+            tgt_tile = local_tiles.get((msg.target_x, msg.target_y))
+            if (
+                tgt_tile is not None
+                and tgt_tile.object_id > 0
+                and (t_obj := world_objects.get(tgt_tile.object_id)) is not None
+                and t_obj.blocks_walking
+            ):
+                continue
+            cur_tile = local_tiles.get((p.x, p.y))
+            floor_mult = 1.0
+            if (
+                cur_tile is not None
+                and cur_tile.floor_id > 0
+                and (fl_obj := world_objects.get(cur_tile.floor_id)) is not None
+            ):
+                floor_mult = max(0.5, fl_obj.speed_mult)
             mv_res = validate_player_move(
                 cur_x=p.x,
                 cur_y=p.y,
@@ -201,7 +219,7 @@ def evaluate_tick_commands(
                 target_x=msg.target_x,
                 target_y=msg.target_y,
                 now_ms=now_ms,
-                speed_mult=p.speed_mult,
+                speed_mult=p.speed_mult * floor_mult,
                 social_speed_bonus=p.social_speed_bonus,
                 last_move_ms=p.last_move_ms,
                 move_budget_tiles=p.move_budget_tiles,
@@ -229,8 +247,11 @@ def evaluate_tick_commands(
 
         if not isinstance(msg, TileAction):
             continue
+        max_dist = 2
+        if msg.action == "use" and p.held_object_id in world_objects:
+            max_dist = max(2, world_objects[p.held_object_id].use_distance)
         if msg.action not in ("eat", "wear", "unwear") and (
-            abs(msg.x - p.x) > 2 or abs(msg.y - p.y) > 2
+            abs(msg.x - p.x) > max_dist or abs(msg.y - p.y) > max_dist
         ):
             continue
         coord = (msg.x, msg.y)
@@ -240,7 +261,9 @@ def evaluate_tick_commands(
         if msg.action == "pickup" and p.held_object_id == 0 and cur_obj > 0:
             if not can_pickup_ground_object(cur_obj, p.age, world_objects):
                 continue
-            local_tiles[coord] = TileSnapshot(object_id=0)
+            local_tiles[coord] = TileSnapshot(
+                object_id=0, metadata_id=tile.metadata_id, floor_id=tile.floor_id
+            )
             local_players[p.entity_id] = msgspec.structs.replace(
                 p,
                 held_object_id=cur_obj,
@@ -248,7 +271,16 @@ def evaluate_tick_commands(
                 held_contained_etas_ms=tile.contained_decay_etas_ms,
                 held_decay_eta_ms=tile.decay_eta_ms,
             )
-            tile_changes.append(TileChangedDelta(msg.x, msg.y, 0, decay_eta_ms=0))
+            tile_changes.append(
+                TileChangedDelta(
+                    msg.x,
+                    msg.y,
+                    0,
+                    decay_eta_ms=0,
+                    metadata_id=tile.metadata_id,
+                    floor_id=tile.floor_id,
+                )
+            )
             held_changes.append(
                 HeldChangedDelta(
                     p.entity_id,
@@ -262,18 +294,82 @@ def evaluate_tick_commands(
                 AuditEventDelta("tile_pickup", now_ms, p.entity_id, msg.x, msg.y, cur_obj)
             )
 
-        elif msg.action == "drop" and p.held_object_id > 0 and cur_obj == 0:
+        elif msg.action == "swap" and p.held_object_id > 0 and cur_obj > 0:
+            if not can_pickup_ground_object(cur_obj, p.age, world_objects):
+                continue
+            old_held = p.held_object_id
+            old_eta = (
+                p.held_decay_eta_ms
+                if p.held_decay_eta_ms > 0
+                else _auto_decay_eta(old_held, now_ms, transition_index, epoch_seconds)
+            )
+            local_tiles[coord] = TileSnapshot(
+                object_id=old_held,
+                contained_ids=p.held_contained_ids,
+                contained_decay_etas_ms=p.held_contained_etas_ms,
+                decay_eta_ms=old_eta,
+                metadata_id=tile.metadata_id,
+                floor_id=tile.floor_id,
+            )
+            local_players[p.entity_id] = msgspec.structs.replace(
+                p,
+                held_object_id=cur_obj,
+                held_contained_ids=tile.contained_ids,
+                held_contained_etas_ms=tile.contained_decay_etas_ms,
+                held_decay_eta_ms=tile.decay_eta_ms,
+            )
+            tile_changes.append(
+                TileChangedDelta(
+                    msg.x,
+                    msg.y,
+                    old_held,
+                    decay_eta_ms=old_eta,
+                    contained_ids=p.held_contained_ids,
+                    contained_decay_etas_ms=p.held_contained_etas_ms,
+                    metadata_id=tile.metadata_id,
+                    floor_id=tile.floor_id,
+                )
+            )
+            held_changes.append(
+                HeldChangedDelta(
+                    p.entity_id,
+                    cur_obj,
+                    tile.contained_ids,
+                    tile.contained_decay_etas_ms,
+                    tile.decay_eta_ms,
+                )
+            )
+            audit_events.append(
+                AuditEventDelta("tile_swap", now_ms, p.entity_id, msg.x, msg.y, cur_obj)
+            )
+
+        elif msg.action == "drop" and p.held_object_id > 0:
+            drop_coord: tuple[int, int] | None = coord if cur_obj == 0 else None
+            if drop_coord is None:
+                for dy in (0, 1, -1):
+                    for dx in (0, 1, -1):
+                        cand = (msg.x + dx, msg.y + dy)
+                        if local_tiles.get(cand, TileSnapshot(object_id=0)).object_id == 0:
+                            drop_coord = cand
+                            break
+                    if drop_coord is not None:
+                        break
+            if drop_coord is None:
+                continue
+            drop_tile = local_tiles.get(drop_coord, TileSnapshot(object_id=0))
             dropped_id = p.held_object_id
             eta_ms = (
                 p.held_decay_eta_ms
                 if p.held_decay_eta_ms > 0
                 else _auto_decay_eta(dropped_id, now_ms, transition_index, epoch_seconds)
             )
-            local_tiles[coord] = TileSnapshot(
+            local_tiles[drop_coord] = TileSnapshot(
                 object_id=dropped_id,
                 contained_ids=p.held_contained_ids,
                 contained_decay_etas_ms=p.held_contained_etas_ms,
                 decay_eta_ms=eta_ms,
+                metadata_id=drop_tile.metadata_id,
+                floor_id=drop_tile.floor_id,
             )
             local_players[p.entity_id] = msgspec.structs.replace(
                 p,
@@ -284,17 +380,21 @@ def evaluate_tick_commands(
             )
             tile_changes.append(
                 TileChangedDelta(
-                    msg.x,
-                    msg.y,
+                    drop_coord[0],
+                    drop_coord[1],
                     dropped_id,
                     decay_eta_ms=eta_ms,
                     contained_ids=p.held_contained_ids,
                     contained_decay_etas_ms=p.held_contained_etas_ms,
+                    metadata_id=drop_tile.metadata_id,
+                    floor_id=drop_tile.floor_id,
                 )
             )
             held_changes.append(HeldChangedDelta(p.entity_id, 0))
             audit_events.append(
-                AuditEventDelta("tile_drop", now_ms, p.entity_id, msg.x, msg.y, dropped_id)
+                AuditEventDelta(
+                    "tile_drop", now_ms, p.entity_id, drop_coord[0], drop_coord[1], dropped_id
+                )
             )
 
         elif msg.action in ("put", "take", "wear", "unwear", "mount", "dismount"):
@@ -349,6 +449,7 @@ def evaluate_tick_commands(
                     decay_eta_ms=eta_ms,
                     metadata_id=tile.metadata_id,
                     decay_time_stretch=tile.decay_time_stretch,
+                    floor_id=tile.floor_id,
                 )
                 tile_changes.append(
                     TileChangedDelta(
@@ -361,6 +462,7 @@ def evaluate_tick_commands(
                         contained_decay_etas_ms=kept_etas,
                         metadata_id=tile.metadata_id,
                         overflow_drops=overflow,
+                        floor_id=tile.floor_id,
                     )
                 )
             if outcome.new_actor != p.held_object_id:

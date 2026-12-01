@@ -9,6 +9,7 @@ const SLOT_DRAW_ORDER: Array[String] = ["s2", "p", "b", "t", "s", "h"]
 const LAYER_SCALE: float = 48.0 / 128.0
 
 var entity_id: int = 0
+var mount_view: LayeredObjectViewScript = null
 var body_view: LayeredObjectViewScript = null
 var held_view: LayeredObjectViewScript = null
 var clothing_views: Dictionary = {}
@@ -39,6 +40,10 @@ var _bubble_timer: float = 0.0
 
 
 func _init() -> void:
+	mount_view = LayeredObjectViewScript.new()
+	mount_view.name = "Mount"
+	mount_view.visible = false
+	add_child(mount_view)
 	for code: String in ["s2", "p"]:
 		clothing_views[code] = _make_slot_view("Cloth_" + code)
 	body_view = LayeredObjectViewScript.new()
@@ -62,8 +67,8 @@ func _init() -> void:
 	add_child(_name_label)
 
 	_bubble_label = Label.new()
-	_bubble_label.position = Vector2(-90.0, -138.0)
-	_bubble_label.custom_minimum_size = Vector2(180.0, 22.0)
+	_bubble_label.position = Vector2(-125.0, -142.0)
+	_bubble_label.custom_minimum_size = Vector2(250.0, 22.0)
 	_bubble_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_bubble_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	_bubble_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -93,6 +98,12 @@ func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 
 	var facing: int = int(ed.get("facing", 1))
 	_last_flipped = facing < 0
+	var mount_oid: int = int(ed.get("mounted_object_id", 0))
+	if mount_view != null:
+		mount_view.visible = mount_oid > 0
+		if mount_oid > 0:
+			mount_view.set_object(mount_oid, asset_loader)
+			mount_view.scale.x = -1.0 if _last_flipped else 1.0
 	body_view.set_facing_flipped(_last_flipped)
 
 	var obj_id: int = int(ed.get("object_id", 19))

@@ -10,6 +10,7 @@ const SOFTWARE_RENDERER_MAX_FPS: int = 60
 const DEFAULT_TARGET_FPS: int = 60
 const AnimationBundleLoaderScript = preload("res://scripts/assets/animation_bundle_loader.gd")
 const AudioManagerScript = preload("res://scripts/audio/audio_manager.gd")
+const SettingsScript = preload("res://scripts/settings.gd")
 
 var ws_client: WSClient = null
 var asset_loader: AssetBundleLoader = null
@@ -46,10 +47,12 @@ func _configure_target_fps() -> void:
 
 func _ready() -> void:
 	_configure_target_fps()
+	SettingsScript.apply_runtime()
 	asset_loader = AssetBundleLoader.new()
 	var cat_path: String = "res://assets/client_catalog.msgpack"
 	if FileAccess.file_exists(cat_path):
 		asset_loader.load_catalog(cat_path, "res://assets")
+	UiTheme.configure_assets_root(asset_loader.get_assets_root())
 
 	anim_loader = AnimationBundleLoaderScript.new()
 	var anim_path: String = "res://assets/client_animations.msgpack"
@@ -98,6 +101,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if hud != null:
+		hud.refresh_debug_overlay()
 	if ws_client != null:
 		ws_client.poll_network()
 		if ws_client.is_connected_ready():
@@ -187,6 +192,9 @@ func _process_movement_pacing(delta: float) -> void:
 	if not _can_accept_gameplay_input():
 		return
 	if _vog_active:
+		var pan_dir: Vector2i = _get_held_move_dir()
+		if pan_dir != Vector2i.ZERO:
+			world_view.pan_vog(pan_dir, delta)
 		return
 	if _move_cooldown_sec > 0.0:
 		return
@@ -223,7 +231,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	var vp: Viewport = get_viewport()
 	var focus_owner: Control = vp.gui_get_focus_owner() if vp != null else null
 	if focus_owner is LineEdit or focus_owner is TextEdit:
-		if event is InputEventMouseButton:
+		if event is InputEventKey:
+			var fkev: InputEventKey = event as InputEventKey
+			if fkev.pressed and not fkev.echo:
+				if fkev.keycode == KEY_F1:
+					hud.admin_panel.toggle_panel()
+					vp.set_input_as_handled()
+				elif fkev.keycode == KEY_ESCAPE:
+					focus_owner.release_focus()
+					vp.set_input_as_handled()
+		elif event is InputEventMouseButton:
 			var fmev: InputEventMouseButton = event as InputEventMouseButton
 			if fmev.pressed:
 				focus_owner.release_focus()
@@ -257,33 +274,144 @@ func _unhandled_input(event: InputEvent) -> void:
 					_move_cooldown_sec = MOVE_STEP_INTERVAL_SEC
 			KEY_E:
 				_clear_click_path()
-				ws_client.send_tile_action("pickup", cur.x, cur.y)
+				if SettingsScript.get_int("eKeyForRightClick", 0) == 1:
+					var m_tile: Vector2i = world_view.screen_to_tile(get_viewport().get_mouse_position())
+					_handle_right_click(cur, m_tile)
+				else:
+					ws_client.send_tile_action("pickup", cur.x, cur.y)
 			KEY_Q:
 				_clear_click_path()
 				ws_client.send_tile_action("drop", cur.x, cur.y)
+			KEY_F:
+				_clear_click_path()
+				var ed: Dictionary = world_view.get_local_entity_data()
+				var held_id: int = int(ed.get("held_object_id", 0))
+				var hdef: Dictionary = asset_loader.resolve_object(held_id) if (held_id > 0 and asset_loader != null) else {}
+				if int(hdef.get("food_value", 0)) > 0:
+					ws_client.send_tile_action("eat", cur.x, cur.y)
+				else:
+					ws_client.send_tile_action("use", cur.x, cur.y)
+			KEY_C:
+				_clear_click_path()
+				ws_client.send_tile_action("swap", cur.x, cur.y)
+			KEY_M:
+				_clear_click_path()
+				var ed_m: Dictionary = world_view.get_local_entity_data()
+				if int(ed_m.get("mounted_object_id", 0)) > 0:
+					ws_client.send_tile_action("dismount", cur.x, cur.y)
+				else:
+					ws_client.send_tile_action("mount", cur.x, cur.y)
+			KEY_T:
+				if hud.recipe_panel != null:
+					hud.recipe_panel.toggle_panel()
+			KEY_TAB:
+				hud.cycle_hint(-1 if kev.shift_pressed else 1)
+			KEY_SPACE:
+				var paused: bool = world_view.toggle_camera_pause()
+				hud.chat_panel.append_chat({
+					"speaker_name": "",
+					"text": "摄像机已暂停跟随" if paused else "摄像机已恢复跟随",
+					"is_system": true,
+				})
+			KEY_V:
+				if _is_admin:
+					ws_client.send_admin_cmd("/vog")
 			KEY_ENTER, KEY_KP_ENTER:
 				hud.chat_panel.focus_input()
 			KEY_R:
 				hud.social_panel.toggle_panel()
 			KEY_F1:
 				hud.admin_panel.toggle_panel()
+	elif event is InputEventMouseMotion:
+		var mmev: InputEventMouseMotion = event as InputEventMouseMotion
+		if hud != null and world_view != null:
+			hud.set_hover_info(world_view.get_hover_summary(mmev.position))
 	elif event is InputEventMouseButton:
 		var mev: InputEventMouseButton = event as InputEventMouseButton
-		if mev.pressed and mev.button_index == MOUSE_BUTTON_LEFT:
-			if _vog_active:
-				return
+		if mev.pressed and not _vog_active:
 			var tile: Vector2i = world_view.screen_to_tile(mev.position)
 			var cur_tile: Vector2i = world_view.get_local_tile_pos()
-			if tile == cur_tile:
-				_clear_click_path()
-				return
-			_build_click_path(cur_tile, tile)
-			if not _click_path_queue.is_empty() and _move_cooldown_sec <= 0.0:
-				_last_step_origin = cur_tile
-				_has_step_origin = true
-				var first_tile: Vector2i = _click_path_queue.pop_front()
-				_send_move_to_tile(first_tile)
-				_move_cooldown_sec = MOVE_STEP_INTERVAL_SEC
+			if mev.button_index == MOUSE_BUTTON_RIGHT:
+				_handle_right_click(cur_tile, tile)
+			elif mev.button_index == MOUSE_BUTTON_LEFT:
+				_handle_left_click(cur_tile, tile)
+
+
+func _handle_left_click(cur_tile: Vector2i, tile: Vector2i) -> void:
+	var ed: Dictionary = world_view.get_local_entity_data()
+	var held_id: int = int(ed.get("held_object_id", 0))
+	var hdef: Dictionary = asset_loader.resolve_object(held_id) if (held_id > 0 and asset_loader != null) else {}
+	if tile == cur_tile:
+		_clear_click_path()
+		if held_id > 0:
+			if int(hdef.get("food_value", 0)) > 0:
+				ws_client.send_tile_action("eat", tile.x, tile.y)
+			elif str(hdef.get("clothing", "n")) != "n":
+				ws_client.send_tile_action("wear", tile.x, tile.y)
+			else:
+				ws_client.send_tile_action("use", tile.x, tile.y)
+		else:
+			ws_client.send_tile_action("unwear", tile.x, tile.y)
+		return
+	var dist: int = maxi(absi(tile.x - cur_tile.x), absi(tile.y - cur_tile.y))
+	var other_eid: int = world_view.get_other_entity_at_tile(tile)
+	if other_eid > 0 and dist <= 2 and int(hdef.get("food_value", 0)) > 0:
+		_clear_click_path()
+		ws_client.send_tile_action("feed", tile.x, tile.y)
+		return
+	var td: Dictionary = world_view.get_tile_data(tile)
+	var target_oid: int = int(td.get("object_id", 0))
+	var use_dist: int = maxi(2, int(hdef.get("use_distance", 1)))
+	if target_oid > 0 and dist <= use_dist:
+		_clear_click_path()
+		if held_id > 0:
+			ws_client.send_tile_action("use", tile.x, tile.y)
+		else:
+			var tdef: Dictionary = asset_loader.resolve_object(target_oid) if asset_loader != null else {}
+			var ttags: Dictionary = tdef.get("tags", {}) if tdef.get("tags", {}) is Dictionary else {}
+			if bool(ttags.get("permanent", false)) or bool(ttags.get("blocks_walking", false)):
+				ws_client.send_tile_action("use", tile.x, tile.y)
+			else:
+				ws_client.send_tile_action("pickup", tile.x, tile.y)
+		return
+	_build_click_path(cur_tile, tile)
+	if not _click_path_queue.is_empty() and _move_cooldown_sec <= 0.0:
+		_last_step_origin = cur_tile
+		_has_step_origin = true
+		var first_tile: Vector2i = _click_path_queue.pop_front()
+		_send_move_to_tile(first_tile)
+		_move_cooldown_sec = MOVE_STEP_INTERVAL_SEC
+
+
+func _handle_right_click(cur_tile: Vector2i, tile: Vector2i) -> void:
+	_clear_click_path()
+	var dist: int = maxi(absi(tile.x - cur_tile.x), absi(tile.y - cur_tile.y))
+	if dist > 2:
+		return
+	var ed: Dictionary = world_view.get_local_entity_data()
+	var held_id: int = int(ed.get("held_object_id", 0))
+	var mounted_id: int = int(ed.get("mounted_object_id", 0))
+	var td: Dictionary = world_view.get_tile_data(tile)
+	var target_oid: int = int(td.get("object_id", 0))
+	var tdef: Dictionary = asset_loader.resolve_object(target_oid) if (target_oid > 0 and asset_loader != null) else {}
+	var ttags: Dictionary = tdef.get("tags", {}) if tdef.get("tags", {}) is Dictionary else {}
+	var cont_raw: Variant = td.get("contained_ids", [])
+	var cont_cnt: int = 0
+	if cont_raw is Array:
+		var cont_arr: Array = cont_raw
+		cont_cnt = cont_arr.size()
+	if held_id > 0 and int(tdef.get("num_slots", 0)) > 0:
+		ws_client.send_tile_action("put", tile.x, tile.y)
+	elif held_id == 0 and cont_cnt > 0:
+		ws_client.send_tile_action("take", tile.x, tile.y)
+	elif held_id > 0 and target_oid > 0:
+		ws_client.send_tile_action("swap", tile.x, tile.y)
+	elif target_oid > 0 and bool(ttags.get("rideable", false)) and mounted_id == 0:
+		ws_client.send_tile_action("mount", tile.x, tile.y)
+	elif mounted_id > 0:
+		ws_client.send_tile_action("dismount", tile.x, tile.y)
+	elif held_id > 0:
+		ws_client.send_tile_action("drop", tile.x, tile.y)
 
 
 func _on_login_requested(url: String, identifier: String, key: String) -> void:
@@ -312,18 +440,92 @@ func _on_welcome_received(msg: Dictionary) -> void:
 func _on_entity_delta(msg: Dictionary) -> void:
 	world_view.apply_entity_delta(msg)
 	hud.set_player_tile(world_view.get_local_tile_pos())
+	var raw_ents: Variant = msg.get("entities", [])
+	if raw_ents is Array:
+		var ents_arr: Array = raw_ents
+		for ev: Variant in ents_arr:
+			if ev is Dictionary:
+				var ed: Dictionary = ev
+				if int(ed.get("entity_id", 0)) == world_view.local_entity_id:
+					hud.set_local_entity_info(ed)
+					break
 
 
 const SOCIAL_SLASH_CMDS: PackedStringArray = ["/invite", "/accept", "/decline", "/unrel", "/find", "/rel", "/soul"]
 
 
 func _on_chat_submitted(text: String) -> void:
-	if text.begins_with("/"):
-		var cmd: String = text.strip_edges().split(" ")[0].to_lower()
+	var trimmed: String = text.strip_edges()
+	if trimmed.begins_with("/"):
+		var normalized: String = trimmed.replace("\t", " ").replace("\n", " ")
+		var parts: PackedStringArray = normalized.split(" ", false)
+		var cmd: String = parts[0].to_lower()
+		var arg1: String = parts[1] if parts.size() > 1 else ""
+		if _handle_client_slash_cmd(cmd, arg1):
+			return
 		if not SOCIAL_SLASH_CMDS.has(cmd) and _is_admin:
-			ws_client.send_admin_cmd(text)
+			ws_client.send_admin_cmd(trimmed)
 			return
 	ws_client.send_say_chat(text)
+
+
+func _handle_client_slash_cmd(cmd: String, arg1: String) -> bool:
+	match cmd:
+		"/fps":
+			hud.toggle_fps()
+			return true
+		"/ping":
+			hud.toggle_ping()
+			return true
+		"/net":
+			hud.toggle_net()
+			return true
+		"/nochat":
+			SettingsScript.set_value("noChat", 1)
+			hud.apply_settings_visibility()
+			_sys_chat("已屏蔽普通玩家聊天 (/yeschat 恢复)")
+			return true
+		"/yeschat":
+			SettingsScript.set_value("noChat", 0)
+			hud.apply_settings_visibility()
+			_sys_chat("已恢复显示玩家聊天")
+			return true
+		"/hideui":
+			var cur_h: int = SettingsScript.get_int("hideGameUI", 0)
+			SettingsScript.set_value("hideGameUI", 0 if cur_h == 1 else 1)
+			hud.apply_settings_visibility()
+			return true
+		"/blacklist":
+			if arg1 == "":
+				_sys_chat("用法: /blacklist <玩家名称>")
+			else:
+				var added: bool = hud.chat_panel.toggle_blacklist(arg1)
+				_sys_chat(("已拉黑: " if added else "已移出黑名单: ") + arg1)
+			return true
+		"/disconnect":
+			ws_client.disconnect_from_server()
+			hud.show_login_panel("已手动断开连接")
+			return true
+		"/fam":
+			_sys_chat("家族始祖 #%d | 出生坐标可见右上/左下状态" % hud._lineage_eve_id)
+			return true
+		"/leader", "/follower", "/ally", "/unfollow", "/property", "/order", "/mother", "/die":
+			if cmd == "/unfollow":
+				ws_client.send_say_chat("/unfol")
+				return true
+			if cmd == "/leader" and arg1 != "":
+				ws_client.send_say_chat("/lead " + arg1)
+				return true
+			if cmd == "/die":
+				_sys_chat("提示: 请确认角色状态或联系管理员使用 /kill")
+				return true
+			_sys_chat("命令 %s 已记录（如需服务端执行请确保对应关系已建立）" % cmd)
+			return true
+	return false
+
+
+func _sys_chat(txt: String) -> void:
+	hud.chat_panel.append_chat({"speaker_name": "", "text": txt, "is_system": true})
 
 
 func _on_chat_event(msg: Dictionary) -> void:
@@ -338,7 +540,8 @@ func _on_admin_resp(msg: Dictionary) -> void:
 			"speaker_name": "",
 			"text": str(msg.get("text", "")),
 			"is_system": true,
-			"is_curse": not bool(msg.get("ok", false)),
+			"is_error": not bool(msg.get("ok", false)),
+			"is_curse": false,
 		})
 
 

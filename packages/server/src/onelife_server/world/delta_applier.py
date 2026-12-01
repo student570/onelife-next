@@ -57,17 +57,35 @@ def build_step_snapshots(
         for e in entities.all_entities()
     }
     tiles_snap: dict[tuple[int, int], TileSnapshot] = {}
-    for cmd in commands:
-        if isinstance(cmd.msg, TileAction):
-            st = grid.get_tile(cmd.msg.x, cmd.msg.y)
-            tiles_snap[(cmd.msg.x, cmd.msg.y)] = TileSnapshot(
+
+    def _snap_coord(x: int, y: int) -> None:
+        if (x, y) not in tiles_snap:
+            st = grid.get_tile(x, y)
+            tiles_snap[(x, y)] = TileSnapshot(
                 st.object_id,
                 st.contained_ids,
                 st.contained_decay_etas_ms,
                 st.decay_eta_ms,
                 st.metadata_id,
                 st.decay_time_stretch,
+                st.floor_id,
             )
+
+    for e in entities.all_entities():
+        _snap_coord(e.x, e.y)
+    for cmd in commands:
+        if isinstance(cmd.msg, TileAction):
+            _snap_coord(cmd.msg.x, cmd.msg.y)
+            if cmd.msg.action == "drop":
+                for dy in (-1, 0, 1):
+                    for dx in (-1, 0, 1):
+                        _snap_coord(cmd.msg.x + dx, cmd.msg.y + dy)
+        elif hasattr(cmd.msg, "target_x") and hasattr(cmd.msg, "target_y"):
+            tx = int(cmd.msg.target_x)  # type: ignore[union-attr]
+            ty = int(cmd.msg.target_y)  # type: ignore[union-attr]
+            _snap_coord(tx, ty)
+            _snap_coord(tx - 1, ty)
+            _snap_coord(tx + 1, ty)
     return players_snap, tiles_snap
 
 
@@ -120,6 +138,7 @@ def apply_step_deltas(
             tc.decay_eta_ms,
             tc.decay_time_stretch,
             tc.contained_decay_etas_ms,
+            tc.floor_id,
         )
         grid.set_tile(tc.x, tc.y, st)
         if tc.decay_eta_ms > 0:
@@ -141,7 +160,12 @@ def apply_step_deltas(
                 timing_wheel.schedule_tile(tc.x, tc.y, c_oid, c_eta, slot_index=idx)
         c_coord, _ = world_to_chunk(tc.x, tc.y)
         td = TileDelta(
-            tc.x, tc.y, tc.new_object_id, contained_ids=tc.contained_ids, metadata_id=tc.metadata_id
+            tc.x,
+            tc.y,
+            tc.new_object_id,
+            contained_ids=tc.contained_ids,
+            metadata_id=tc.metadata_id,
+            floor_id=tc.floor_id,
         )
         changed_tiles_by_chunk.setdefault(c_coord, []).append(td)
         for ov_oid, ov_eta in tc.overflow_drops:

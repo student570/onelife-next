@@ -34,7 +34,11 @@ func _init() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
 	var close_btn: Button = UiThemeScript.make_button("X")
-	close_btn.pressed.connect(func() -> void: visible = false)
+	close_btn.pressed.connect(func() -> void:
+		visible = false
+		if _input != null:
+			_input.release_focus()
+	)
 	hdr.add_child(close_btn)
 
 	_log = RichTextLabel.new()
@@ -65,6 +69,11 @@ func set_admin_enabled(enabled: bool) -> void:
 func toggle_panel() -> void:
 	if _is_admin:
 		visible = not visible
+		if _input != null:
+			if visible:
+				_input.grab_focus()
+			else:
+				_input.release_focus()
 
 
 func _on_submit(raw: String) -> void:

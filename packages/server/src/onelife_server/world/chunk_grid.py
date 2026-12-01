@@ -20,6 +20,7 @@ class TileState(msgspec.Struct, frozen=True):
     decay_eta_ms: int = 0
     decay_time_stretch: float = 1.0
     contained_decay_etas_ms: tuple[int, ...] = ()
+    floor_id: int = 0
 
 
 class ChunkSnapshot(msgspec.Struct, frozen=True):
@@ -97,7 +98,12 @@ class ChunkGrid:
     def set_tile(self, x: int, y: int, state: TileState) -> None:
         chunk_coord, local_coord = world_to_chunk(x, y)
         chunk = self._chunks.setdefault(chunk_coord, {})
-        if state.object_id == 0 and not state.contained_ids and state.metadata_id == 0:
+        if (
+            state.object_id == 0
+            and not state.contained_ids
+            and state.metadata_id == 0
+            and state.floor_id == 0
+        ):
             chunk.pop(local_coord, None)
         else:
             chunk[local_coord] = state
@@ -203,6 +209,7 @@ class ChunkGrid:
                 object_id=st.object_id,
                 contained_ids=st.contained_ids,
                 metadata_id=st.metadata_id,
+                floor_id=st.floor_id,
             )
             for (lx, ly), st in sorted(chunk.items())
         )

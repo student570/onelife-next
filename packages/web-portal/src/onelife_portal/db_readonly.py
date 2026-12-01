@@ -78,17 +78,18 @@ class ReadOnlyPortalDB:
         soul_life: dict[str, dict[str, object]] = {}
         for _seq, _ts_ms, rec in life_rows:
             soul_id = rec.get("soul_id")
-            if not isinstance(soul_id, str) or not soul_id:
+            if not isinstance(soul_id, str) or not soul_id.strip():
                 continue
+            soul_key = soul_id.strip().lower()
             age = _as_int(rec.get("age_years"))
             is_eve = bool(rec.get("is_eve", False))
             char_name = str(rec.get("character_name", ""))
             ts_val = _as_int(rec.get("ts_ms"))
             eve_id = _as_int(rec.get("lineage_eve_id"))
-            agg = soul_life.get(soul_id)
+            agg = soul_life.get(soul_key)
             if agg is None:
-                soul_life[soul_id] = {
-                    "soulId": soul_id,
+                soul_life[soul_key] = {
+                    "soulId": soul_id.strip(),
                     "bestAge": age,
                     "bestLifeChar": char_name,
                     "bestLifeTs": ts_val,
@@ -129,12 +130,13 @@ class ReadOnlyPortalDB:
             btype = str(rec.get("bond_type", ""))
             event = str(rec.get("event", ""))
             for me, other in ((soul_a, soul_b), (soul_b, soul_a)):
-                if not isinstance(me, str) or not me:
+                if not isinstance(me, str) or not me.strip():
                     continue
+                me_key = me.strip().lower()
                 entry = bond_stats.setdefault(
-                    me,
+                    me_key,
                     {
-                        "soulId": me,
+                        "soulId": me.strip(),
                         "formedCount": 0,
                         "loverCount": 0,
                         "bestieCount": 0,
@@ -157,8 +159,8 @@ class ReadOnlyPortalDB:
                         entry[k] = _as_int(entry[k]) + 1
                 elif event == "golden_couple":
                     entry["goldenCoupleCount"] = _as_int(entry["goldenCoupleCount"]) + 1
-                if isinstance(other, str) and other:
-                    partners_by_soul.setdefault(me, set()).add(other)
+                if isinstance(other, str) and other.strip():
+                    partners_by_soul.setdefault(me_key, set()).add(other.strip().lower())
         for sid, pset in partners_by_soul.items():
             if sid in bond_stats:
                 bond_stats[sid]["uniquePartners"] = len(pset)
@@ -257,7 +259,7 @@ class ReadOnlyPortalDB:
             "page": safe_page,
             "pageSize": safe_size,
             "items": page_items,
-            "relations": filtered_rels[:safe_size],
+            "relations": filtered_rels[start : start + safe_size],
         }
 
     def get_player_stats(self, soul_id: str | None) -> dict[str, object]:

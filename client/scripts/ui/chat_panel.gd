@@ -10,14 +10,18 @@ signal chat_submitted(text: String)
 var _log: RichTextLabel = null
 var _input: LineEdit = null
 var _messages: Array[Dictionary] = []
+var _history: Array[String] = []
+var _history_idx: int = 0
+var _no_chat: bool = false
+var _blacklist: Array[String] = []
 
 
 func _init() -> void:
 	set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	offset_left = 12.0
-	offset_top = -212.0
-	offset_right = 432.0
-	offset_bottom = -12.0
+	offset_top = -308.0
+	offset_right = 400.0
+	offset_bottom = -108.0
 	add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
 
 	var vbox: VBoxContainer = VBoxContainer.new()
@@ -36,8 +40,9 @@ func _init() -> void:
 	_input = LineEdit.new()
 	_input.max_length = 512
 	_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_input.placeholder_text = "Enter 说话 | /命令 (管理员)"
+	_input.placeholder_text = "Enter 说话 | ↑↓ 历史 | /命令"
 	_input.text_submitted.connect(_on_text_submitted)
+	_input.gui_input.connect(_on_input_gui_input)
 	hbox.add_child(_input)
 
 	var send_btn: Button = UiThemeScript.make_button("发送")
@@ -45,31 +50,74 @@ func _init() -> void:
 	hbox.add_child(send_btn)
 
 
+func _on_input_gui_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var kev: InputEventKey = event as InputEventKey
+		if not kev.pressed or kev.echo:
+			return
+		if kev.keycode == KEY_UP and not _history.is_empty():
+			_history_idx = maxi(0, _history_idx - 1)
+			_input.text = _history[_history_idx]
+			_input.caret_column = _input.text.length()
+			_input.accept_event()
+		elif kev.keycode == KEY_DOWN and not _history.is_empty():
+			_history_idx = mini(_history.size(), _history_idx + 1)
+			_input.text = _history[_history_idx] if _history_idx < _history.size() else ""
+			_input.caret_column = _input.text.length()
+			_input.accept_event()
+
+
 func _on_text_submitted(raw: String) -> void:
 	var txt: String = raw.strip_edges()
 	if txt != "":
+		if _history.is_empty() or _history[_history.size() - 1] != txt:
+			_history.append(txt)
+			if _history.size() > 50:
+				_history.pop_front()
+		_history_idx = _history.size()
 		chat_submitted.emit(txt)
 	_input.text = ""
 	_input.release_focus()
 
 
+func set_no_chat(enabled: bool) -> void:
+	_no_chat = enabled
+
+
+func toggle_blacklist(name_or_id: String) -> bool:
+	var key: String = name_or_id.strip_edges().to_lower()
+	if key == "":
+		return false
+	var idx: int = _blacklist.find(key)
+	if idx >= 0:
+		_blacklist.remove_at(idx)
+		return false
+	_blacklist.append(key)
+	return true
+
+
 func append_chat(msg: Dictionary) -> void:
+	var is_sys: bool = bool(msg.get("is_system", false))
+	var speaker: String = str(msg.get("speaker_name", ""))
+	if not is_sys and _no_chat:
+		return
+	if not is_sys and speaker != "" and _blacklist.has(speaker.to_lower()):
+		return
 	if _messages.size() >= MAX_LOG_LINES:
 		_messages.pop_front()
 		if _log.get_paragraph_count() > 0:
 			_log.remove_paragraph(0)
 	_messages.append(msg)
-	var speaker: String = str(msg.get("speaker_name", ""))
 	var text: String = str(msg.get("text", ""))
-	var is_sys: bool = bool(msg.get("is_system", false))
 	var is_curse: bool = bool(msg.get("is_curse", false))
+	var is_err: bool = bool(msg.get("is_error", false))
 	var color: Color = UiThemeScript.COLOR_CREAM
 	var line: String = "%s: %s" % [speaker, text]
 	if is_curse:
 		color = UiThemeScript.COLOR_CRIMSON
 		line = "[诅咒] %s: %s" % [speaker, text]
 	elif is_sys:
-		color = UiThemeScript.COLOR_AMBER
+		color = UiThemeScript.COLOR_CRIMSON if is_err else UiThemeScript.COLOR_AMBER
 		line = "[系统] %s" % text
 	_log.push_color(color)
 	_log.add_text(line + "\n")

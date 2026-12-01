@@ -7,6 +7,16 @@ const ChatPanelScript = preload("res://scripts/ui/chat_panel.gd")
 const SocialPanelScript = preload("res://scripts/ui/social_panel.gd")
 const DeathModalScript = preload("res://scripts/ui/death_modal.gd")
 const AdminPanelScript = preload("res://scripts/ui/admin_panel.gd")
+const RecipePanelScript = preload("res://scripts/ui/recipe_panel.gd")
+const SettingsPageScript = preload("res://scripts/ui/settings_page.gd")
+const SettingsScript = preload("res://scripts/settings.gd")
+const HINTS: Array[String] = [
+	"提示 1/5: 左键点击地面行走，左键物体拾取/使用，右键容器存取/骑乘。",
+	"提示 2/5: 靠近火堆或室内墙体可保暖；吃不同食物可积累美食加成(+Yum)。",
+	"提示 3/5: 18岁觉醒灵魂后可用 I AM <名字> 自命名，母亲可用 YOU ARE <名字> 给子女取名。",
+	"提示 4/5: 按 [T] 查询全量合成配方，按 [R] 打开社交羁绊，按 [Tab] 翻页提示。",
+	"提示 5/5: 常用命令 /fps /ping /net /die /fam /leader /nochat /yeschat /write <内容>。",
+]
 const LOGIN_PREFS_PATH: String = "user://login_prefs.cfg"
 const DEFAULT_ENDPOINT_FILE: String = "res://assets/client_endpoint.txt"
 const FALLBACK_WS_URL: String = "ws://127.0.0.1:8005"
@@ -19,20 +29,47 @@ var chat_panel: ChatPanelScript = null
 var social_panel: SocialPanelScript = null
 var death_modal: DeathModalScript = null
 var admin_panel: AdminPanelScript = null
+var recipe_panel: RecipePanelScript = null
+var settings_page: SettingsPageScript = null
 
+var _hud_corners: Array[Control] = []
 var _login_box: PanelContainer = null
 var _url_edit: LineEdit = null
 var _id_edit: LineEdit = null
 var _key_edit: LineEdit = null
 var _status_label: Label = null
 var _food_bar: ProgressBar = null
+var _food_pips: Array[ColorRect] = []
+var _food_lbl: Label = null
+var _yum_bar: ProgressBar = null
+var _craving_lbl: Label = null
+var _temp_lbl: Label = null
+var _home_lbl: Label = null
+var _curse_lbl: Label = null
+var _debug_lbl: Label = null
+var _hint_panel: PanelContainer = null
+var _hint_lbl: Label = null
+var _hint_idx: int = 0
+var _show_fps: bool = false
+var _show_ping: bool = false
+var _show_net: bool = false
+var _last_ping_ms: int = 0
+var _last_ate_lbl: Label = null
 var _lineage_label: Label = null
+var _held_lbl: Label = null
+var _equip_lbl: Label = null
+var _tooltip_lbl: Label = null
 var _vog_banner: Label = null
 var _mute_btn: Button = null
 var _social_btn: Button = null
 var _admin_btn: Button = null
+var _recipe_btn: Button = null
 
 var _muted: bool = false
+var _local_entity_id: int = 0
+var _char_name: String = ""
+var _pending_url: String = ""
+var _pending_identifier: String = ""
 var _is_eve: bool = false
 var _mother_name: String = ""
 var _lineage_eve_id: int = 0
@@ -44,51 +81,166 @@ var _player_tile: Vector2i = Vector2i.ZERO
 
 
 func _ready() -> void:
-	var top_bar: PanelContainer = PanelContainer.new()
-	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
-	top_bar.custom_minimum_size = Vector2(0.0, 68.0)
-	top_bar.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
-	add_child(top_bar)
+	# 1. Top-Left: compact character, age, lineage, held & clothing card
+	var tl_box: PanelContainer = PanelContainer.new()
+	tl_box.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	tl_box.offset_left = 12.0
+	tl_box.offset_top = 12.0
+	tl_box.offset_right = 470.0
+	tl_box.offset_bottom = 86.0
+	tl_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	add_child(tl_box)
+	_hud_corners.append(tl_box)
+	var tl_v: VBoxContainer = VBoxContainer.new()
+	tl_box.add_child(tl_v)
+	_status_label = UiThemeScript.make_label("OneLife-Next | 未连接", UiThemeScript.COLOR_CREAM, 13)
+	tl_v.add_child(_status_label)
+	_lineage_label = UiThemeScript.make_label("谱系: 未进入世界", UiThemeScript.COLOR_AMBER, 12)
+	tl_v.add_child(_lineage_label)
+	var tl_inv: HBoxContainer = HBoxContainer.new()
+	tl_v.add_child(tl_inv)
+	_held_lbl = UiThemeScript.make_label("手持: 空", UiThemeScript.COLOR_CREAM, 12)
+	_held_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tl_inv.add_child(_held_lbl)
+	_equip_lbl = UiThemeScript.make_label("衣物: 0/6", UiThemeScript.COLOR_CREAM, 12)
+	tl_inv.add_child(_equip_lbl)
 
-	var top_vbox: VBoxContainer = VBoxContainer.new()
-	top_bar.add_child(top_vbox)
-
-	var row1: HBoxContainer = HBoxContainer.new()
-	top_vbox.add_child(row1)
-	_status_label = UiThemeScript.make_label("OneLife-Next Thin Client | 未连接", UiThemeScript.COLOR_CREAM, 14)
-	_status_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row1.add_child(_status_label)
-
-	_food_bar = ProgressBar.new()
-	_food_bar.custom_minimum_size = Vector2(120.0, 16.0)
-	_food_bar.show_percentage = false
-	_food_bar.max_value = 20.0
-	_food_bar.value = 0.0
-	row1.add_child(_food_bar)
-
+	# 2. Top-Right: compact menu/panel toggles + VoG indicator
+	var tr_v: VBoxContainer = VBoxContainer.new()
+	tr_v.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	tr_v.offset_left = -330.0
+	tr_v.offset_right = -12.0
+	tr_v.offset_top = 12.0
+	tr_v.offset_bottom = 68.0
+	add_child(tr_v)
+	var tr_row: HBoxContainer = HBoxContainer.new()
+	tr_row.alignment = BoxContainer.ALIGNMENT_END
+	tr_v.add_child(tr_row)
 	_mute_btn = UiThemeScript.make_button("静音")
 	_mute_btn.pressed.connect(_on_mute_pressed)
-	row1.add_child(_mute_btn)
-
+	tr_row.add_child(_mute_btn)
 	_social_btn = UiThemeScript.make_button("社交 [R]")
 	_social_btn.visible = false
 	_social_btn.pressed.connect(func() -> void: social_panel.toggle_panel())
-	row1.add_child(_social_btn)
-
+	tr_row.add_child(_social_btn)
+	_recipe_btn = UiThemeScript.make_button("配方 [T]")
+	_recipe_btn.visible = false
+	_recipe_btn.pressed.connect(func() -> void: recipe_panel.toggle_panel())
+	tr_row.add_child(_recipe_btn)
 	_admin_btn = UiThemeScript.make_button("管理 [F1]")
 	_admin_btn.visible = false
 	_admin_btn.pressed.connect(func() -> void: admin_panel.toggle_panel())
-	row1.add_child(_admin_btn)
-
-	var row2: HBoxContainer = HBoxContainer.new()
-	top_vbox.add_child(row2)
-	_lineage_label = UiThemeScript.make_label("谱系: 未进入世界", UiThemeScript.COLOR_AMBER, 13)
-	_lineage_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row2.add_child(_lineage_label)
-
+	tr_row.add_child(_admin_btn)
+	var set_btn: Button = UiThemeScript.make_button("设置")
+	set_btn.pressed.connect(func() -> void: settings_page.open_panel())
+	tr_row.add_child(set_btn)
 	_vog_banner = UiThemeScript.make_label("", UiThemeScript.COLOR_GOLD, 13)
+	_vog_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_vog_banner.visible = false
-	row2.add_child(_vog_banner)
+	tr_v.add_child(_vog_banner)
+	_debug_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_MINT, 12)
+	_debug_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_debug_lbl.visible = false
+	tr_v.add_child(_debug_lbl)
+
+	# 3. Bottom-Left (OneLife original 20-pip Food + Yum + Craving corner)
+	var bl_box: PanelContainer = PanelContainer.new()
+	bl_box.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	bl_box.offset_left = 12.0
+	bl_box.offset_right = 348.0
+	bl_box.offset_top = -102.0
+	bl_box.offset_bottom = -12.0
+	bl_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	add_child(bl_box)
+	_hud_corners.append(bl_box)
+	var bl_v: VBoxContainer = VBoxContainer.new()
+	bl_box.add_child(bl_v)
+	var pip_row: HBoxContainer = HBoxContainer.new()
+	pip_row.add_theme_constant_override("separation", 2)
+	bl_v.add_child(pip_row)
+	for _pi: int in range(20):
+		var pip: ColorRect = ColorRect.new()
+		pip.custom_minimum_size = Vector2(10.0, 12.0)
+		pip.color = Color(0.25, 0.18, 0.12, 0.7)
+		pip_row.add_child(pip)
+		_food_pips.append(pip)
+	var food_row: HBoxContainer = HBoxContainer.new()
+	bl_v.add_child(food_row)
+	_food_bar = ProgressBar.new()
+	_food_bar.custom_minimum_size = Vector2(120.0, 12.0)
+	_food_bar.show_percentage = false
+	_food_bar.max_value = 20.0
+	_food_bar.value = 0.0
+	food_row.add_child(_food_bar)
+	_yum_bar = ProgressBar.new()
+	_yum_bar.custom_minimum_size = Vector2(56.0, 12.0)
+	_yum_bar.show_percentage = false
+	_yum_bar.max_value = 20.0
+	_yum_bar.value = 0.0
+	_yum_bar.modulate = UiThemeScript.COLOR_GOLD
+	food_row.add_child(_yum_bar)
+	_food_lbl = UiThemeScript.make_label("饱食: 0/20 | +0", UiThemeScript.COLOR_CREAM, 12)
+	bl_v.add_child(_food_lbl)
+	_craving_lbl = UiThemeScript.make_label("渴望: 无", UiThemeScript.COLOR_GOLD, 12)
+	bl_v.add_child(_craving_lbl)
+
+	# 4. Bottom-Center (OneLife original hovered object & last-ate strip)
+	var bc_v: VBoxContainer = VBoxContainer.new()
+	bc_v.anchor_left = 0.5
+	bc_v.anchor_right = 0.5
+	bc_v.anchor_top = 1.0
+	bc_v.anchor_bottom = 1.0
+	bc_v.offset_left = -260.0
+	bc_v.offset_right = 260.0
+	bc_v.offset_top = -62.0
+	bc_v.offset_bottom = -10.0
+	bc_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bc_v)
+	_tooltip_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_GOLD, 14)
+	_tooltip_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_tooltip_lbl.visible = false
+	bc_v.add_child(_tooltip_lbl)
+	_last_ate_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_CREAM, 12)
+	_last_ate_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_last_ate_lbl.visible = false
+	bc_v.add_child(_last_ate_lbl)
+
+	# 5. Bottom-Right (OneLife original Thermometer + Home Slip corner)
+	var br_box: PanelContainer = PanelContainer.new()
+	br_box.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	br_box.offset_left = -340.0
+	br_box.offset_right = -12.0
+	br_box.offset_top = -96.0
+	br_box.offset_bottom = -12.0
+	br_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	add_child(br_box)
+	var br_v: VBoxContainer = VBoxContainer.new()
+	br_box.add_child(br_v)
+	_temp_lbl = UiThemeScript.make_label("体温: 适温 (0.50)", UiThemeScript.COLOR_CREAM, 13)
+	_temp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	br_v.add_child(_temp_lbl)
+	_home_lbl = UiThemeScript.make_label("归巢: 无", UiThemeScript.COLOR_AMBER, 12)
+	_home_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	br_v.add_child(_home_lbl)
+	_curse_lbl = UiThemeScript.make_label("状态: 正常", UiThemeScript.COLOR_MINT, 12)
+	_curse_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	br_v.add_child(_curse_lbl)
+	_hud_corners.append(br_box)
+
+	# Hint & Tutorial Sheet (Tab / Shift+Tab)
+	_hint_panel = PanelContainer.new()
+	_hint_panel.anchor_left = 0.5
+	_hint_panel.anchor_right = 0.5
+	_hint_panel.offset_left = -260.0
+	_hint_panel.offset_right = 260.0
+	_hint_panel.offset_top = 12.0
+	_hint_panel.offset_bottom = 44.0
+	_hint_panel.visible = false
+	_hint_panel.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	add_child(_hint_panel)
+	_hint_lbl = UiThemeScript.make_label(HINTS[0], UiThemeScript.COLOR_CREAM, 12)
+	_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_hint_panel.add_child(_hint_lbl)
 
 	chat_panel = ChatPanelScript.new()
 	chat_panel.visible = false
@@ -100,11 +252,20 @@ func _ready() -> void:
 	admin_panel = AdminPanelScript.new()
 	add_child(admin_panel)
 
+	recipe_panel = RecipePanelScript.new()
+	recipe_panel.asset_loader = asset_loader
+	add_child(recipe_panel)
+
 	death_modal = DeathModalScript.new()
 	death_modal.return_to_login_requested.connect(func() -> void: show_login_panel("已返回登录"))
 	add_child(death_modal)
 
+	settings_page = SettingsPageScript.new()
+	settings_page.settings_applied.connect(apply_settings_visibility)
+	add_child(settings_page)
+
 	_build_login_box()
+	apply_settings_visibility()
 
 
 func _build_login_box() -> void:
@@ -144,6 +305,9 @@ func _build_login_box() -> void:
 	var btn: Button = UiThemeScript.make_button("登录并进入世界")
 	btn.pressed.connect(_on_login_pressed)
 	vbox.add_child(btn)
+	var sbtn: Button = UiThemeScript.make_button("游戏设置 (Settings)")
+	sbtn.pressed.connect(func() -> void: settings_page.open_panel())
+	vbox.add_child(sbtn)
 
 
 func _resolve_default_ws_url() -> String:
@@ -180,11 +344,10 @@ func _save_login_prefs(url: String, identifier: String) -> void:
 
 
 func _on_login_pressed() -> void:
-	var url: String = _url_edit.text.strip_edges()
-	var identifier: String = _id_edit.text.strip_edges()
+	_pending_url = _url_edit.text.strip_edges()
+	_pending_identifier = _id_edit.text.strip_edges()
 	var key: String = _key_edit.text.strip_edges()
-	_save_login_prefs(url, identifier)
-	login_requested.emit(url, identifier, key)
+	login_requested.emit(_pending_url, _pending_identifier, key)
 
 
 func _on_mute_pressed() -> void:
@@ -202,9 +365,15 @@ func set_auth_soul_id(sid: Variant) -> void:
 
 func set_welcome(msg: Dictionary) -> void:
 	var eid: int = int(msg.get("player_entity_id", 0))
+	_local_entity_id = eid
+	if _pending_url != "" or _pending_identifier != "":
+		_save_login_prefs(_pending_url, _pending_identifier)
 	var role_str: String = str(msg.get("role", "player"))
 	var is_admin: bool = role_str == "admin"
 	_social_btn.visible = true
+	_recipe_btn.visible = true
+	if recipe_panel != null:
+		recipe_panel.asset_loader = asset_loader
 	_admin_btn.visible = is_admin
 	admin_panel.set_admin_enabled(is_admin)
 	_is_eve = bool(msg.get("is_eve", false))
@@ -230,8 +399,94 @@ func set_logged_in(entity_id: int) -> void:
 
 
 func set_soul_awaken(msg: Dictionary) -> void:
+	if _local_entity_id > 0 and int(msg.get("entity_id", 0)) != _local_entity_id:
+		return
 	_soul_id = str(msg.get("soul_id", ""))
 	_refresh_lineage_label()
+
+
+func set_local_entity_info(ed: Dictionary) -> void:
+	_char_name = str(ed.get("name", ""))
+	var held_oid: int = int(ed.get("held_object_id", 0))
+	if _held_lbl != null:
+		var held_txt: String = _resolve_food_name(held_oid) if held_oid > 0 else "空"
+		_held_lbl.text = "手持: " + held_txt
+	var raw_cloth: Variant = ed.get("clothing_ids", [])
+	var cloth_count: int = 0
+	if raw_cloth is Array:
+		var cloth_arr: Array = raw_cloth
+		cloth_count = cloth_arr.size()
+	if _equip_lbl != null:
+		_equip_lbl.text = "衣物: %d/6" % cloth_count
+	if _curse_lbl != null:
+		var is_cursed: bool = bool(ed.get("cursed", false))
+		_curse_lbl.text = "诅咒: C+ (被诅咒)" if is_cursed else "状态: 正常"
+		_curse_lbl.add_theme_color_override(
+			"font_color", UiThemeScript.COLOR_CRIMSON if is_cursed else UiThemeScript.COLOR_MINT
+		)
+	_refresh_lineage_label()
+
+
+func toggle_fps() -> void:
+	_show_fps = not _show_fps
+	refresh_debug_overlay()
+
+
+func toggle_ping() -> void:
+	_show_ping = not _show_ping
+	refresh_debug_overlay()
+
+
+func toggle_net() -> void:
+	_show_net = not _show_net
+	refresh_debug_overlay()
+
+
+func set_ping_ms(ms: int) -> void:
+	_last_ping_ms = ms
+	if _show_ping or _show_net:
+		refresh_debug_overlay()
+
+
+func refresh_debug_overlay() -> void:
+	if _debug_lbl == null:
+		return
+	var parts: PackedStringArray = []
+	if _show_fps:
+		parts.append("FPS: %d" % Engine.get_frames_per_second())
+	if _show_ping:
+		parts.append("Ping: %dms" % _last_ping_ms)
+	if _show_net:
+		parts.append("Net: WS-OK")
+	_debug_lbl.text = " | ".join(parts)
+	_debug_lbl.visible = not parts.is_empty()
+
+
+func cycle_hint(dir: int) -> void:
+	if _hint_panel == null or _hint_lbl == null:
+		return
+	if not _hint_panel.visible:
+		_hint_panel.visible = true
+	else:
+		_hint_idx = posmod(_hint_idx + dir, HINTS.size())
+	_hint_lbl.text = HINTS[_hint_idx]
+
+
+func apply_settings_visibility() -> void:
+	var hide_ui: bool = SettingsScript.get_int("hideGameUI", 0) == 1
+	for c: Control in _hud_corners:
+		c.visible = not hide_ui
+	if chat_panel != null:
+		chat_panel.set_no_chat(SettingsScript.get_int("noChat", 0) == 1)
+	if _hint_panel != null and SettingsScript.get_int("tutorialEnabled", 1) == 0:
+		_hint_panel.visible = false
+
+
+func set_hover_info(txt: String) -> void:
+	if _tooltip_lbl == null:
+		return
+	_tooltip_lbl.text = txt
+	_tooltip_lbl.visible = txt != ""
 
 
 func set_player_tile(tile: Vector2i) -> void:
@@ -248,6 +503,32 @@ func set_vog_state(msg: Dictionary) -> void:
 		_vog_banner.text = "VoG 上帝视角 (%d, %d)" % [cx, cy]
 
 
+func _age_stage_label(age: float) -> String:
+	if age < 3.0:
+		return "婴儿"
+	if age < 14.0:
+		return "幼童"
+	if age < 18.0:
+		return "少年"
+	if age < 40.0:
+		return "青年"
+	if age < 55.0:
+		return "中年"
+	return "老年"
+
+
+func _temp_stage_label(temp: float) -> String:
+	if temp < 0.2:
+		return "极冷"
+	if temp < 0.35:
+		return "偏冷"
+	if temp <= 0.65:
+		return "适温"
+	if temp <= 0.8:
+		return "偏热"
+	return "过热"
+
+
 func update_stats(msg: Dictionary) -> void:
 	var age: float = float(msg.get("age", 0.0))
 	var food: int = int(msg.get("food", 0))
@@ -259,14 +540,29 @@ func update_stats(msg: Dictionary) -> void:
 	if _food_bar != null:
 		_food_bar.max_value = maxf(1.0, float(max_food))
 		_food_bar.value = float(food)
+		_food_bar.modulate = UiThemeScript.COLOR_CRIMSON if food <= 3 else Color.WHITE
+	for pi: int in range(_food_pips.size()):
+		if pi < food:
+			_food_pips[pi].color = UiThemeScript.COLOR_CRIMSON if food <= 3 else UiThemeScript.COLOR_AMBER
+		elif pi < max_food:
+			_food_pips[pi].color = Color(0.28, 0.20, 0.14, 0.85)
+		else:
+			_food_pips[pi].color = Color(0.16, 0.12, 0.08, 0.35)
+	if _yum_bar != null:
+		_yum_bar.value = minf(20.0, float(yum))
+	var state_tag: String = "饱足" if food >= max_food else ("饥饿!" if food <= 3 else "适中")
+	if _food_lbl != null:
+		_food_lbl.text = "饱食: %d/%d (%s) | 美食: +%d" % [food, max_food, state_tag, yum]
 	var crave_name: String = _resolve_food_name(craving_id)
+	if _craving_lbl != null:
+		_craving_lbl.text = "渴望: " + (crave_name if crave_name != "" else "无")
 	var ate_name: String = _resolve_food_name(last_ate_id)
-	var extra: String = ""
-	if crave_name != "":
-		extra += " | 渴望: " + crave_name
-	if ate_name != "":
-		extra += " | 上次: " + ate_name
-	set_status("年龄: %.1f | 饱食: %d/%d | 体温: %.2f | 美食: +%d%s" % [age, food, max_food, temp, yum, extra])
+	if _last_ate_lbl != null:
+		_last_ate_lbl.text = "上次进食: " + ate_name if ate_name != "" else ""
+		_last_ate_lbl.visible = ate_name != ""
+	if _temp_lbl != null:
+		_temp_lbl.text = "体温: %s (%.2f)" % [_temp_stage_label(temp), temp]
+	set_status("年龄: %.1f/60 (%s) | 位置: (%d,%d)" % [age, _age_stage_label(age), _player_tile.x, _player_tile.y])
 
 
 func _resolve_food_name(oid: int) -> String:
@@ -278,14 +574,40 @@ func _resolve_food_name(oid: int) -> String:
 
 
 func _refresh_lineage_label() -> void:
+	var name_txt: String = (_char_name + " | ") if _char_name != "" else ""
 	var origin_txt: String = "夏娃始祖" if _is_eve else ("母亲: " + (_mother_name if _mother_name != "" else "未知"))
 	var home_txt: String = "归巢: 无"
 	if _has_home:
 		var dx: int = _home_x - _player_tile.x
 		var dy: int = _home_y - _player_tile.y
-		home_txt = "归巢: (%d,%d) Δ(%+d,%+d)" % [_home_x, _home_y, dx, dy]
+		var dist_h: int = maxi(absi(dx), absi(dy))
+		var arrow: String = "•"
+		if dist_h >= 10:
+			var ax: int = signi(dx)
+			var ay: int = signi(dy)
+			if ax == 0 and ay > 0:
+				arrow = "↑"
+			elif ax > 0 and ay > 0:
+				arrow = "↗"
+			elif ax > 0 and ay == 0:
+				arrow = "→"
+			elif ax > 0 and ay < 0:
+				arrow = "↘"
+			elif ax == 0 and ay < 0:
+				arrow = "↓"
+			elif ax < 0 and ay < 0:
+				arrow = "↙"
+			elif ax < 0 and ay == 0:
+				arrow = "←"
+			else:
+				arrow = "↖"
+			home_txt = "归巢: %s (%d,%d) Δ(%+d,%+d)" % [arrow, _home_x, _home_y, dx, dy]
+		else:
+			home_txt = "归巢: 附近 (%d,%d) [%d格]" % [_home_x, _home_y, dist_h]
+	if _home_lbl != null:
+		_home_lbl.text = home_txt
 	var soul_txt: String = " | 灵魂: " + _soul_id if _soul_id != "" else ""
-	_lineage_label.text = "%s | 家族 #%d | %s%s" % [origin_txt, _lineage_eve_id, home_txt, soul_txt]
+	_lineage_label.text = "%s%s | 家族 #%d%s" % [name_txt, origin_txt, _lineage_eve_id, soul_txt]
 
 
 func reset_session_panels() -> void:
@@ -304,7 +626,33 @@ func reset_session_panels() -> void:
 	if _vog_banner != null:
 		_vog_banner.visible = false
 	if _food_bar != null:
+		_food_bar.max_value = 20.0
 		_food_bar.value = 0.0
+		_food_bar.modulate = Color.WHITE
+	if _yum_bar != null:
+		_yum_bar.value = 0.0
+	if _food_lbl != null:
+		_food_lbl.text = "饱食: 0/20 | +0"
+	if _craving_lbl != null:
+		_craving_lbl.text = "渴望: 无"
+	if _temp_lbl != null:
+		_temp_lbl.text = "体温: 适温 (0.50)"
+	if _home_lbl != null:
+		_home_lbl.text = "归巢: 无"
+	if _last_ate_lbl != null:
+		_last_ate_lbl.text = ""
+		_last_ate_lbl.visible = false
+	if _recipe_btn != null:
+		_recipe_btn.visible = false
+	if _held_lbl != null:
+		_held_lbl.text = "手持: 空"
+	if _equip_lbl != null:
+		_equip_lbl.text = "衣物: 0/6"
+	if _tooltip_lbl != null:
+		_tooltip_lbl.text = ""
+		_tooltip_lbl.visible = false
+	_local_entity_id = 0
+	_char_name = ""
 	_is_eve = false
 	_mother_name = ""
 	_lineage_eve_id = 0

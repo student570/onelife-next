@@ -50,6 +50,17 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def load_content_settings(data_dir: Path) -> dict[str, str]:
+    """Load all `.ini` files from `OneLifeData7/contentSettings/` into a flat dict."""
+    cs_dir = data_dir / "contentSettings"
+    if not cs_dir.is_dir():
+        return {}
+    out: dict[str, str] = {}
+    for p in sorted(cs_dir.glob("*.ini")):
+        out[p.stem] = p.read_text(encoding="utf-8", errors="replace").strip()
+    return out
+
+
 def _to_server_object(obj: ObjectDef) -> ServerObjectDef:
     return ServerObjectDef(
         id=obj.id,
@@ -105,6 +116,14 @@ def _to_server_object(obj: ObjectDef) -> ServerObjectDef:
         variable_dummy_parent=obj.variable_dummy_parent,
         variable_dummy_index=obj.variable_dummy_index,
         variable_dummy_ids=obj.variable_dummy_ids,
+        yum_parent_id=obj.tags.yum_parent_id,
+        road_parent_id=obj.tags.road_parent_id,
+        alcohol=obj.tags.alcohol,
+        written=obj.tags.written,
+        writable=obj.tags.writable,
+        may_have_metadata=obj.tags.may_have_metadata,
+        force_biome=obj.tags.force_biome,
+        normal_only=obj.tags.normal_only,
     )
 
 
@@ -139,6 +158,12 @@ def _split_client_objects(
                 creation_sound_initial_only=obj.creation_sound_initial_only,
                 creation_sound_force=obj.creation_sound_force,
                 cached_height=obj.cached_height,
+                use_distance=obj.use_distance,
+                deadly_distance=obj.deadly_distance,
+                heat_value=obj.heat_value,
+                r_value=obj.r_value,
+                blocks_walking=obj.tags.blocks_walking,
+                side_access=obj.tags.side_access,
             )
 
     for oid, obj in sorted(objects.items()):
@@ -300,6 +325,7 @@ def write_compiled_bundle(
 
     # 2. client_catalog.msgpack (visual metadata + delta dummy inheritance)
     base_objs, dummy_ovs = _split_client_objects(objects)
+    client_transitions = tuple((t.actor, t.target, t.new_actor, t.new_target) for t in transitions)
     client_catalog = ClientCatalogBundle(
         schema_version=CLIENT_CATALOG_SCHEMA_VERSION,
         data_version=data_version,
@@ -312,6 +338,7 @@ def write_compiled_bundle(
         ground_textures=ground_textures,
         sounds=sounds,
         i18n=i18n,
+        transitions=client_transitions,
     )
     (out_dir / "client_catalog.msgpack").write_bytes(msgspec.msgpack.encode(client_catalog))
 

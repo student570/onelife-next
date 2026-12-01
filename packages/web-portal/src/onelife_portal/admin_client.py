@@ -40,26 +40,32 @@ class InternalAdminClient:
             wire += conn.send(h11.Data(data=body))
         wire += conn.send(h11.EndOfMessage())
 
-        stream = await anyio.connect_tcp(self._host, self._port)
+        try:
+            stream = await anyio.connect_tcp(self._host, self._port)
+        except OSError:
+            return 502, {"error": "admin_server_unreachable"}
         resp_status = 502
         resp_body = bytearray()
-        async with stream:
-            with anyio.fail_after(5.0):
-                await stream.send(wire)
-                while True:
-                    ev = conn.next_event()
-                    if ev is h11.NEED_DATA:
-                        data = await stream.receive(4096)
-                        if not data:
+        try:
+            async with stream:
+                with anyio.fail_after(5.0):
+                    await stream.send(wire)
+                    while True:
+                        ev = conn.next_event()
+                        if ev is h11.NEED_DATA:
+                            data = await stream.receive(4096)
+                            if not data:
+                                break
+                            conn.receive_data(data)
+                            continue
+                        if isinstance(ev, h11.Response):
+                            resp_status = ev.status_code
+                        elif isinstance(ev, h11.Data):
+                            resp_body.extend(ev.data)
+                        elif isinstance(ev, h11.EndOfMessage):
                             break
-                        conn.receive_data(data)
-                        continue
-                    if isinstance(ev, h11.Response):
-                        resp_status = ev.status_code
-                    elif isinstance(ev, h11.Data):
-                        resp_body.extend(ev.data)
-                    elif isinstance(ev, h11.EndOfMessage):
-                        break
+        except (OSError, anyio.EndOfStream, TimeoutError):
+            return 502, {"error": "admin_server_error"}
         try:
             decoded: object = json.loads(resp_body.decode("utf-8")) if resp_body else {}
         except (UnicodeDecodeError, json.JSONDecodeError):

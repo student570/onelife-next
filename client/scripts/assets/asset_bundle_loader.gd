@@ -16,6 +16,7 @@ var atlas_pages: Array = []
 var ground_textures: Dictionary = {}
 var sounds: Dictionary = {}
 var i18n_objects_chinese: Dictionary = {}
+var transitions: Array = []
 var animations_bundle_path: String = ""
 
 var _texture_cache: Dictionary = {}
@@ -39,6 +40,10 @@ func _to_arr(v: Variant) -> Array:
 		var a: Array = v
 		return a
 	return []
+
+
+func get_assets_root() -> String:
+	return _assets_root
 
 
 func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
@@ -86,6 +91,7 @@ func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
 	sounds = _to_dict(root.get("sounds", {})).duplicate()
 	var i18n_dict: Dictionary = _to_dict(root.get("i18n", {}))
 	i18n_objects_chinese = _to_dict(i18n_dict.get("objects_chinese", {})).duplicate()
+	transitions = _to_arr(root.get("transitions", [])).duplicate()
 	loaded = true
 	return {
 		"ok": true,
@@ -93,6 +99,36 @@ func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
 		"base_count": base_objects.size(),
 		"dummy_count": dummy_overrides.size(),
 	}
+
+
+func search_objects(query: String, limit: int = 24) -> Array[int]:
+	var q: String = query.strip_edges().to_lower()
+	var out: Array[int] = []
+	for oid_v: Variant in base_objects.keys():
+		var oid: int = int(oid_v)
+		var name_str: String = get_object_display_name(oid).to_lower()
+		if q == "" or name_str.contains(q) or str(oid) == q:
+			out.append(oid)
+			if out.size() >= limit:
+				break
+	return out
+
+
+func get_recipes_for(oid: int, limit: int = 16) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for tr_v: Variant in transitions:
+		var tr: Array = _to_arr(tr_v)
+		if tr.size() < 4:
+			continue
+		var a: int = int(tr[0])
+		var t: int = int(tr[1])
+		var na: int = int(tr[2])
+		var nt: int = int(tr[3])
+		if a == oid or t == oid or na == oid or nt == oid:
+			out.append({"actor": a, "target": t, "new_actor": na, "new_target": nt})
+			if out.size() >= limit:
+				break
+	return out
 
 
 func get_object_display_name(object_id: int) -> String:

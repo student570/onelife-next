@@ -138,6 +138,8 @@ class SocialManager:
             for ent in entities.all_entities():
                 if ent.entity_id == actor.entity_id:
                     continue
+                if ent.character_name and ent.character_name.lower() == low:
+                    return ent
                 if ent.identifier.lower() == low:
                     return ent
                 # Never expose <18 soul_id for target lookup
@@ -246,23 +248,55 @@ class SocialManager:
             )
         elif op == "decline":
             inv = self._invites_by_target.pop(actor.entity_id, None)
-            if inv is not None and (sender := entities.get_by_entity_id(inv.from_entity_id)):
-                self._sys(sender, f"{actor.identifier} 拒绝了邀约", per_session)
+            if inv is None:
+                self._sys(actor, "当前没有待处理的邀约", per_session)
+                return
+            actor_label = (
+                actor.character_name.upper()[:32] if actor.character_name else actor.identifier
+            )
+            if (sender := entities.get_by_entity_id(inv.from_entity_id)) is not None:
+                self._sys(sender, f"{actor_label} 拒绝了邀约", per_session)
+            self._sys(actor, "已拒绝邀约", per_session)
+            per_session.setdefault(actor.session_id, []).append(
+                self._build_social_update(actor.entity_id, entities, "已拒绝邀约")
+            )
         elif op == "unrel":
-            target = self._find_target(actor, cmd.target, entities)
-            if target is not None and target.entity_id in self._bonds.get(actor.entity_id, {}):
-                self._bonds[actor.entity_id].pop(target.entity_id, None)
-                self._bonds.get(target.entity_id, {}).pop(actor.entity_id, None)
-                if actor.entity_id in self._golden:
-                    self._golden[actor.entity_id].discard(target.entity_id)
-                if target.entity_id in self._golden:
-                    self._golden[target.entity_id].discard(actor.entity_id)
-                per_session.setdefault(actor.session_id, []).append(
-                    self._build_social_update(actor.entity_id, entities, "已解除关系")
-                )
-                per_session.setdefault(target.session_id, []).append(
-                    self._build_social_update(target.entity_id, entities, "关系已解除")
-                )
+            my_bonds = self._bonds.get(actor.entity_id, {})
+            if not my_bonds:
+                self._sys(actor, "当前没有可解除的社交关系", per_session)
+                return
+            target: PlayerEntity | None = None
+            if cmd.target.strip():
+                target = self._find_target(actor, cmd.target, entities)
+            else:
+                # Pick nearest bonded partner when target is omitted
+                best_d = 10**9
+                for pid in my_bonds:
+                    cand = entities.get_by_entity_id(pid)
+                    if cand is None:
+                        continue
+                    d = max(abs(cand.x - actor.x), abs(cand.y - actor.y))
+                    if d < best_d:
+                        best_d = d
+                        target = cand
+            if target is None:
+                self._sys(actor, "未找到解除关系的目标", per_session)
+                return
+            if target.entity_id not in my_bonds:
+                self._sys(actor, "你与该玩家尚未结缘", per_session)
+                return
+            self._bonds[actor.entity_id].pop(target.entity_id, None)
+            self._bonds.get(target.entity_id, {}).pop(actor.entity_id, None)
+            if actor.entity_id in self._golden:
+                self._golden[actor.entity_id].discard(target.entity_id)
+            if target.entity_id in self._golden:
+                self._golden[target.entity_id].discard(actor.entity_id)
+            per_session.setdefault(actor.session_id, []).append(
+                self._build_social_update(actor.entity_id, entities, "已解除关系")
+            )
+            per_session.setdefault(target.session_id, []).append(
+                self._build_social_update(target.entity_id, entities, "关系已解除")
+            )
         elif op == "rel":
             per_session.setdefault(actor.session_id, []).append(
                 self._build_social_update(actor.entity_id, entities)
@@ -278,7 +312,8 @@ class SocialManager:
             lines: list[str] = []
             for pid, bt in self._bonds.get(actor.entity_id, {}).items():
                 if (p := entities.get_by_entity_id(pid)) is not None:
-                    lines.append(f"{bt}:{p.identifier}({p.x - actor.x:+d},{p.y - actor.y:+d})")
+                    label = p.character_name.upper()[:32] if p.character_name else p.identifier
+                    lines.append(f"{bt}:{label}({p.x - actor.x:+d},{p.y - actor.y:+d})")
             self._sys(actor, ", ".join(lines) if lines else "暂无伙伴", per_session)
 
     def step_tick(
@@ -359,6 +394,7 @@ def dispatch_chat_social_admin(
     per_session: dict[int, list[bytes]],
     append_events: list[AppendEvent],
     changed_tiles_by_chunk: dict[tuple[int, int], list[object]],
+    advanced: object | None = None,
 ) -> tuple[bool, list[int]]:
     """Process queued SayChat, SocialCommand, and AdminCommand messages for this tick."""
     from onelife_schema import AdminCommand, SayChat, ServerWorldBundle
@@ -403,6 +439,27 @@ def dispatch_chat_social_admin(
             disconnect_sids.extend(kicked)
         elif isinstance(msg, SayChat):
             txt = msg.text.strip()
+            if advanced is not None:
+                from onelife_server.world.advanced_ops import (
+                    AdvancedWorldState,
+                    handle_advanced_chat,
+                )
+
+                assert isinstance(advanced, AdvancedWorldState)
+                handled, adv_dirty, adv_reply = handle_advanced_chat(
+                    advanced,
+                    actor,
+                    txt,
+                    entities,
+                    grid,
+                    social._find_target,  # pyright: ignore[reportPrivateUsage]
+                )
+                if handled:
+                    if adv_dirty:
+                        entity_dirty = True
+                    if adv_reply:
+                        SocialManager._sys(actor, adv_reply, per_session)  # pyright: ignore[reportPrivateUsage]
+                    continue
             parts = txt.split(maxsplit=2)
             head = parts[0].lower() if parts else ""
             if head in _SOCIAL_SLASH_OPS:

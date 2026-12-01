@@ -25,6 +25,7 @@ from onelife_server.world.biome_gen import get_biome
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.decay_ops import drop_item_to_world, find_nearest_empty_tile
 from onelife_server.world.entities import EntityTable, PlayerEntity
+from onelife_server.world.indoors_ops import compute_indoors_status
 from onelife_server.world.timing_wheel import DecayTimingWheel
 
 
@@ -89,6 +90,9 @@ def step_all_physiology(
             if (obj := world_bundle.objects.get(oid)) is not None
         }
         clothing_r = compute_clothing_r(clothing_r_map)
+        is_indoors, indoor_r = compute_indoors_status(grid, world_bundle.objects, ent.x, ent.y)
+        if is_indoors:
+            clothing_r += indoor_r
         biome = get_biome(ent.x, ent.y, world_seed, world_bundle)
         ground_heat = world_bundle.ground_heat.get(biome, 0.0)
         nearby_heat = sample_nearby_heat(grid, world_bundle.objects, ent.x, ent.y)
@@ -185,6 +189,16 @@ def step_all_physiology(
                     TileDelta(x=gx, y=gy, object_id=grave_object_id)
                 )
 
+            zero_stats = PlayerStatsUpdate(
+                age=ent.age,
+                food=0,
+                max_food=ent.max_food,
+                temperature=ent.temperature,
+                yum_bonus=ent.yum_bonus,
+                last_ate_id=ent.last_ate_id,
+                craving_id=ent.craving_id,
+            )
+            per_session.setdefault(sid, []).append(msgspec.msgpack.encode(zero_stats))
             summary = DeathSummary(
                 age_years=round(ent.age),
                 character_name=ent.character_name.upper()[:32],
@@ -205,6 +219,17 @@ def step_all_physiology(
             entity_dirty = True
             continue
 
+        if ent.craving_id > 0 and ent.last_ate_id == ent.craving_id:
+            edible = [
+                oid
+                for oid, obj in world_bundle.objects.items()
+                if obj.food_value > 0
+                and not obj.is_use_dummy
+                and not obj.is_variable_dummy
+                and oid not in ent.eaten_food_ids
+            ]
+            if edible:
+                ent.craving_id = edible[0]
         temp_q = round(ent.temperature * 100)
         age_int = int(ent.age)
         if (
@@ -212,12 +237,14 @@ def step_all_physiology(
             or age_int != ent.last_sent_age_int
             or ent.yum_bonus != ent.last_sent_yum
             or temp_q != ent.last_sent_temp_q
+            or ent.craving_id != ent.last_sent_craving
             or (now_ms - ent.last_stats_sent_ms >= 5000)
         ):
             ent.last_sent_food = ent.food
             ent.last_sent_age_int = age_int
             ent.last_sent_yum = ent.yum_bonus
             ent.last_sent_temp_q = temp_q
+            ent.last_sent_craving = ent.craving_id
             ent.last_stats_sent_ms = now_ms
             upd = PlayerStatsUpdate(
                 age=ent.age,
@@ -226,6 +253,7 @@ def step_all_physiology(
                 temperature=ent.temperature,
                 yum_bonus=ent.yum_bonus,
                 last_ate_id=ent.last_ate_id,
+                craving_id=ent.craving_id,
             )
             per_session.setdefault(sid, []).append(msgspec.msgpack.encode(upd))
 

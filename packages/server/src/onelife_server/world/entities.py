@@ -40,6 +40,10 @@ class PlayerEntity:
     yum_bonus: int = 0
     eaten_food_ids: set[int] = field(default_factory=set)
     last_ate_id: int = 0
+    craving_id: int = 0
+    home_x: int = 0
+    home_y: int = 0
+    has_home: bool = False
     temperature: float = 0.5
     hunger_acc_sec: float = 0.0
     clothing_slots: dict[str, int] = field(default_factory=dict)
@@ -52,11 +56,17 @@ class PlayerEntity:
     account_email: str = ""
     soul_awakened: bool = False
     vog_enabled: bool = False
+    cursed: bool = False
+    bleeding_until_ms: int = 0
+    curse_tokens: int = 1
+    curse_score: int = 0
+    leader_entity_id: int = 0
     last_stats_sent_ms: int = 0
     last_sent_food: int = -1
     last_sent_age_int: int = -1
     last_sent_yum: int = -1
     last_sent_temp_q: int = -1
+    last_sent_craving: int = -1
 
     def to_delta(self) -> EntityDelta:
         return EntityDelta(
@@ -72,6 +82,9 @@ class PlayerEntity:
             ),
             name=self.character_name.upper()[:32],
             soul_id=self.soul_id if self.age >= 18.0 else None,
+            cursed=self.cursed,
+            mounted_object_id=self.mounted_object_id,
+            held_contained_ids=self.held_contained_ids,
         )
 
 

@@ -125,6 +125,9 @@ async def handle_unauthenticated_login(
                     birth_y=birth.birth_y,
                     lineage_eve_id=birth.lineage_eve_id,
                     role=ent.role,
+                    home_x=ent.home_x,
+                    home_y=ent.home_y,
+                    has_home=ent.has_home,
                 )
             )
         )
