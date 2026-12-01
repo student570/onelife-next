@@ -198,7 +198,8 @@ def test_phase2c1_e2e_chat_social_and_admin_rejection(tmp_path: Path) -> None:
                     if isinstance(pkt1, ChatEvent) and pkt1.is_system and "18" in pkt1.text:
                         saw_iam_block = True
             assert saw_say and saw_iam_block
-            assert bot1.entities[w1.player_entity_id].name == "EVE_BOT"
+            # Eve spawns unnamed (no email/identifier leak into EntityDelta.name)
+            assert bot1.entities[w1.player_entity_id].name == ""
 
             # Social invite + accept
             await bot1.send_msg(SocialCommand(op="invite", bond_type="bestie", target=""))

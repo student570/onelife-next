@@ -163,9 +163,9 @@ def test_admin_safety_bounds_spawn_timer_tp_aoi_and_ban_kick_cleanup(tmp_path: P
         )
         gm.food = user.food = partner.food = 18
 
-        # Credential masking: <18 user logged in with soul_id must NOT expose SecretSoul
+        # Credential masking & single-life naming: born unnamed ("") and never leaks email/soul_id
         assert "secretsoul" not in user.identifier.lower()
-        assert user.to_delta().name == user.identifier.upper()[:32]
+        assert user.to_delta().name == ""
         assert user.to_delta().soul_id is None
 
         # Malformed admin inputs never crash

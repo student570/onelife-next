@@ -88,7 +88,11 @@ class LineageManager:
             return LineageBirthResult(
                 is_eve=False,
                 mother_entity_id=mother.entity_id,
-                mother_name=mother.identifier.upper()[:32],
+                mother_name=(
+                    mother.character_name.upper()[:32]
+                    if mother.character_name
+                    else ("" if "@" in mother.identifier else mother.identifier.upper()[:32])
+                ),
                 birth_x=mother.x,
                 birth_y=mother.y,
                 lineage_eve_id=mother.lineage_eve_id or mother.entity_id,

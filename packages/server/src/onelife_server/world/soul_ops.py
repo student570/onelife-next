@@ -42,17 +42,47 @@ def check_soul_awakening(
     return awakened_any
 
 
+def _display_name(ent: PlayerEntity) -> str:
+    return ent.character_name.upper()[:32] if ent.character_name else "UNNAMED"
+
+
+def _apply_mother_naming(
+    mother: PlayerEntity,
+    given_name: str,
+    entities: EntityTable,
+) -> bool:
+    """Name nearest unnamed child of `mother` within 8 tiles (`YOU ARE <NAME>`)."""
+    candidates: list[tuple[int, int, PlayerEntity]] = []
+    for ent in entities.all_entities():
+        if ent.entity_id == mother.entity_id:
+            continue
+        if ent.mother_entity_id != mother.entity_id:
+            continue
+        if ent.character_name != "":
+            continue
+        dist = max(abs(ent.x - mother.x), abs(ent.y - mother.y))
+        if dist <= 8:
+            candidates.append((dist, ent.entity_id, ent))
+    if not candidates:
+        return False
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    child = candidates[0][2]
+    child.character_name = given_name.upper()[:32]
+    return True
+
+
 def handle_say_or_self_name(
     speaker: PlayerEntity,
     text: str,
     entities: EntityTable,
     per_session: dict[int, list[bytes]],
 ) -> bool:
-    """Handle `I AM <name>` age-18 gate or broadcast `ChatEvent`; returns True if entity dirty."""
+    """Handle `I AM` / `YOU ARE` naming or `ChatEvent`; returns True if entity dirty."""
     cleaned = text.replace("\r", " ").replace("\n", " ").strip()[:512]
     if not cleaned:
         return False
-    if cleaned.upper().startswith("I AM "):
+    upper = cleaned.upper()
+    if upper.startswith("I AM "):
         if not can_self_name(speaker.age):
             warn = ChatEvent(
                 speaker_entity_id=0,
@@ -64,19 +94,25 @@ def handle_say_or_self_name(
             return False
         new_name = cleaned[5:].strip()[:32]
         if new_name:
-            speaker.identifier = new_name
+            speaker.character_name = new_name.upper()[:32]
             return True
         return False
 
+    dirty = False
+    if upper.startswith("YOU ARE "):
+        given_name = cleaned[8:].strip()[:32]
+        if given_name:
+            dirty = _apply_mother_naming(speaker, given_name, entities)
+
     evt = ChatEvent(
         speaker_entity_id=speaker.entity_id,
-        speaker_name=speaker.identifier.upper()[:32],
+        speaker_name=_display_name(speaker),
         text=cleaned,
     )
     raw = msgspec.msgpack.encode(evt)
     for sid in entities.session_ids():
         per_session.setdefault(sid, []).append(raw)
-    return False
+    return dirty
 
 
 def encode_life_history(ent: PlayerEntity, cause: str, ts_ms: int) -> bytes:
@@ -84,7 +120,7 @@ def encode_life_history(ent: PlayerEntity, cause: str, ts_ms: int) -> bytes:
     rec = LifeHistoryRecord(
         entity_id=ent.entity_id,
         soul_id=ent.soul_id,
-        character_name=ent.identifier.upper()[:32],
+        character_name=ent.character_name.upper()[:32],
         is_eve=ent.is_eve,
         age_years=round(ent.age),
         cause=cause,

@@ -52,16 +52,25 @@ func _init() -> void:
 	add_child(held_view)
 
 	_name_label = Label.new()
-	_name_label.position = Vector2(-60.0, -48.0)
-	_name_label.custom_minimum_size = Vector2(120.0, 18.0)
+	_name_label.position = Vector2(-80.0, -112.0)
+	_name_label.custom_minimum_size = Vector2(160.0, 20.0)
 	_name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_name_label.z_index = 20
+	_name_label.add_theme_constant_override("outline_size", 3)
+	_name_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.92))
 	_name_label.visible = false
 	add_child(_name_label)
 
 	_bubble_label = Label.new()
-	_bubble_label.position = Vector2(-80.0, -72.0)
-	_bubble_label.custom_minimum_size = Vector2(160.0, 22.0)
+	_bubble_label.position = Vector2(-90.0, -138.0)
+	_bubble_label.custom_minimum_size = Vector2(180.0, 22.0)
 	_bubble_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_bubble_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	_bubble_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_bubble_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_bubble_label.z_index = 21
+	_bubble_label.add_theme_constant_override("outline_size", 3)
+	_bubble_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.92))
 	_bubble_label.visible = false
 	add_child(_bubble_label)
 
@@ -95,7 +104,7 @@ func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 	var ename: String = str(ed.get("name", ""))
 	var is_cursed: bool = bool(ed.get("cursed", false))
 	if is_cursed:
-		_name_label.text = "[诅咒] " + (ename if ename != "" else ("#%d" % entity_id))
+		_name_label.text = ("[诅咒] " + ename) if ename != "" else "[诅咒]"
 		_name_label.add_theme_color_override("font_color", Color(0.92, 0.32, 0.28, 1.0))
 		_name_label.visible = true
 	elif ename != "":
@@ -103,6 +112,7 @@ func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 		_name_label.add_theme_color_override("font_color", Color(0.945, 0.902, 0.824, 1.0))
 		_name_label.visible = true
 	else:
+		_name_label.text = ""
 		_name_label.visible = false
 
 	var held_ox: float = 14.0

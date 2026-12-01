@@ -44,7 +44,9 @@ class PlayerEntity:
     hunger_acc_sec: float = 0.0
     clothing_slots: dict[str, int] = field(default_factory=dict)
     is_eve: bool = True
+    mother_entity_id: int | None = None
     mother_name: str = ""
+    character_name: str = ""
     lineage_eve_id: int = 0
     soul_id: str | None = None
     account_email: str = ""
@@ -68,7 +70,7 @@ class PlayerEntity:
             clothing_ids=tuple(
                 self.clothing_slots[k] for k in CLOTHING_SLOT_ORDER if k in self.clothing_slots
             ),
-            name=self.identifier.upper()[:32],
+            name=self.character_name.upper()[:32],
             soul_id=self.soul_id if self.age >= 18.0 else None,
         )
 
@@ -97,7 +99,9 @@ class EntityTable:
         food: int = 18,
         max_food: int = 18,
         is_eve: bool = True,
+        mother_entity_id: int | None = None,
         mother_name: str = "",
+        character_name: str = "",
         lineage_eve_id: int = 0,
         soul_id: str | None = None,
         account_email: str = "",
@@ -117,7 +121,9 @@ class EntityTable:
             food=food,
             max_food=max_food,
             is_eve=is_eve,
+            mother_entity_id=mother_entity_id,
             mother_name=mother_name,
+            character_name=character_name,
             lineage_eve_id=resolved_eve_id,
             soul_id=soul_id,
             account_email=account_email,

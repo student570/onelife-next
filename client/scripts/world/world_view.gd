@@ -5,8 +5,14 @@ extends Node2D
 const TILE_SIZE: float = 48.0
 const CHUNK_SIZE: int = 32
 const QUAD_SIZE: int = 16
+const HYDRATE_TILES_PER_FRAME: int = 32
+const SYNC_TILE_THRESHOLD: int = 16
+const CULL_RADIUS_CHUNKS: int = 2
+const MOVE_INTERP_SPEED_TPS: float = 4.2
+const SNAP_DISTANCE_TILES: float = 4.0
 const LayeredObjectViewScript = preload("res://scripts/world/layered_object_view.gd")
 const EntityViewScript = preload("res://scripts/world/entity_view.gd")
+const ChunkHydrationQueueScript = preload("res://scripts/world/chunk_hydration_queue.gd")
 const AnimationBundleLoaderScript = preload("res://scripts/assets/animation_bundle_loader.gd")
 const AudioManagerScript = preload("res://scripts/audio/audio_manager.gd")
 
@@ -30,12 +36,17 @@ var _entity_nodes: Dictionary = {}
 var _camera: Camera2D = null
 var _vog_enabled: bool = false
 var _vog_pos: Vector2 = Vector2.ZERO
+var _hydration_queue: ChunkHydrationQueueScript = ChunkHydrationQueueScript.new()
+var _last_cull_chunk: Vector2i = Vector2i.ZERO
+var _has_cull_chunk: bool = false
 
 
 func _ready() -> void:
 	_ensure_layers()
 	_camera = Camera2D.new()
 	_camera.enabled = true
+	_camera.position_smoothing_enabled = true
+	_camera.position_smoothing_speed = 10.0
 	add_child(_camera)
 
 
@@ -85,11 +96,14 @@ func clear_world() -> void:
 	_hydrated_chunks.clear()
 	_entities.clear()
 	_entity_nodes.clear()
+	_hydration_queue.clear()
+	_has_cull_chunk = false
 	local_entity_id = 0
 	_vog_enabled = false
 	_vog_pos = Vector2.ZERO
 	if _camera != null:
 		_camera.position = Vector2.ZERO
+		_camera.reset_smoothing()
 
 
 func _to_dict(v: Variant) -> Dictionary:
@@ -125,16 +139,23 @@ func apply_chunk_delta(msg: Dictionary) -> void:
 			_refresh_ground_quad(quad_key, base_x + lx, base_y + ly, int(quads[qi]))
 
 	var tiles_arr: Array = _to_arr(msg.get("tiles", []))
+	var sync_apply: bool = (not has_chunk_key) or tiles_arr.size() <= SYNC_TILE_THRESHOLD
 	for t_v: Variant in tiles_arr:
 		var td: Dictionary = _to_dict(t_v)
 		var tx: int = int(td.get("x", 0))
 		var ty: int = int(td.get("y", 0))
 		var oid: int = int(td.get("object_id", 0))
 		var coord: Vector2i = Vector2i(tx, ty)
+		var has_biome: bool = td.has("biome_id")
+		var biome_id: int = int(td.get("biome_id", 0))
 		_tiles[coord] = td
-		if td.has("biome_id"):
-			_refresh_ground_visual(coord, int(td["biome_id"]))
-		_refresh_tile_visual(coord, oid, is_hydrated)
+		if sync_apply:
+			_hydration_queue.remove_coord(coord)
+			if has_biome:
+				_refresh_ground_visual(coord, biome_id)
+			_refresh_tile_visual(coord, oid, is_hydrated)
+		else:
+			_hydration_queue.enqueue(coord, oid, biome_id, has_biome, is_hydrated)
 
 	if has_chunk_key:
 		_hydrated_chunks[chunk_key] = true
@@ -160,6 +181,16 @@ func apply_entity_delta(msg: Dictionary) -> void:
 				var node: Node2D = n_v
 				node.queue_free()
 			_entity_nodes.erase(rid)
+	if local_entity_id > 0 and _entities.has(local_entity_id):
+		var local_tile: Vector2i = get_local_tile_pos()
+		var p_chunk: Vector2i = ChunkHydrationQueueScript.tile_to_chunk(local_tile, CHUNK_SIZE)
+		if not _has_cull_chunk or p_chunk != _last_cull_chunk:
+			_has_cull_chunk = true
+			_last_cull_chunk = p_chunk
+			_hydration_queue.cull_far_chunks(
+				p_chunk, CULL_RADIUS_CHUNKS, CHUNK_SIZE, _hydrated_chunks,
+				_quad_biomes, _quad_nodes, _tile_nodes, _tiles, _ground_nodes, _ground_biomes
+			)
 
 
 func get_local_tile_pos() -> Vector2i:
@@ -180,11 +211,13 @@ func set_vog_state(msg: Dictionary) -> void:
 	if _camera != null:
 		if _vog_enabled:
 			_camera.position = _vog_pos
+			_camera.reset_smoothing()
 		elif _entity_nodes.has(local_entity_id):
 			var ln_v: Variant = _entity_nodes[local_entity_id]
 			if ln_v is Node2D:
 				var local_node: Node2D = ln_v
 				_camera.position = local_node.position
+				_camera.reset_smoothing()
 
 
 func show_entity_chat_bubble(msg: Dictionary) -> void:
@@ -198,7 +231,15 @@ func show_entity_chat_bubble(msg: Dictionary) -> void:
 
 
 func _process(delta: float) -> void:
-	var t: float = clampf(delta * 12.0, 0.0, 1.0)
+	var batch: Array[Dictionary] = _hydration_queue.pop_batch(HYDRATE_TILES_PER_FRAME)
+	for job: Dictionary in batch:
+		var coord: Vector2i = job["coord"]
+		if bool(job["has_biome"]):
+			_refresh_ground_visual(coord, int(job["biome_id"]))
+		_refresh_tile_visual(coord, int(job["oid"]), bool(job["is_hydrated"]))
+
+	var max_step_px: float = MOVE_INTERP_SPEED_TPS * TILE_SIZE * delta
+	var snap_dist_px: float = SNAP_DISTANCE_TILES * TILE_SIZE
 	for eid_v: Variant in _entity_nodes.keys():
 		var eid: int = int(eid_v)
 		if not _entities.has(eid):
@@ -208,7 +249,13 @@ func _process(delta: float) -> void:
 		if n_v is EntityViewScript:
 			var ev: EntityViewScript = n_v
 			var target_pos: Vector2 = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * TILE_SIZE
-			ev.position = ev.position.lerp(target_pos, t)
+			if ev.position.distance_to(target_pos) > snap_dist_px:
+				ev.position = target_pos
+				if eid == local_entity_id and _camera != null and not _vog_enabled:
+					_camera.position = ev.position
+					_camera.reset_smoothing()
+			else:
+				ev.position = ev.position.move_toward(target_pos, max_step_px)
 			ev.step_animation(delta, asset_loader, anim_loader)
 	if _camera != null:
 		if _vog_enabled:
@@ -334,6 +381,9 @@ func _refresh_entity_visual(eid: int, ed: Dictionary) -> void:
 		ev.position = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * TILE_SIZE
 		_entity_layer.add_child(ev)
 		_entity_nodes[eid] = ev
+		if eid == local_entity_id and _camera != null and not _vog_enabled:
+			_camera.position = ev.position
+			_camera.reset_smoothing()
 	ev.update_from_delta(ed, asset_loader)
 	var new_held_id: int = int(ed.get("held_object_id", 0))
 	if was_hydrated and new_held_id > 0 and new_held_id != prev_held_id and audio_manager != null and asset_loader != null:

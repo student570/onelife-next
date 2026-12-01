@@ -11,6 +11,7 @@ from onelife_schema import (
     ChatEvent,
     ChunkDeltaBatch,
     DeathSummary,
+    EntityDeltaBatch,
     SayChat,
     ServerObjectDef,
     ServerWorldBundle,
@@ -169,7 +170,7 @@ def test_soul_age_18_gate_awaken_and_i_am(tmp_path: Path) -> None:
         b1 = engine.step_once()
         msgs1 = [decode_server_msg(r) for r in b1.per_session_packets.get(1, ())]
         assert any(isinstance(m, ChatEvent) and "18" in m.text for m in msgs1)
-        assert eve.identifier == "eve"
+        assert eve.character_name == ""
 
         clk[0] = 1030.0
         b2 = engine.step_once()
@@ -179,7 +180,8 @@ def test_soul_age_18_gate_awaken_and_i_am(tmp_path: Path) -> None:
 
         engine.enqueue_command(1, SayChat(text="I AM NOVA"))
         engine.step_once()
-        assert eve.identifier == "NOVA"
+        assert eve.character_name == "NOVA"
+        assert eve.to_delta().name == "NOVA"
     finally:
         worker.shutdown_and_flush()
 
@@ -311,5 +313,49 @@ def test_micro_fixes_eat_clears_held_eta_and_tile_delta_metadata(tmp_path: Path)
             if (td.x, td.y) == (1, 0)
         ]
         assert deltas and deltas[0].metadata_id == 42
+    finally:
+        worker.shutdown_and_flush()
+
+
+def test_mother_naming_you_are_updates_child_entity_delta_name(tmp_path: Path) -> None:
+    """Eve and baby spawn unnamed (''); mother 'YOU ARE <NAME>' updates child EntityDelta.name."""
+    female_body = _obj(19, "Female Body")
+    bundle = ServerWorldBundle(
+        schema_version=SERVER_WORLD_SCHEMA_VERSION,
+        data_version=441,
+        source_commit="naming",
+        objects={19: female_body},
+        categories={},
+        transitions=(),
+        ground_heat={0: 0.0},
+    )
+    worker = PersistenceWorker(tmp_path / "naming.sqlite", flush_interval_sec=5.0)
+    persisted = worker.start()
+    try:
+        engine = TickEngine(world_bundle=bundle, persistence=worker, persisted_chunks=persisted)
+        mother, _ = engine.spawn_player_session(1, "mom@test.local", account_email="mom@test.local")
+        mother.age = 20.0
+        mother.food = 18
+        assert mother.to_delta().name == ""
+
+        baby, _ = engine.spawn_player_session(2, "baby@test.local", account_email="baby@test.local")
+        assert baby.is_eve is False
+        assert baby.mother_entity_id == mother.entity_id
+        assert baby.to_delta().name == ""
+
+        engine.enqueue_command(1, SayChat(text="YOU ARE ALICE"))
+        b_name = engine.step_once()
+        assert baby.character_name == "ALICE"
+        assert baby.to_delta().name == "ALICE"
+        ent_batches = [
+            m
+            for r in b_name.per_session_packets.get(2, ())
+            if isinstance(m := decode_server_msg(r), EntityDeltaBatch)
+        ]
+        assert any(
+            ed.entity_id == baby.entity_id and ed.name == "ALICE"
+            for batch in ent_batches
+            for ed in batch.entities
+        )
     finally:
         worker.shutdown_and_flush()

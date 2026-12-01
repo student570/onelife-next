@@ -224,6 +224,7 @@ class TickEngine:
             food=birth.starting_food,
             max_food=birth.starting_max_food,
             is_eve=birth.is_eve,
+            mother_entity_id=birth.mother_entity_id,
             mother_name=birth.mother_name,
             lineage_eve_id=birth.lineage_eve_id,
             role=role,

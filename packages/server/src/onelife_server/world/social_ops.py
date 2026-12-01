@@ -87,7 +87,11 @@ class SocialManager:
             bonds_out.append(
                 SocialBondInfo(
                     partner_entity_id=pid,
-                    partner_name=peer.identifier.upper()[:32],
+                    partner_name=(
+                        peer.character_name.upper()[:32]
+                        if peer.character_name
+                        else f"#{peer.entity_id}"
+                    ),
                     partner_soul_id=peer.soul_id if can_reveal_soul(peer.age) else None,
                     bond_type=btype,
                     is_golden_couple=pid in golden_set,
@@ -186,12 +190,21 @@ class SocialManager:
             )
             inv_evt = SocialInviteEvent(
                 from_entity_id=actor.entity_id,
-                from_label=actor.identifier.upper()[:32],
+                from_label=(
+                    actor.character_name.upper()[:32]
+                    if actor.character_name
+                    else f"#{actor.entity_id}"
+                ),
                 bond_type=btype,
                 expires_in_sec=INVITE_EXPIRE_MS / 1000.0,
             )
             per_session.setdefault(target.session_id, []).append(msgspec.msgpack.encode(inv_evt))
-            self._sys(actor, f"已向 {target.identifier} 发送 {btype} 邀约", per_session)
+            target_label = (
+                target.character_name.upper()[:32]
+                if target.character_name
+                else f"#{target.entity_id}"
+            )
+            self._sys(actor, f"已向 {target_label} 发送 {btype} 邀约", per_session)
         elif op == "accept":
             inv = self._invites_by_target.pop(actor.entity_id, None)
             if inv is None or inv.expires_at_ms < now_ms:

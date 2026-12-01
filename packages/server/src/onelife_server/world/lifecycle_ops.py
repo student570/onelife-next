@@ -187,7 +187,7 @@ def step_all_physiology(
 
             summary = DeathSummary(
                 age_years=round(ent.age),
-                character_name=ent.identifier.upper()[:32],
+                character_name=ent.character_name.upper()[:32],
                 soul_id=ent.soul_id if ent.age >= 18.0 else None,
                 lineage_eve_id=ent.lineage_eve_id,
                 death_reason=res.death_reason,
