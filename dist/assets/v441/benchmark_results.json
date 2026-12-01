@@ -1,0 +1,47 @@
+[
+  {
+    "scenario": "1. Server load server_world.msgpack",
+    "artifact_bytes": 32246472,
+    "decode_ms": 134.57,
+    "peak_rss_mb": 92.43,
+    "object_count": 10810,
+    "transition_count": 53322,
+    "transition_index_keys": 53322,
+    "animation_count": 0,
+    "status": "PASS"
+  },
+  {
+    "scenario": "2. Client load client_catalog + client_animations",
+    "artifact_bytes": 29552084,
+    "decode_ms": 272.02,
+    "peak_rss_mb": 132.48,
+    "object_count": 10810,
+    "transition_count": 0,
+    "animation_count": 3517,
+    "animation_tracks_unpacked": 66597,
+    "status": "PASS"
+  },
+  {
+    "scenario": "3. Dummy parent inheritance + cycle detection",
+    "artifact_bytes": 14959373,
+    "decode_ms": 385.67,
+    "peak_rss_mb": 55.86,
+    "object_count": 10810,
+    "dummy_overrides_resolved": 6379,
+    "cycle_rejected": true,
+    "transition_count": 0,
+    "animation_count": 0,
+    "status": "PASS"
+  },
+  {
+    "scenario": "4. Mismatched schema_version / data_version rejection",
+    "artifact_bytes": 1517,
+    "decode_ms": 0.0,
+    "peak_rss_mb": 13.87,
+    "object_count": 0,
+    "transition_count": 0,
+    "animation_count": 0,
+    "rejected_count": 3,
+    "status": "PASS"
+  }
+]

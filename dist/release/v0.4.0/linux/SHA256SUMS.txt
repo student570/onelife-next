@@ -1,0 +1,3 @@
+815e684e29581339daefab779b8c2b36d081fba58e4db8a2b66cdaeefcb80bbc  OneLifeNext-0.4.0.x86_64
+55ebd031e5743ea416dec210d3e068ef00815aad2488c4277c8a45b5d7084d55  OneLifeNext-0.4.0.pck
+0867dd71625c3a7e1dd8528910476012c0d46b531ccde64d2a0a3df4ba56bfa9  OneLifeNext-0.4.0-linux-x86_64.tar.gz

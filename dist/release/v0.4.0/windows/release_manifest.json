@@ -1,0 +1,35 @@
+{
+  "release_version": "0.4.0",
+  "protocol_version": 442,
+  "asset_schema_version": 1,
+  "data_version": 441,
+  "preset": "Windows Desktop",
+  "mode": "export",
+  "r2_prefix": "releases/0.4.0/windows-x86_64",
+  "assets_summary": {
+    "base_objects": 4431,
+    "atlas_pages": 6,
+    "ground_textures": 8,
+    "sounds": 406
+  },
+  "artifacts": [
+    {
+      "filename": "OneLifeNext-0.4.0.exe",
+      "bytes": 84214784,
+      "sha256": "66b26ad96df7458ea917b632a73ac7c88bb058db24dbd11a457fd50435ab7b13",
+      "r2_key": "releases/0.4.0/windows-x86_64/OneLifeNext-0.4.0.exe"
+    },
+    {
+      "filename": "OneLifeNext-0.4.0.pck",
+      "bytes": 113709424,
+      "sha256": "ed145ea5e2d9163393b9a527cc5aa4106e75eb0a45bd2cde6817abb89629256f",
+      "r2_key": "releases/0.4.0/windows-x86_64/OneLifeNext-0.4.0.pck"
+    },
+    {
+      "filename": "OneLifeNext-0.4.0-windows-x86_64.zip",
+      "bytes": 110041940,
+      "sha256": "31f8084bbda3dc4478f201d3ebfe74f7a7b8cd9146a02b026bfc5ec6577e2210",
+      "r2_key": "releases/0.4.0/windows-x86_64/OneLifeNext-0.4.0-windows-x86_64.zip"
+    }
+  ]
+}

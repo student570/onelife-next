@@ -1,0 +1,3 @@
+66b26ad96df7458ea917b632a73ac7c88bb058db24dbd11a457fd50435ab7b13  OneLifeNext-0.4.0.exe
+ed145ea5e2d9163393b9a527cc5aa4106e75eb0a45bd2cde6817abb89629256f  OneLifeNext-0.4.0.pck
+31f8084bbda3dc4478f201d3ebfe74f7a7b8cd9146a02b026bfc5ec6577e2210  OneLifeNext-0.4.0-windows-x86_64.zip

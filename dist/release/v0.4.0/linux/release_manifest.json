@@ -1,0 +1,35 @@
+{
+  "release_version": "0.4.0",
+  "protocol_version": 442,
+  "asset_schema_version": 1,
+  "data_version": 441,
+  "preset": "Linux/X11",
+  "mode": "export",
+  "r2_prefix": "releases/0.4.0/linux-x86_64",
+  "assets_summary": {
+    "base_objects": 4431,
+    "atlas_pages": 6,
+    "ground_textures": 8,
+    "sounds": 406
+  },
+  "artifacts": [
+    {
+      "filename": "OneLifeNext-0.4.0.x86_64",
+      "bytes": 66074584,
+      "sha256": "815e684e29581339daefab779b8c2b36d081fba58e4db8a2b66cdaeefcb80bbc",
+      "r2_key": "releases/0.4.0/linux-x86_64/OneLifeNext-0.4.0.x86_64"
+    },
+    {
+      "filename": "OneLifeNext-0.4.0.pck",
+      "bytes": 113709424,
+      "sha256": "55ebd031e5743ea416dec210d3e068ef00815aad2488c4277c8a45b5d7084d55",
+      "r2_key": "releases/0.4.0/linux-x86_64/OneLifeNext-0.4.0.pck"
+    },
+    {
+      "filename": "OneLifeNext-0.4.0-linux-x86_64.tar.gz",
+      "bytes": 103775874,
+      "sha256": "0867dd71625c3a7e1dd8528910476012c0d46b531ccde64d2a0a3df4ba56bfa9",
+      "r2_key": "releases/0.4.0/linux-x86_64/OneLifeNext-0.4.0-linux-x86_64.tar.gz"
+    }
+  ]
+}
