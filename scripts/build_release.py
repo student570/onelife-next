@@ -80,7 +80,13 @@ def stage_client_assets(source_dir: Path, staging_dir: Path) -> Path:
     return dst_res
 
 
-def prepare_export_workspace(client_dir: Path, assets_dir: Path, workspace_dir: Path) -> Path:
+def prepare_export_workspace(
+    client_dir: Path,
+    assets_dir: Path,
+    workspace_dir: Path,
+    *,
+    default_ws_url: str | None = None,
+) -> Path:
     """Create an isolated Godot export workspace with assets & importer='keep' sidecars."""
     src_client = client_dir.resolve()
     src_assets = assets_dir.resolve()
@@ -99,6 +105,9 @@ def prepare_export_workspace(client_dir: Path, assets_dir: Path, workspace_dir: 
 
     shutil.copytree(src_client, ws, ignore=_ignore_dev)
     shutil.copytree(src_assets, ws / "assets")
+    if default_ws_url is not None and default_ws_url.strip():
+        endpoint_file = ws / "assets" / "client_endpoint.txt"
+        endpoint_file.write_text(default_ws_url.strip() + "\n", encoding="utf-8")
     leaks = scan_forbidden_files(ws, label="export_workspace")
     if leaks:
         raise ValueError("; ".join(leaks))
@@ -242,7 +251,12 @@ def _run_export(
 
     with tempfile.TemporaryDirectory(prefix="onelife_export_") as tmp:
         try:
-            ws = prepare_export_workspace(client_dir, assets_dir, Path(tmp) / "client_ws")
+            ws = prepare_export_workspace(
+                client_dir,
+                assets_dir,
+                Path(tmp) / "client_ws",
+                default_ws_url=args.default_ws_url,
+            )
         except (FileNotFoundError, ValueError, OSError) as exc:
             print(f"[SECURITY ERROR] {exc}")
             return 1, []
@@ -310,6 +324,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--export", action="store_true", help="Run Godot headless release export")
     p.add_argument("--export-pack-only", action="store_true", help="Export .pck via --export-pack")
     p.add_argument("--archive", action="store_true", help="Create .tar.gz/.zip archive")
+    p.add_argument(
+        "--default-ws-url",
+        default=None,
+        help="Optional default ws:///wss:// URL written to assets/client_endpoint.txt",
+    )
     return p.parse_args(argv)
 
 

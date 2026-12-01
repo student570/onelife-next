@@ -1,0 +1,17 @@
+[Unit]
+Description=OneLife-Next SQLite R2 & Accounts Backup
+After=network-online.target onelife-server.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=onelife
+Group=onelife
+WorkingDirectory=/opt/onelife-next
+# /opt/onelife-next/data/r2_backup.json 必须设置 chmod 600，包含 R2 凭据与 db_path/status_path（零环境变量）
+ExecStart=/opt/onelife-next/.venv/bin/python -m onelife_server.persistence.r2_backup \
+  --config /opt/onelife-next/data/r2_backup.json
+ExecStartPost=/usr/bin/install -d -m 700 /opt/onelife-next/data/backups
+ExecStartPost=/usr/bin/install -m 600 /opt/onelife-next/data/accounts.tsv /opt/onelife-next/data/backups/accounts.tsv.bak
+NoNewPrivileges=true
+PrivateTmp=true

@@ -60,7 +60,10 @@ class ServerRuntime:
         """Start PersistenceWorker, AnyIO services, and cleanly flush via to_thread on stop."""
         from onelife_server.auth.account_store import AccountStore
 
-        account_store = AccountStore(tsv_path=self._config.accounts_tsv_path)
+        account_store = AccountStore(
+            tsv_path=self._config.accounts_tsv_path,
+            require_local_auth=self._config.require_local_auth,
+        )
         persisted_chunks = await anyio.to_thread.run_sync(self._persistence.start)
         try:
             tick_engine = TickEngine(

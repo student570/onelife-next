@@ -1,0 +1,26 @@
+[Unit]
+Description=OneLife-Next Read-Only Web Portal
+After=network.target onelife-server.service
+Requires=onelife-server.service
+
+[Service]
+Type=simple
+User=onelife
+Group=onelife
+WorkingDirectory=/opt/onelife-next
+ExecStart=/opt/onelife-next/.venv/bin/onelife-portal \
+  --db /opt/onelife-next/data/world.sqlite \
+  --host 127.0.0.1 \
+  --port 8009 \
+  --admin-port 8008 \
+  --admin-token-file /opt/onelife-next/data/admin.token \
+  --backup-status-path /opt/onelife-next/data/r2_backup_status.json
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

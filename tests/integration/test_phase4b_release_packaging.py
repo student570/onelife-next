@@ -531,3 +531,86 @@ def test_main_scene_smoke_without_plugin() -> None:
     )
     assert proc.returncode == 0, f"Scene smoke failed:\n{proc.stdout}\n{proc.stderr}"
     assert "SCRIPT ERROR" not in proc.stderr
+
+
+def test_build_release_default_ws_url_injection(tmp_path: Path) -> None:
+    """--default-ws-url injects assets/client_endpoint.txt into isolated workspace & PCK only."""
+    assets_dir = tmp_path / "assets"
+    _create_synthetic_client_assets(assets_dir)
+    target_url = "wss://play.example.com/ws-9f8e7d6c"
+
+    ws = _BUILD_MOD.prepare_export_workspace(
+        CLIENT_DIR, assets_dir, tmp_path / "ws_url", default_ws_url=target_url
+    )
+    ep = ws / "assets" / "client_endpoint.txt"
+    assert ep.is_file()
+    assert ep.read_text(encoding="utf-8").strip() == target_url
+    assert not (CLIENT_DIR / "assets").exists()
+
+    tpl_dir = tmp_path / "templates" / "4.3.stable"
+    tpl_dir.mkdir(parents=True)
+    (tpl_dir / "linux_release.x86_64").write_bytes(b"TPL")
+
+    stub = tmp_path / "fake_godot_url.py"
+    stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import hashlib, pathlib, struct, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args == ['--version']:\n"
+        "    print('4.3.stable.official.77dcf97d8'); raise SystemExit(0)\n"
+        "ws = pathlib.Path(args[args.index('--path') + 1])\n"
+        "assert (ws / 'assets' / 'client_endpoint.txt').is_file()\n"
+        "if '--import' in args:\n"
+        "    (ws / '.godot').mkdir(exist_ok=True); raise SystemExit(0)\n"
+        "out = pathlib.Path(args[-1])\n"
+        "out.write_bytes(b'\\x7fELF')\n"
+        "files = [\n"
+        "    'client_catalog.msgpack',\n"
+        "    'client_animations.msgpack',\n"
+        "    'atlases/atlas_0.png',\n"
+        "    'client_endpoint.txt',\n"
+        "]\n"
+        "entries = {f'res://assets/{f}': (ws / 'assets' / f).read_bytes() for f in files}\n"
+        "hdr = struct.pack('<4sIIIIIQ16II', b'GDPC', 2, 4, 3, 0, 0, 0, *([0] * 16), len(entries))\n"
+        "dc, pc, off = [], [], 0\n"
+        "for k, v in entries.items():\n"
+        "    rp = k.encode() + b'\\x00'\n"
+        "    meta = struct.pack('<QQ16sI', off, len(v), hashlib.md5(v).digest(), 0)\n"
+        "    dc.append(struct.pack('<I', len(rp)) + rp + meta)\n"
+        "    pc.append(v); off += len(v)\n"
+        "out.with_suffix('.pck').write_bytes(hdr + b''.join(dc) + b''.join(pc))\n",
+        encoding="utf-8",
+    )
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+
+    out_dir = tmp_path / "rel_url"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(BUILD_SCRIPT),
+            "--version",
+            "0.4.1-url",
+            "--assets-dir",
+            str(assets_dir),
+            "--output-dir",
+            str(out_dir),
+            "--preset",
+            "Linux/X11",
+            "--godot-bin",
+            str(stub),
+            "--templates-dir",
+            str(tmp_path / "templates"),
+            "--default-ws-url",
+            target_url,
+            "--export",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, (
+        f"Stub export with --default-ws-url failed:\n{proc.stdout}\n{proc.stderr}"
+    )
+    pck_paths = _VERIFY_MOD.verify_pck_contents(out_dir / "OneLifeNext-0.4.1-url.pck")
+    assert "assets/client_endpoint.txt" in pck_paths
+    assert not (CLIENT_DIR / "assets").exists()

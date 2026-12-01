@@ -26,6 +26,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds-per-year", type=float, default=60.0)
     parser.add_argument("--base-hunger-interval-sec", type=float, default=15.0)
     parser.add_argument("--accounts-tsv", type=Path, default=None)
+    parser.add_argument(
+        "--require-local-auth",
+        action="store_true",
+        help="Require active account and matching key in accounts.tsv",
+    )
     args = parser.parse_args(argv)
 
     configure_logging()
@@ -42,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         seconds_per_year=args.seconds_per_year,
         base_hunger_interval_sec=args.base_hunger_interval_sec,
         accounts_tsv_path=args.accounts_tsv,
+        require_local_auth=args.require_local_auth,
     )
     runtime = ServerRuntime(config)
     anyio.run(runtime.run)

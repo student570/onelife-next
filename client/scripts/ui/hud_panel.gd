@@ -7,6 +7,9 @@ const ChatPanelScript = preload("res://scripts/ui/chat_panel.gd")
 const SocialPanelScript = preload("res://scripts/ui/social_panel.gd")
 const DeathModalScript = preload("res://scripts/ui/death_modal.gd")
 const AdminPanelScript = preload("res://scripts/ui/admin_panel.gd")
+const LOGIN_PREFS_PATH: String = "user://login_prefs.cfg"
+const DEFAULT_ENDPOINT_FILE: String = "res://assets/client_endpoint.txt"
+const FALLBACK_WS_URL: String = "ws://127.0.0.1:8005"
 
 signal login_requested(url: String, identifier: String, key: String)
 signal mute_toggled(muted: bool)
@@ -122,19 +125,19 @@ func _build_login_box() -> void:
 	vbox.add_child(UiThemeScript.make_label("连接 OneLife-Next 服务端", UiThemeScript.COLOR_AMBER, 16))
 
 	_url_edit = LineEdit.new()
-	_url_edit.text = "ws://127.0.0.1:8005"
+	_url_edit.text = _resolve_default_ws_url()
 	_url_edit.text_submitted.connect(func(_t: String) -> void: _on_login_pressed())
 	vbox.add_child(_url_edit)
 
 	_id_edit = LineEdit.new()
-	_id_edit.text = "player1"
+	_id_edit.text = _resolve_default_identifier()
 	_id_edit.placeholder_text = "账号邮箱或灵魂 ID"
 	_id_edit.text_submitted.connect(func(_t: String) -> void: _on_login_pressed())
 	vbox.add_child(_id_edit)
 
 	_key_edit = LineEdit.new()
 	_key_edit.secret = true
-	_key_edit.placeholder_text = "密钥 (可留空以游客接入)"
+	_key_edit.placeholder_text = "输入登录密钥"
 	_key_edit.text_submitted.connect(func(_t: String) -> void: _on_login_pressed())
 	vbox.add_child(_key_edit)
 
@@ -143,8 +146,45 @@ func _build_login_box() -> void:
 	vbox.add_child(btn)
 
 
+func _resolve_default_ws_url() -> String:
+	var cfg: ConfigFile = ConfigFile.new()
+	if cfg.load(LOGIN_PREFS_PATH) == OK:
+		var saved_url: String = str(cfg.get_value("login", "url", "")).strip_edges()
+		if saved_url != "":
+			return saved_url
+	if FileAccess.file_exists(DEFAULT_ENDPOINT_FILE):
+		var f: FileAccess = FileAccess.open(DEFAULT_ENDPOINT_FILE, FileAccess.READ)
+		if f != null:
+			var baked_url: String = f.get_as_text().strip_edges()
+			f.close()
+			if baked_url != "":
+				return baked_url
+	return FALLBACK_WS_URL
+
+
+func _resolve_default_identifier() -> String:
+	var cfg: ConfigFile = ConfigFile.new()
+	if cfg.load(LOGIN_PREFS_PATH) == OK:
+		var saved_id: String = str(cfg.get_value("login", "identifier", "")).strip_edges()
+		if saved_id != "":
+			return saved_id
+	return "player1"
+
+
+func _save_login_prefs(url: String, identifier: String) -> void:
+	var cfg: ConfigFile = ConfigFile.new()
+	cfg.load(LOGIN_PREFS_PATH)
+	cfg.set_value("login", "url", url)
+	cfg.set_value("login", "identifier", identifier)
+	cfg.save(LOGIN_PREFS_PATH)
+
+
 func _on_login_pressed() -> void:
-	login_requested.emit(_url_edit.text.strip_edges(), _id_edit.text.strip_edges(), _key_edit.text.strip_edges())
+	var url: String = _url_edit.text.strip_edges()
+	var identifier: String = _id_edit.text.strip_edges()
+	var key: String = _key_edit.text.strip_edges()
+	_save_login_prefs(url, identifier)
+	login_requested.emit(url, identifier, key)
 
 
 func _on_mute_pressed() -> void:

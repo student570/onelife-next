@@ -1,0 +1,29 @@
+[Unit]
+Description=OneLife-Next Authoritative Game Server
+After=network.target
+
+[Service]
+Type=simple
+User=onelife
+Group=onelife
+WorkingDirectory=/opt/onelife-next
+ExecStart=/opt/onelife-next/.venv/bin/onelife-server \
+  --world /opt/onelife-next/dist/assets/v441/server_world.msgpack \
+  --db /opt/onelife-next/data/world.sqlite \
+  --accounts-tsv /opt/onelife-next/data/accounts.tsv \
+  --ws-host 127.0.0.1 \
+  --ws-port 8005 \
+  --admin-host 127.0.0.1 \
+  --admin-port 8008 \
+  --admin-token REPLACE_WITH_ADMIN_TOKEN \
+  --data-version 441 \
+  --require-local-auth
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

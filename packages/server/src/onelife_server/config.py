@@ -44,6 +44,7 @@ class ServerConfig(msgspec.Struct, frozen=True):
     seconds_per_year: float = 60.0
     base_hunger_interval_sec: float = 15.0
     accounts_tsv_path: Path | None = None
+    require_local_auth: bool = False
 
     def __post_init__(self) -> None:
         validate_loopback_host(self.admin_host)
