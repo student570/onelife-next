@@ -169,7 +169,7 @@ class TickEngine:
             self._grid.touch_chunk((0, 0), init_now_ms)
             for sx, sy, oid in DEFAULT_STARTER_ITEMS:
                 if oid in self._world_bundle.objects:
-                    self._grid.set_tile(sx, sy, TileState(object_id=oid))
+                    self.schedule_tile_with_decay(sx, sy, oid, now_ms=init_now_ms)
             self._flush_dirty_chunks()
 
     def _flush_dirty_chunks(self) -> None:
@@ -486,6 +486,8 @@ class TickEngine:
         if ent is None:
             return
         now_ms = int(self._clock_fn() * 1000.0)
+        if self._last_tick_ms is not None and now_ms < self._last_tick_ms:
+            now_ms = self._last_tick_ms
         if self._reconnect_grace_ms > 0:
             self._release_carry_links(ent)
             self._entities.detach_session(session_id, now_ms)
@@ -557,11 +559,15 @@ class TickEngine:
 
         raw_commands = tuple(self._pending_commands)
         self._pending_commands.clear()
+        exile_allowed_actions: frozenset[str] = frozenset(
+            {"eat", "wear", "unwear", "drop", "dismount"}
+        )
         commands = tuple(
             c
             for c in raw_commands
             if not (
                 isinstance(c.msg, TileAction)
+                and c.msg.action not in exile_allowed_actions
                 and (act := self._entities.get_by_entity_id(c.entity_id)) is not None
                 and self._advanced.is_exiled_near_leader(act, self._entities)
             )

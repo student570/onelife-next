@@ -58,7 +58,9 @@ def _build_steps(
             elif u_to >= obj.num_uses - 1:
                 to_id = new_obj.id
                 if dir_step == 1 and from_id != -1:
-                    no_change_id = from_id
+                    no_change_id = (
+                        new_obj.use_dummy_ids[u] if u < new_obj.num_uses - 1 else new_obj.id
+                    )
                 else:
                     no_change_id = new_obj.id
 

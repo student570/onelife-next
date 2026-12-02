@@ -19,7 +19,6 @@ from onelife_server.core.physiology import (
     STARVATION_GRACE_MS,
     canonical_yum_food_id,
     compute_clothing_r,
-    r_combine,
     step_physiology,
 )
 from onelife_server.core.social import SocialModifiers
@@ -289,8 +288,7 @@ def step_all_physiology(
             indoor_r = ent.env_cache_indoor_r
             ground_heat = ent.env_cache_ground_heat
             nearby_heat = ent.env_cache_nearby_heat
-        if is_indoors:
-            clothing_r = r_combine(clothing_r, indoor_r)
+        effective_indoor_r = indoor_r if is_indoors else 0.0
         s_mod = social_mods.get(ent.entity_id) if social_mods is not None else None
         eff_hunger_sec = (
             base_hunger_interval_sec / max(0.5, 1.0 - s_mod.hunger_reduction)
@@ -323,6 +321,7 @@ def step_all_physiology(
             ground_heat=ground_heat,
             nearby_heat=nearby_heat,
             clothing_r=clothing_r,
+            indoor_r=effective_indoor_r,
             seconds_per_year=seconds_per_year,
             base_hunger_interval_sec=eff_hunger_sec,
             temp_delta=(s_mod.temp_delta if s_mod is not None else 0.0) + alcohol_temp_bonus,

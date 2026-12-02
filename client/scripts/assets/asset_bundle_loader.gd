@@ -142,9 +142,11 @@ func _build_search_and_recipe_indices() -> void:
 		if oid <= 0:
 			continue
 		seen_oids[oid] = true
+		var raw_en: String = str(_to_dict(base_objects[oid_v]).get("name", "")).to_lower()
 		_search_index.append({
 			"oid": oid,
 			"name_lower": get_object_display_name(oid).to_lower(),
+			"en_name_lower": raw_en,
 			"oid_str": str(oid),
 		})
 	for oid_v: Variant in dummy_overrides.keys():
@@ -157,9 +159,11 @@ func _build_search_and_recipe_indices() -> void:
 		if bool(ov.get("is_variable_hidden", false)):
 			continue
 		seen_oids[oid] = true
+		var ov_en: String = str(ov.get("name", "")).to_lower()
 		_search_index.append({
 			"oid": oid,
 			"name_lower": get_object_display_name(oid).to_lower(),
+			"en_name_lower": ov_en,
 			"oid_str": str(oid),
 		})
 
@@ -192,8 +196,9 @@ func search_objects(query: String, limit: int = 24) -> Array[int]:
 	for entry: Dictionary in _search_index:
 		var oid: int = int(entry["oid"])
 		var name_lower: String = str(entry["name_lower"])
+		var en_lower: String = str(entry.get("en_name_lower", ""))
 		var oid_str: String = str(entry["oid_str"])
-		if q == "" or name_lower.contains(q) or oid_str == q:
+		if q == "" or name_lower.contains(q) or (en_lower != "" and en_lower.contains(q)) or oid_str == q:
 			out.append(oid)
 			if out.size() >= limit:
 				break

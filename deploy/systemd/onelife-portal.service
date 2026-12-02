@@ -18,7 +18,9 @@ ExecStart=/opt/onelife-next/.venv/bin/onelife-portal \
   --admin-token-file /opt/onelife-next/data/admin.token \
   --player-session-secret-file /opt/onelife-next/data/portal_player_session.secret \
   --admin-session-secret-file /opt/onelife-next/data/portal_admin_session.secret \
-  --backup-status-path /opt/onelife-next/data/r2_backup_status.json
+  --backup-status-path /opt/onelife-next/data/r2_backup_status.json \
+  --secure-cookies \
+  --trust-proxy-headers
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM

@@ -332,7 +332,7 @@ def evaluate_tick_commands(
                     and math.isfinite(fl_obj.speed_mult)
                     and fl_obj.speed_mult > 0.0
                 ):
-                    floor_mult = max(floor_mult, max(0.5, fl_obj.speed_mult))
+                    floor_mult = max(0.5, fl_obj.speed_mult)
                 if (
                     cur_tile.object_id > 0
                     and (road_obj := world_objects.get(cur_tile.object_id)) is not None

@@ -69,11 +69,12 @@ func show_death(msg: Dictionary) -> void:
 	var soul_id: Variant = msg.get("soul_id", null)
 	var soul_txt: String = str(soul_id) if (soul_id != null and str(soul_id) != "") else "未觉醒"
 	var eve_id: int = int(msg.get("lineage_eve_id", 0))
+	var eve_txt: String = "#%d" % eve_id if eve_id > 0 else "无（独立谱系）"
 	var yum: int = int(msg.get("yum_bonus", 0))
 	var bonds: int = int(msg.get("active_bond_count", 0))
 	_body_lbl.text = (
-		"姓名: %s\n享年: %d 岁\n死因: %s\n灵魂 ID: %s\n家族始祖: #%d\n美食加成: %d\n生前羁绊数: %d"
-		% [cname, age_yrs, reason, soul_txt, eve_id, yum, bonds]
+		"姓名: %s\n享年: %d 岁\n死因: %s\n灵魂 ID: %s\n家族始祖: %s\n美食加成: %d\n生前羁绊数: %d"
+		% [cname, age_yrs, reason, soul_txt, eve_txt, yum, bonds]
 	)
 	visible = true
 

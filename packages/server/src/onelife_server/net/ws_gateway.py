@@ -173,7 +173,7 @@ class WSGateway:
 
         for sid, packets in broadcast.per_session_packets.items():
             slot = self._sessions.get(sid)
-            if slot is None:
+            if slot is None or slot.closing:
                 continue
             for raw in packets:
                 try:
@@ -685,7 +685,9 @@ class WSGateway:
             return True
 
         # Admission Control before accepting state-mutating commands that emit append events
-        if not self._persistence.can_accept_event():
+        from onelife_schema import PlayerMove, SayChat
+
+        if not isinstance(msg, (PlayerMove, SayChat)) and not self._persistence.can_accept_event():
             await self._send_close_bounded(
                 ws_send, CloseReason.TRY_AGAIN_LATER, "persistence_backpressure"
             )

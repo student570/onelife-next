@@ -313,7 +313,11 @@ def apply_container_wear_mount_action(
         and p.age >= DEFAULT_ACTION_AGE
     ):
         m_obj = world_objects.get(cur_obj)
-        if m_obj is None or not can_mount_object(m_obj):
+        if (
+            m_obj is None
+            or not can_mount_object(m_obj)
+            or p.age < max(DEFAULT_ACTION_AGE, float(m_obj.min_pickup_age))
+        ):
             return False
         c_map = dict(p.clothing_slots)
         new_mult = compute_effective_speed_mult(world_objects, c_map, cur_obj)

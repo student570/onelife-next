@@ -270,6 +270,8 @@ def restore_and_verify_backup(
         finally:
             conn.close()
         os.replace(tmp_path, dest_sqlite_path)
+        for suffix in ("-wal", "-shm"):
+            Path(f"{dest_sqlite_path}{suffix}").unlink(missing_ok=True)
         _fsync_dir(dest_sqlite_path.parent)
         return dest_sqlite_path, actual_gz_sha, actual_raw_sha
     except BaseException:

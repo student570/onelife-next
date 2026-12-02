@@ -109,7 +109,7 @@ func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 
 	# Compute carried offset up front so held_view, clothing, and labels all align with body_view.position.
 	var carried_by: int = int(ed.get("carried_by_entity_id", 0))
-	z_index = 6 if carried_by > 0 else 0
+	z_index = 0
 	body_view.position = Vector2(10.0 if not _last_flipped else -10.0, -14.0) if carried_by > 0 else Vector2.ZERO
 
 	var mount_oid: int = int(ed.get("mounted_object_id", 0))
@@ -217,7 +217,7 @@ func _update_held_contained(held_id: int, raw_cont: Variant, asset_loader: Asset
 		return
 	var cont_root: Node2D = Node2D.new()
 	cont_root.name = "HeldContained"
-	cont_root.z_index = 1
+	cont_root.z_index = 0
 	held_view.add_child(cont_root)
 	for ci: int in range(norm.size()):
 		var coid: int = norm[ci]
@@ -358,8 +358,9 @@ func _sync_clothing_positions(flipped: bool) -> void:
 					anchor_pos = rest.get("position", Vector2.ZERO)
 					anchor_rot = float(rest.get("rotation", 0.0))
 		var world_anchor: Vector2 = Vector2(-anchor_pos.x if flipped else anchor_pos.x, anchor_pos.y)
-		view.position = body_view.position + world_anchor + slot_off
-		view.rotation = -anchor_rot if flipped else anchor_rot
+		var rot_rad: float = -anchor_rot if flipped else anchor_rot
+		view.position = body_view.position + world_anchor + slot_off.rotated(rot_rad)
+		view.rotation = rot_rad
 		view.modulate = Color(bm.r, bm.g, bm.b, bm.a * anchor_alpha)
 
 

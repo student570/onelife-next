@@ -132,6 +132,8 @@ func _refresh_search() -> void:
 		cap_lbl.clip_text = true
 		cap_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		_list_box.add_child(cap_lbl)
+	if count > 0:
+		_show_recipes(ids[0])
 
 
 func _show_recipes(oid: int) -> void:

@@ -50,15 +50,17 @@ def compute_indoors_status(
                 continue
             ntile = grid.get_tile(nx, ny)
             nobj = world_objects.get(ntile.object_id) if ntile.object_id > 0 else None
-            is_wall = nobj is not None and (
-                nobj.wall_layer or (nobj.blocks_walking and nobj.r_value > 0.0)
+            is_wall = (
+                nobj is not None
+                and math.isfinite(nobj.r_value)
+                and nobj.r_value > 0.0
+                and (nobj.wall_layer or nobj.blocks_walking)
             )
             if is_wall and nobj is not None:
                 if (nx, ny) not in counted_walls:
                     counted_walls.add((nx, ny))
-                    if math.isfinite(nobj.r_value) and nobj.r_value > 0.0:
-                        r_sum += nobj.r_value
-                        r_count += 1
+                    r_sum += nobj.r_value
+                    r_count += 1
                 continue
             visited.add((nx, ny))
             queue.append((nx, ny))

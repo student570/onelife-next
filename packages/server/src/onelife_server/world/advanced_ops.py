@@ -92,7 +92,9 @@ def compute_animal_step(
             if sx != 0:
                 candidate_dirs.append((sx, 0))
     elif mode == 3:
-        candidate_dirs.append(rng.choice(((1, 0), (-1, 0), (0, 1), (0, -1))))
+        wander_dirs: list[tuple[int, int]] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        rng.shuffle(wander_dirs)
+        candidate_dirs.extend(wander_dirs)
     elif mode == 4:
         candidate_dirs.append((0, 1))
     elif mode == 5:
@@ -348,6 +350,8 @@ class AdvancedWorldState:
     ) -> list[PlayerEntity]:
         """Trigger lethal bleeding on players within `deadly_distance` of hazardous objects."""
         injured: list[PlayerEntity] = []
+        from onelife_server.core.movement import iter_line_steps
+
         max_rad = self._get_hazard_max_rad(world_objects)
         offsets = range(-max_rad, max_rad + 1)
         for ent in entities.all_entities():
@@ -364,6 +368,18 @@ class AdvancedWorldState:
                     t = grid.get_tile(ent.x + dx, ent.y + dy)
                     obj = world_objects.get(t.object_id) if t.object_id > 0 else None
                     if obj is not None and obj.deadly_distance > 0 and obj.deadly_distance >= dist:
+                        if dist > 1:
+                            blocked_by_wall = False
+                            for sx, sy in iter_line_steps(ent.x, ent.y, ent.x + dx, ent.y + dy):
+                                if (sx, sy) == (ent.x + dx, ent.y + dy):
+                                    continue
+                                wt = grid.get_tile(sx, sy)
+                                wobj = world_objects.get(wt.object_id) if wt.object_id > 0 else None
+                                if wobj is not None and wobj.wall_layer:
+                                    blocked_by_wall = True
+                                    break
+                            if blocked_by_wall:
+                                continue
                         ent.bleeding_until_ms = now_ms + BLEED_DURATION_MS
                         ent.bleed_lethal_at_ms = now_ms + BLEED_DURATION_MS
                         injured.append(ent)
@@ -381,6 +397,8 @@ class AdvancedWorldState:
         now_ms: int,
     ) -> tuple[bool, str]:
         """Bandage/treat bleeding on self or adjacent player, consuming the medical item."""
+        if healer.age < 3.0 or healer.carried_by_entity_id > 0:
+            return False, "当前状态无法包扎"
         if target.bleeding_until_ms <= now_ms and target.bleed_lethal_at_ms <= 0:
             return False, "目标当前没有流血"
         if max(abs(healer.x - target.x), abs(healer.y - target.y)) > 2:

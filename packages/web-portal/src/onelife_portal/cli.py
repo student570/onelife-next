@@ -92,6 +92,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Set Secure flag on session cookies (recommended behind HTTPS reverse proxy)",
     )
+    parser.add_argument(
+        "--trust-proxy-headers",
+        action="store_true",
+        default=False,
+        help="Trust CF-Connecting-IP / X-Forwarded-For from loopback reverse proxies",
+    )
     return parser
 
 
@@ -158,6 +164,7 @@ def create_portal_from_args(args: argparse.Namespace) -> WebPortalServer:
         admin_session_secret=admin_secret,
         backup_status_path=args.backup_status_path,
         secure_cookies=secure_cookies,
+        trust_proxy_headers=bool(getattr(args, "trust_proxy_headers", False)),
     )
 
 

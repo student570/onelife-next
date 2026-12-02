@@ -41,6 +41,9 @@ var _camera: Camera2D = null
 var _vog_enabled: bool = false
 var _vog_pos: Vector2 = Vector2.ZERO
 var _camera_paused: bool = false
+const ZOOM_MIN: float = 0.55
+const ZOOM_MAX: float = 1.8
+var _target_zoom: float = 1.0
 var _hydration_queue: ChunkHydrationQueueScript = ChunkHydrationQueueScript.new()
 var _last_cull_chunk: Vector2i = Vector2i.ZERO
 var _has_cull_chunk: bool = false
@@ -121,8 +124,10 @@ func clear_world() -> void:
 	_vog_enabled = false
 	_vog_pos = Vector2.ZERO
 	_camera_paused = false
+	_target_zoom = 1.0
 	if _camera != null and is_instance_valid(_camera):
 		_camera.position = Vector2.ZERO
+		_camera.zoom = Vector2.ONE
 		_camera.reset_smoothing()
 
 
@@ -342,6 +347,10 @@ func toggle_camera_pause() -> bool:
 	return _camera_paused
 
 
+func adjust_zoom(delta_step: float) -> void:
+	_target_zoom = clampf(_target_zoom + delta_step, ZOOM_MIN, ZOOM_MAX)
+
+
 func pan_vog(dir: Vector2i, delta: float) -> void:
 	if not _vog_enabled or dir == Vector2i.ZERO:
 		return
@@ -383,6 +392,8 @@ func _process(delta: float) -> void:
 			if not is_instance_valid(ev):
 				continue
 			var target_pos: Vector2 = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * TILE_SIZE
+			if int(ed.get("carried_by_entity_id", 0)) > 0:
+				target_pos.y += 0.5
 			var dist_px: float = ev.position.distance_to(target_pos)
 			if dist_px > snap_dist_px:
 				ev.position = target_pos
@@ -395,6 +406,10 @@ func _process(delta: float) -> void:
 				ev.position = ev.position.move_toward(target_pos, step_px)
 			ev.step_animation(delta, asset_loader, anim_loader)
 	if _camera != null and is_instance_valid(_camera):
+		var cur_z: float = _camera.zoom.x
+		if absf(cur_z - _target_zoom) > 0.002:
+			var nz: float = lerpf(cur_z, _target_zoom, minf(1.0, delta * 12.0))
+			_camera.zoom = Vector2(nz, nz)
 		if _vog_enabled:
 			_camera.position = _vog_pos
 		elif not _camera_paused and _entity_nodes.has(local_entity_id):
@@ -459,6 +474,17 @@ func _refresh_ground_quad(quad_key: Vector2i, qx: int, qy: int, biome_id: int) -
 
 func _refresh_ground_visual(coord: Vector2i, biome_id: int) -> void:
 	if asset_loader == null:
+		return
+	var qk: Vector2i = Vector2i(floori(float(coord.x) / float(QUAD_SIZE)), floori(float(coord.y) / float(QUAD_SIZE)))
+	if _quad_biomes.has(qk) and int(_quad_biomes[qk]) == biome_id and _quad_nodes.has(qk):
+		_ground_biomes[coord] = biome_id
+		if _ground_nodes.has(coord):
+			var old_g: Variant = _ground_nodes[coord]
+			if old_g is Node:
+				var old_node: Node = old_g
+				if is_instance_valid(old_node):
+					old_node.queue_free()
+			var _eg: bool = _ground_nodes.erase(coord)
 		return
 	if _ground_biomes.has(coord) and int(_ground_biomes[coord]) == biome_id and _ground_nodes.has(coord):
 		var ex_v: Variant = _ground_nodes[coord]
@@ -604,7 +630,7 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 		if not norm_cont.is_empty():
 			var cont_root: Node2D = Node2D.new()
 			cont_root.name = "Contained"
-			cont_root.z_index = 2
+			cont_root.z_index = 0
 			view.add_child(cont_root)
 			for ci: int in range(norm_cont.size()):
 				var coid: int = norm_cont[ci]

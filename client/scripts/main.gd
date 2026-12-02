@@ -316,6 +316,8 @@ func _effective_move_step_interval() -> float:
 			age_mult = 0.9 + 0.1 * ((age - 3.0) / 11.0)
 		elif age > 45.0:
 			age_mult = maxf(0.75, 1.0 - 0.25 * ((age - 45.0) / 15.0))
+		if int(ed.get("mounted_object_id", 0)) > 0:
+			age_mult *= 1.5
 	return MOVE_STEP_INTERVAL_SEC / maxf(0.5, age_mult)
 
 
@@ -490,13 +492,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			hud.set_hover_info(world_view.get_hover_summary(mmev.position))
 	elif event is InputEventMouseButton:
 		var mev: InputEventMouseButton = event as InputEventMouseButton
-		if mev.pressed and not _vog_active:
-			var tile: Vector2i = world_view.screen_to_tile(mev.position)
-			var cur_tile: Vector2i = world_view.get_local_tile_pos()
-			if mev.button_index == MOUSE_BUTTON_RIGHT:
-				_handle_right_click(cur_tile, tile)
-			elif mev.button_index == MOUSE_BUTTON_LEFT:
-				_handle_left_click(cur_tile, tile)
+		if mev.pressed:
+			if mev.button_index == MOUSE_BUTTON_WHEEL_UP:
+				world_view.adjust_zoom(0.1)
+				return
+			if mev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				world_view.adjust_zoom(-0.1)
+				return
+			if not _vog_active:
+				var tile: Vector2i = world_view.screen_to_tile(mev.position)
+				var cur_tile: Vector2i = world_view.get_local_tile_pos()
+				if mev.button_index == MOUSE_BUTTON_RIGHT:
+					_handle_right_click(cur_tile, tile)
+				elif mev.button_index == MOUSE_BUTTON_LEFT:
+					_handle_left_click(cur_tile, tile)
 
 
 func _handle_left_click(cur_tile: Vector2i, tile: Vector2i) -> void:
@@ -644,6 +653,8 @@ func _on_welcome_received(msg: Dictionary) -> void:
 	if is_instance_valid(hud):
 		hud.set_welcome(msg)
 		hud.set_net_status("ready")
+	if is_instance_valid(ws_client):
+		var _p: bool = ws_client.send_ping()
 
 
 func _on_entity_delta(msg: Dictionary) -> void:
@@ -788,8 +799,9 @@ func _on_vog_state(msg: Dictionary) -> void:
 func _on_death_received(msg: Dictionary) -> void:
 	_clear_click_path()
 	var age_yrs: int = int(msg.get("age_years", 0))
-	var reason: String = str(msg.get("death_reason", "unknown"))
-	_last_death_summary = "角色死亡 (享年 %d 岁, 死因: %s)" % [age_yrs, reason]
+	var raw_reason: String = str(msg.get("death_reason", "unknown"))
+	var reason_lbl: String = str(DeathModal.REASON_LABELS.get(raw_reason, raw_reason))
+	_last_death_summary = "角色死亡 (享年 %d 岁, 死因: %s)" % [age_yrs, reason_lbl]
 	if is_instance_valid(hud):
 		hud.set_status(_last_death_summary)
 		hud.show_death_modal(msg)
@@ -812,17 +824,19 @@ func _on_disconnected(reason: String) -> void:
 	_vog_active = false
 	_move_cooldown_sec = 0.0
 	_clear_click_path()
-	if is_instance_valid(world_view):
-		world_view.clear_world()
 	if is_instance_valid(hud):
 		hud.set_net_status("disconnected")
 	if _returning_from_death:
 		_returning_from_death = false
 		_last_death_summary = ""
+		if is_instance_valid(world_view):
+			world_view.clear_world()
 		return
 	if is_instance_valid(hud) and is_instance_valid(hud.death_modal) and hud.death_modal.is_modal_open():
 		_last_death_summary = ""
 		return
+	if is_instance_valid(world_view):
+		world_view.clear_world()
 	var display_reason: String = "已断开: " + reason
 	if _last_death_summary != "":
 		if reason == "1000:session_ended":

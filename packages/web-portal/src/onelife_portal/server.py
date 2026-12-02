@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import secrets
@@ -149,6 +150,7 @@ class WebPortalServer:
         activation_token_ttl_sec: float = 3600.0,
         backup_status_path: Path | None = None,
         secure_cookies: bool = False,
+        trust_proxy_headers: bool = False,
         rate_limit_max_requests: int = 20,
         rate_limit_window_sec: float = 60.0,
         max_concurrent_connections: int = _MAX_CONCURRENT_CONNECTIONS,
@@ -160,6 +162,7 @@ class WebPortalServer:
         self._player_secret = player_session_secret or secrets.token_hex(32)
         self._admin_secret = admin_session_secret or secrets.token_hex(32)
         self._secure_cookies = secure_cookies
+        self._trust_proxy_headers = trust_proxy_headers
         self._activation_token_ttl_sec = max(1.0, float(activation_token_ttl_sec))
         now_m = time.monotonic()
         self._activation_tokens: dict[str, tuple[str, float]] = {
@@ -185,6 +188,20 @@ class WebPortalServer:
             while len(self._revoked_jtis) >= _MAX_REVOKED_JTIS:
                 self._revoked_jtis.pop(next(iter(self._revoked_jtis)), None)
         self._revoked_jtis[jti] = exp
+
+    def _resolve_client_ip(self, peer_ip: str, headers: dict[str, str]) -> str:
+        if not self._trust_proxy_headers or peer_ip not in ("127.0.0.1", "::1"):
+            return peer_ip
+        for header_name in ("cf-connecting-ip", "x-forwarded-for"):
+            raw = headers.get(header_name, "").strip()
+            if not raw:
+                continue
+            candidate = raw.split(",", 1)[0].strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+        return peer_ip
 
     def _check_rate_limit(self, client_ip: str, route: str) -> bool:
         now_m = time.monotonic()
@@ -223,7 +240,7 @@ class WebPortalServer:
         now_m = time.monotonic()
         cached = self._admin_verify_cache.get(email)
         if cached is not None and (now_m - cached[0]) < _ADMIN_VERIFY_CACHE_TTL_SEC:
-            return (200, cached[1])
+            return (200 if cached[1] else 401, cached[1])
         st, resp = await self._admin_client.request_json(
             "POST", "/internal/accounts/get", {"identifier": email}
         )
@@ -381,6 +398,7 @@ class WebPortalServer:
                 headers[k] = "\x00duplicate"
             else:
                 headers[k] = v
+        client_ip = self._resolve_client_ip(client_ip, headers)
         cookie_hdr = "; ".join(cookie_parts)
 
         if method == "GET" and path in ("/portal", "/admin/portal"):

@@ -278,10 +278,13 @@ def _handle_account_status(
     rec = ctx.account_store.set_status(identifier, status)
     if rec is None:
         return 404, {"error": "account_not_found"}
-    if rec.status in ("banned", "disabled") and ctx.kick_account_fn is not None:
+    if rec.status in ("banned", "disabled", "pending") and ctx.kick_account_fn is not None:
         ctx.kick_account_fn(rec.email, rec.soul_id)
+    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
     if not _record_audit(
-        ctx.persistence, "account_status", {"email": rec.email, "status": rec.status}
+        ctx.persistence,
+        "account_status",
+        {"actor": actor, "email": rec.email, "status": rec.status},
     ):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "email": rec.email, "status": rec.status}

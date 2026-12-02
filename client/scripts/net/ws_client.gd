@@ -47,6 +47,7 @@ var _pending_key: String = ""
 var _pending_data_version: int = 441
 var _seq: int = 1
 var _in_close_drain: bool = false
+var _local_close_reason: String = ""
 
 
 func _exit_tree() -> void:
@@ -81,6 +82,7 @@ func connect_to_server(url: String, identifier: String, key: String, data_versio
 	_pending_pong = false
 	_ping_sent_ms = 0
 	_seq = 1
+	_local_close_reason = ""
 	var err: int = _peer.connect_to_url(url)
 	if err != OK:
 		_clear_credentials()
@@ -93,6 +95,7 @@ func connect_to_server(url: String, identifier: String, key: String, data_versio
 func disconnect_from_server(reason: String = "client_exit") -> void:
 	_clear_credentials()
 	_pending_pong = false
+	_local_close_reason = reason
 	if _state == State.CLOSING:
 		return
 	if _peer.get_ready_state() != WebSocketPeer.STATE_CLOSED:
@@ -120,6 +123,12 @@ func poll_network() -> void:
 		if _state == State.CONNECTING and now_ms - _state_entered_ms > HANDSHAKE_TIMEOUT_MS:
 			protocol_error.emit("handshake_timeout")
 			disconnect_from_server("handshake_timeout")
+		elif _state == State.CLOSING and now_ms - _state_entered_ms > CLOSE_TIMEOUT_MS:
+			var fallback_reason: String = _local_close_reason if _local_close_reason != "" else "close_timeout"
+			_local_close_reason = ""
+			_clear_credentials()
+			_state = State.DISCONNECTED
+			disconnected.emit("1006:%s" % fallback_reason)
 		return
 	if st == WebSocketPeer.STATE_OPEN:
 		if _state == State.CONNECTING:
@@ -172,6 +181,9 @@ func poll_network() -> void:
 			return
 		var code: int = _peer.get_close_code()
 		var reason: String = _peer.get_close_reason()
+		if reason == "" and _local_close_reason != "":
+			reason = _local_close_reason
+		_local_close_reason = ""
 		_clear_credentials()
 		_state = State.DISCONNECTED
 		disconnected.emit("%d:%s" % [code, reason])

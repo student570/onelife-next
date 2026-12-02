@@ -167,6 +167,9 @@ def is_path_blocked(
     return False
 
 
+MAX_SINGLE_MOVE_CHEB_DIST: int = 32
+
+
 def validate_player_move(
     *,
     cur_x: int,
@@ -182,7 +185,9 @@ def validate_player_move(
     age: float | None = None,
 ) -> MoveValidationResult:
     """Validate PlayerMove using a token-bucket distance budget scaled by effective speed."""
-    if target_x == cur_x and target_y == cur_y:
+    if (target_x == cur_x and target_y == cur_y) or max(
+        abs(target_x - cur_x), abs(target_y - cur_y)
+    ) > MAX_SINGLE_MOVE_CHEB_DIST:
         return MoveValidationResult(
             allowed=False,
             new_x=cur_x,

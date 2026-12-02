@@ -262,6 +262,9 @@ _SERVER_DECODER = msgspec.msgpack.Decoder(ServerMsg)
 
 def encode_msg(msg: ClientMsg | ServerMsg) -> bytes:
     """Encode a protocol message to Map-based Tagged MessagePack bytes."""
+    from onelife_schema.version import assert_int64_recursive
+
+    assert_int64_recursive(msg, "protocol_msg")
     return msgspec.msgpack.encode(msg)
 
 

@@ -114,15 +114,20 @@ def compute_temperature(
     ground_heat: float,
     nearby_heat: float,
     clothing_r: float,
+    *,
+    indoor_r: float = 0.0,
 ) -> float:
     """Compute insulated player temperature in `[0.0, 1.0]` (`0.5` = comfortable).
 
-    Insulation warms the player in cold environments (`ambient < 0.5`) and retains heat
-    rather than cooling in hot environments (`ambient > 0.5`).
+    Shelter insulation (`indoor_r`) moderates external `ground_heat` toward comfort (`0.5`)
+    in both cold and hot biomes, while clothing insulation warms in cold environments and
+    retains heat in hot environments.
     """
     safe_gh = _finite_or(ground_heat, 0.0)
     safe_nh = _finite_or(nearby_heat, 0.0)
-    ambient = max(0.0, min(1.0, 0.5 + safe_gh * 0.25 + safe_nh))
+    safe_indoor = max(0.0, min(1.0, _finite_or(indoor_r, 0.0)))
+    effective_gh = safe_gh * (1.0 - safe_indoor)
+    ambient = max(0.0, min(1.0, 0.5 + effective_gh * 0.25 + safe_nh))
     insulation = max(0.0, min(1.0, _finite_or(clothing_r, R_AIR)))
     if ambient <= 0.5:
         return max(0.0, min(1.0, 0.5 + (ambient - 0.5) * (1.0 - insulation)))
@@ -196,7 +201,10 @@ def evaluate_eat(
 
     satisfied_craving = craving_id > 0 and (food_obj.id == craving_id or base_food_id == craving_id)
     if satisfied_craving:
-        new_yum = min(100, new_yum + CRAVING_BONUS_YUM)
+        craving_add = CRAVING_BONUS_YUM
+        if yum_bonus_cap >= 0:
+            craving_add = min(craving_add, max(0, yum_bonus_cap - new_yum))
+        new_yum = min(100, new_yum + craving_add)
 
     food_gain = max(1, food_obj.food_value - 1) if was_meh else food_obj.food_value
     new_food = min(max_food, current_food + food_gain)
@@ -222,6 +230,7 @@ def step_physiology(
     ground_heat: float,
     nearby_heat: float,
     clothing_r: float,
+    indoor_r: float = 0.0,
     seconds_per_year: float = SECONDS_PER_YEAR,
     base_hunger_interval_sec: float = BASE_HUNGER_INTERVAL_SEC,
     temp_delta: float = 0.0,
@@ -238,7 +247,11 @@ def step_physiology(
     new_age = advance_age(age, safe_dt, seconds_per_year=seconds_per_year)
     new_max_food = compute_food_capacity(new_age)
     new_temp = max(
-        0.0, min(1.0, compute_temperature(ground_heat, nearby_heat, clothing_r) + safe_td)
+        0.0,
+        min(
+            1.0,
+            compute_temperature(ground_heat, nearby_heat, clothing_r, indoor_r=indoor_r) + safe_td,
+        ),
     )
 
     new_food = max(0, min(food, new_max_food))

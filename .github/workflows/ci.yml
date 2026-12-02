@@ -38,6 +38,9 @@ jobs:
       - name: BasedPyright strict type check
         run: uv run basedpyright
 
+      - name: Verify GDScript protocol codegen sync
+        run: uv run python -m onelife_schema.codegen --check client/scripts/protocol/generated_protocol.gd
+
       - name: Run unit & schema tests
         run: uv run pytest
 
@@ -103,6 +106,7 @@ jobs:
           for script in \
             res://tests/test_scene_smoke.gd \
             res://tests/test_msgpack_and_protocol.gd \
+            res://tests/test_asset_loader.gd \
             res://tests/test_phase3b1_rendering.gd \
             res://tests/test_phase3b2_anim_clothing_audio.gd \
             res://tests/test_phase3b3_ui_panels.gd \

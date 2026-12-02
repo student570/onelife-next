@@ -135,7 +135,7 @@ class InternalAdminClient:
             try:
                 decoded: object = json.loads(resp_body.decode("utf-8")) if resp_body else {}
             except (UnicodeDecodeError, json.JSONDecodeError):
-                return resp_status, {"error": "invalid_upstream_json"}
+                return 502, {"error": "invalid_upstream_json"}
             if isinstance(decoded, dict):
                 out: dict[str, object] = {
                     str(k): v for k, v in cast(dict[object, object], decoded).items()

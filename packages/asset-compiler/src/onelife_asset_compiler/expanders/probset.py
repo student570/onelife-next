@@ -32,11 +32,15 @@ def resolve_prob_set_pick(cat: CategoryDef, unit_sample: float) -> int:
     if not math.isfinite(unit_sample) or not (0.0 <= unit_sample <= 1.0):
         raise ValueError(f"unit_sample must be finite and in [0, 1], got {unit_sample}")
     weight_sum = 0.0
+    last_nonzero_oid: int | None = None
     for oid, w in zip(cat.object_ids, cat.object_weights, strict=True):
         _validate_weight(cat.parent_id, oid, w)
         if w == 0.0:
             continue
+        last_nonzero_oid = oid
         weight_sum += w
         if weight_sum >= unit_sample:
             return oid
+    if last_nonzero_oid is not None and weight_sum >= 1.0 - 1e-6:
+        return last_nonzero_oid
     return cat.parent_id

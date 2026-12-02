@@ -70,6 +70,7 @@ var _show_fps: bool = false
 var _show_ping: bool = false
 var _show_net: bool = false
 var _last_ping_ms: int = 0
+var _has_ping: bool = false
 var _debug_accum: float = 0.0
 var _last_debug_refresh_ms: int = 0
 var _net_status: String = "WS-OK"
@@ -576,9 +577,17 @@ func _release_login_focus() -> void:
 		_key_edit.release_focus()
 
 
+func _release_all_text_focus() -> void:
+	_release_login_focus()
+	var vp: Viewport = get_viewport()
+	if vp != null:
+		vp.gui_release_focus()
+
+
 func open_settings_modal() -> void:
 	if death_modal != null and death_modal.is_modal_open():
 		return
+	_release_all_text_focus()
 	if recipe_panel != null and recipe_panel.visible:
 		recipe_panel.set_panel_visible(false)
 	if social_panel != null and social_panel.is_panel_visible():
@@ -606,6 +615,7 @@ func _on_settings_closed() -> void:
 func toggle_exclusive_panel(panel_kind: String) -> void:
 	if death_modal != null and death_modal.is_modal_open():
 		return
+	_release_all_text_focus()
 	if settings_page != null and settings_page.visible:
 		settings_page.close_panel(true)
 	if panel_kind != "recipe" and recipe_panel != null and recipe_panel.visible:
@@ -723,7 +733,9 @@ func set_local_entity_info(ed: Dictionary) -> void:
 	var cloth_count: int = 0
 	if raw_cloth is Array:
 		var cloth_arr: Array = raw_cloth
-		cloth_count = cloth_arr.size()
+		for cid_v: Variant in cloth_arr:
+			if int(cid_v) > 0:
+				cloth_count += 1
 	if _equip_lbl != null:
 		_equip_lbl.text = "衣物: %d/6" % cloth_count
 	_is_cursed = bool(ed.get("cursed", false))
@@ -751,6 +763,7 @@ func toggle_net() -> void:
 
 func set_ping_ms(ms: int) -> void:
 	_last_ping_ms = ms
+	_has_ping = true
 	if _show_ping or _show_net:
 		refresh_debug_overlay(true)
 
@@ -790,7 +803,7 @@ func refresh_debug_overlay(force: bool = false) -> void:
 	if _show_fps:
 		parts.append("FPS: %d" % Engine.get_frames_per_second())
 	if _show_ping:
-		parts.append("Ping: %dms" % _last_ping_ms)
+		parts.append("Ping: %dms" % _last_ping_ms if _has_ping else "Ping: --")
 	if _show_net:
 		parts.append("Net: " + _net_status)
 	_debug_lbl.text = " | ".join(parts)
@@ -919,6 +932,12 @@ func update_stats(msg: Dictionary) -> void:
 		_last_ate_lbl.visible = ate_name != ""
 	if _temp_lbl != null:
 		_temp_lbl.text = "体温: %s (%.2f)" % [_temp_stage_label(temp), temp]
+		var temp_col: Color = UiThemeScript.COLOR_CREAM
+		if temp < 0.25:
+			temp_col = Color(0.55, 0.82, 1.0)
+		elif temp > 0.75:
+			temp_col = Color(1.0, 0.52, 0.36)
+		_temp_lbl.add_theme_color_override("font_color", temp_col)
 	set_status("年龄: %.1f/60 (%s) | 位置: (%d,%d)" % [age, _age_stage_label(age), _player_tile.x, _player_tile.y])
 
 
@@ -1019,6 +1038,7 @@ func reset_session_panels() -> void:
 	if _hint_panel != null:
 		_hint_panel.visible = false
 	_last_ping_ms = 0
+	_has_ping = false
 	_debug_accum = 0.0
 	_last_debug_refresh_ms = 0
 	_net_status = "WS-OK"

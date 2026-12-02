@@ -56,6 +56,7 @@ class _Reader:
 	var max_nodes: int = DEFAULT_MAX_NODES
 	var node_count: int = 0
 	var _spb: StreamPeerBuffer = null
+	var _spb_buf: PackedByteArray = PackedByteArray()
 
 	func _init(buf: PackedByteArray, p_max_depth: int = DEFAULT_MAX_DEPTH, p_max_nodes: int = DEFAULT_MAX_NODES) -> void:
 		data = buf
@@ -67,7 +68,7 @@ class _Reader:
 		if _spb == null:
 			_spb = StreamPeerBuffer.new()
 			_spb.big_endian = true
-			_spb.data_array = data
+			_spb_buf.resize(8)
 		return _spb
 
 	func remaining() -> int:
@@ -120,14 +121,28 @@ class _Reader:
 
 	func read_f32() -> float:
 		var spb: StreamPeerBuffer = _ensure_spb()
-		spb.seek(pos)
+		_spb_buf[0] = data[pos]
+		_spb_buf[1] = data[pos + 1]
+		_spb_buf[2] = data[pos + 2]
+		_spb_buf[3] = data[pos + 3]
 		pos += 4
+		spb.data_array = _spb_buf
+		spb.seek(0)
 		return spb.get_float()
 
 	func read_f64() -> float:
 		var spb: StreamPeerBuffer = _ensure_spb()
-		spb.seek(pos)
+		_spb_buf[0] = data[pos]
+		_spb_buf[1] = data[pos + 1]
+		_spb_buf[2] = data[pos + 2]
+		_spb_buf[3] = data[pos + 3]
+		_spb_buf[4] = data[pos + 4]
+		_spb_buf[5] = data[pos + 5]
+		_spb_buf[6] = data[pos + 6]
+		_spb_buf[7] = data[pos + 7]
 		pos += 8
+		spb.data_array = _spb_buf
+		spb.seek(0)
 		return spb.get_double()
 
 	func read_bytes(n: int) -> PackedByteArray:
@@ -340,6 +355,8 @@ static func _read_str(r: _Reader, n: int) -> DecodeResult:
 	if n < 0 or r.remaining() < n:
 		return DecodeResult.failure("eof_str_body")
 	var raw: PackedByteArray = r.read_bytes(n)
+	if raw.has(0):
+		return DecodeResult.failure("embedded_nul_in_str")
 	if not _is_valid_utf8(raw):
 		return DecodeResult.failure("invalid_utf8")
 	return DecodeResult.success(raw.get_string_from_utf8())

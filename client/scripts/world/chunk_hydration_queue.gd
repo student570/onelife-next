@@ -24,6 +24,7 @@ func enqueue(
 	priority_near: bool = false,
 ) -> void:
 	var existed: bool = _jobs.has(coord)
+	var effective_near: bool = priority_near
 	if not existed:
 		if _jobs.size() >= MAX_QUEUE_CAPACITY:
 			if priority_near:
@@ -35,9 +36,11 @@ func enqueue(
 			_near_order.append(coord)
 		else:
 			_far_order.append(coord)
-	elif priority_near:
+	else:
 		var prev_job: Dictionary = _jobs[coord]
-		if not bool(prev_job.get("priority_near", false)):
+		var prev_near: bool = bool(prev_job.get("priority_near", false))
+		effective_near = prev_near or priority_near
+		if priority_near and not prev_near:
 			_near_order.append(coord)
 
 	_jobs[coord] = {
@@ -47,7 +50,7 @@ func enqueue(
 		"has_biome": has_biome,
 		"is_hydrated": is_hydrated,
 		"floor_id": floor_id,
-		"priority_near": priority_near,
+		"priority_near": effective_near,
 	}
 
 
@@ -141,6 +144,32 @@ func _purge_chunks_set(unload_set: Dictionary, chunk_size: int) -> void:
 		var _er: bool = _jobs.erase(c)
 	if _jobs.is_empty():
 		clear()
+	else:
+		_compact_live_orders()
+
+
+func _compact_live_orders() -> void:
+	var threshold: int = maxi(COMPACT_THRESHOLD, _jobs.size() * 2)
+	if _near_order.size() - _near_head > threshold:
+		var live_near: Array[Vector2i] = []
+		var seen_near: Dictionary = {}
+		for i: int in range(_near_head, _near_order.size()):
+			var c: Vector2i = _near_order[i]
+			if _jobs.has(c) and not seen_near.has(c):
+				seen_near[c] = true
+				live_near.append(c)
+		_near_order = live_near
+		_near_head = 0
+	if _far_order.size() - _far_head > threshold:
+		var live_far: Array[Vector2i] = []
+		var seen_far: Dictionary = {}
+		for i: int in range(_far_head, _far_order.size()):
+			var c: Vector2i = _far_order[i]
+			if _jobs.has(c) and not seen_far.has(c):
+				seen_far[c] = true
+				live_far.append(c)
+		_far_order = live_far
+		_far_head = 0
 
 
 func clear() -> void:

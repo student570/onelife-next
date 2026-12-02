@@ -153,8 +153,12 @@ static func save() -> Error:
 	var abs_dst: String = ProjectSettings.globalize_path(SETTINGS_PATH)
 	var rename_err: Error = DirAccess.rename_absolute(abs_tmp, abs_dst)
 	if rename_err != OK:
-		var _rm_err: Error = DirAccess.remove_absolute(abs_tmp)
-		return rename_err
+		if FileAccess.file_exists(SETTINGS_PATH):
+			var _rm_dst: Error = DirAccess.remove_absolute(abs_dst)
+			rename_err = DirAccess.rename_absolute(abs_tmp, abs_dst)
+		if rename_err != OK:
+			var _rm_tmp: Error = DirAccess.remove_absolute(abs_tmp)
+			return cfg.save(SETTINGS_PATH)
 	return OK
 
 

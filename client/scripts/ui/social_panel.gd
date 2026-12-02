@@ -24,6 +24,7 @@ var _invite_banner: PanelContainer = null
 var _invite_lbl: Label = null
 var _invite_remaining: float = 0.0
 var _invite_active: bool = false
+var _awaiting_invite_ack: bool = false
 var _invite_from_id: int = 0
 var _invite_from: String = ""
 var _invite_type: String = ""
@@ -106,8 +107,8 @@ func _init() -> void:
 	_invite_banner.anchor_bottom = 0.0
 	_invite_banner.offset_left = -220.0
 	_invite_banner.offset_right = 220.0
-	_invite_banner.offset_top = 92.0
-	_invite_banner.offset_bottom = 132.0
+	_invite_banner.offset_top = 132.0
+	_invite_banner.offset_bottom = 172.0
 	_invite_banner.visible = false
 	_invite_banner.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT, UiThemeScript.COLOR_GOLD))
 	add_child(_invite_banner)
@@ -181,6 +182,7 @@ func reset() -> void:
 	_invite_from = ""
 	_invite_type = ""
 	_invite_last_sec = -1
+	_awaiting_invite_ack = false
 	_invite_queue.clear()
 	_bonds = []
 	_pending_unrel_key = ""
@@ -206,11 +208,13 @@ func _on_invite_pressed() -> void:
 
 
 func _on_accept_pressed() -> void:
+	_awaiting_invite_ack = true
 	social_cmd_requested.emit("accept", "", "")
 	_advance_invite_queue()
 
 
 func _on_decline_pressed() -> void:
+	_awaiting_invite_ack = true
 	social_cmd_requested.emit("decline", "", "")
 	_advance_invite_queue()
 
@@ -324,8 +328,11 @@ func update_social(msg: Dictionary) -> void:
 		or status_msg == "结缘成功"
 		or status_msg == "已拒绝邀约"
 	)
-	if should_close_invite and _invite_active:
-		_advance_invite_queue()
+	if should_close_invite:
+		if _awaiting_invite_ack:
+			_awaiting_invite_ack = false
+		elif _invite_active:
+			_advance_invite_queue()
 	_pending_unrel_key = ""
 	_unrel_buttons.clear()
 	for ch: Node in _bonds_box.get_children():
