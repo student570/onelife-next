@@ -52,7 +52,7 @@ PLATFORM_SLUGS: dict[str, str] = {
     "Linux/X11": "linux-x86_64",
     "Windows Desktop": "windows-x86_64",
 }
-_KEEP_IMPORT_EXTS: frozenset[str] = frozenset({".png", ".wav", ".ogg"})
+_KEEP_IMPORT_EXTS: frozenset[str] = frozenset({".png", ".wav", ".ogg", ".ttf", ".ttc", ".otf"})
 _KEEP_IMPORT_SIDECAR: str = '[remap]\n\nimporter="keep"\n'
 _REPRODUCIBLE_ZIP_DATE: tuple[int, int, int, int, int, int] = (1980, 1, 1, 0, 0, 0)
 _SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
