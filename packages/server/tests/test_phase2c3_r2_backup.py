@@ -201,6 +201,7 @@ def test_r2_online_sqlite_backup_pagination_cli_and_errors(tmp_path: Path) -> No
                     access_key_id="AKID_TEST",
                     secret_access_key="SECRET_TEST_KEY",  # noqa: S106
                     prefix="custom-pref/",
+                    allow_insecure_http=True,
                 )
             )
             t0 = dt.datetime(2026, 11, 29, 1, 0, 0, tzinfo=dt.UTC)
@@ -238,14 +239,14 @@ def test_r2_online_sqlite_backup_pagination_cli_and_errors(tmp_path: Path) -> No
                     bucket="onelife-backups",
                     access_key_id="AKID_TEST",
                     secret_access_key="WRONG_KEY",  # noqa: S106
+                    allow_insecure_http=True,
                 )
             )
             with pytest.raises(urllib.error.HTTPError) as exc_403:
                 bad_client.list_objects("custom-pref/")
             assert exc_403.value.code == 403
 
-            # Upload 500 failure preserves existing backup_status.json atomically
-            prev_status_text = status_path.read_text(encoding="utf-8")
+            # Upload 500 failure records error status atomically in backup_status.json
             state.fail_put_with_500 = True
             with pytest.raises(urllib.error.HTTPError) as exc_500:
                 run_r2_backup(
@@ -256,7 +257,8 @@ def test_r2_online_sqlite_backup_pagination_cli_and_errors(tmp_path: Path) -> No
                     now_utc=t0 + dt.timedelta(minutes=10),
                 )
             assert exc_500.value.code == 500
-            assert status_path.read_text(encoding="utf-8") == prev_status_text
+            err_doc = json.loads(status_path.read_text(encoding="utf-8"))
+            assert err_doc["status"] == "error"
             state.fail_put_with_500 = False
 
             # CLI entrypoint works end-to-end
@@ -272,6 +274,7 @@ def test_r2_online_sqlite_backup_pagination_cli_and_errors(tmp_path: Path) -> No
                         "db_path": str(db_path),
                         "status_path": str(status_path),
                         "keep_latest": 2,
+                        "allow_insecure_http": True,
                     }
                 ),
                 encoding="utf-8",

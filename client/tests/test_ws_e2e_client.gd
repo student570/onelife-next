@@ -24,39 +24,46 @@ func _init() -> void:
 
 	_ws = WSClient.new()
 	root.add_child(_ws)
-	_ws.auth_received.connect(_on_auth)
-	_ws.welcome_received.connect(_on_welcome)
-	_ws.chunk_delta_received.connect(_on_chunk_delta)
-	_ws.protocol_error.connect(func(e: String) -> void: _failed = "protocol_error:" + e)
-	_ws.disconnected.connect(_on_disconnected)
+	var _ce: int = _ws.auth_received.connect(_on_auth)
+	_ce = _ws.welcome_received.connect(_on_welcome)
+	_ce = _ws.chunk_delta_received.connect(_on_chunk_delta)
+	_ce = _ws.protocol_error.connect(func(e: String) -> void: _failed = "protocol_error:" + e)
+	_ce = _ws.disconnected.connect(_on_disconnected)
 
 	_start_ms = Time.get_ticks_msec()
 	var dv: int = 9999 if _expect_auth_fail else 441
-	_ws.connect_to_server("ws://127.0.0.1:%d" % port, "godot_e2e_bot", "", dv)
+	var _conn_err: int = _ws.connect_to_server("ws://127.0.0.1:%d" % port, "godot_e2e_bot", "", dv)
+
+
+func _finish(code: int) -> void:
+	if _ws != null and is_instance_valid(_ws):
+		_ws.disconnect_from_server()
+		_ws.free()
+		_ws = null
+	quit(code)
 
 
 func _process(_delta: float) -> bool:
 	_ws.poll_network()
 	if _failed != "":
 		push_error(_failed)
-		quit(1)
+		_finish(1)
 		return true
 	if _expect_auth_fail and _saw_auth_rejected:
 		if _ws.is_connected_ready():
 			push_error("is_connected_ready must stay false after auth reject")
-			quit(1)
+			_finish(1)
 			return true
 		print("GODOT_WS_AUTH_FAIL_DRAIN_OK")
-		quit(0)
+		_finish(0)
 		return true
 	if _saw_dropped_at_2_0:
 		print("GODOT_WS_E2E_OK entity_id=%d" % _entity_id)
-		_ws.disconnect_from_server()
-		quit(0)
+		_finish(0)
 		return true
 	if Time.get_ticks_msec() - _start_ms > 10000:
 		push_error("timeout stage=%d" % _step_stage)
-		quit(1)
+		_finish(1)
 		return true
 	return false
 
@@ -76,10 +83,10 @@ func _on_welcome(msg: Dictionary) -> void:
 	_welcome_received = true
 	_entity_id = int(msg.get("player_entity_id", 0))
 	_step_stage = 1
-	_ws.send_move(1, 0)
-	_ws.send_tile_action("pickup", 1, 0)
-	_ws.send_move(2, 0)
-	_ws.send_tile_action("drop", 2, 0)
+	var _m1: bool = _ws.send_move(1, 0)
+	var _a1: bool = _ws.send_tile_action("pickup", 1, 0)
+	var _m2: bool = _ws.send_move(2, 0)
+	var _a2: bool = _ws.send_tile_action("drop", 2, 0)
 
 
 func _on_chunk_delta(msg: Dictionary) -> void:

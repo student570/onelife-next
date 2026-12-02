@@ -9,7 +9,7 @@ import msgspec
 from onelife_schema import ChunkDeltaBatch, EntityDelta, EntityDeltaBatch, TileDelta
 
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
-from onelife_server.world.entities import EntityTable
+from onelife_server.world.entities import EntityTable, PlayerEntity
 
 MAX_ENTITY_BATCH_BYTES: int = 60_000
 
@@ -21,6 +21,52 @@ class TickBroadcast:
     per_session_packets: dict[int, list[bytes]]
     tick_number: int
     disconnect_session_ids: tuple[int, ...] = ()
+
+
+def _dedup_tile_deltas(tile_list: list[TileDelta]) -> tuple[TileDelta, ...]:
+    """Keep the latest TileDelta per `(x, y)` coordinate while preserving order."""
+    if len(tile_list) <= 1:
+        return tuple(tile_list)
+    by_coord: dict[tuple[int, int], TileDelta] = {}
+    for td in tile_list:
+        by_coord[(td.x, td.y)] = td
+    return tuple(by_coord.values())
+
+
+def _encode_chunk_batches_bounded(
+    chunk_x: int,
+    chunk_y: int,
+    tiles: tuple[TileDelta, ...],
+    biome_quads: tuple[int, ...] = (),
+) -> list[bytes]:
+    """Encode ChunkDeltaBatch split under 60KiB so frames never exceed the 64KiB WS limit."""
+    full = msgspec.msgpack.encode(
+        ChunkDeltaBatch(chunk_x=chunk_x, chunk_y=chunk_y, tiles=tiles, biome_quads=biome_quads)
+    )
+    if len(full) <= MAX_ENTITY_BATCH_BYTES or len(tiles) <= 1:
+        return [full]
+    out: list[bytes] = []
+    n = len(tiles)
+    est_size = max(1, n // ((len(full) // MAX_ENTITY_BATCH_BYTES) + 1))
+    idx = 0
+    while idx < n:
+        end = min(n, idx + est_size)
+        quads = biome_quads if idx == 0 else ()
+        pkt = msgspec.msgpack.encode(
+            ChunkDeltaBatch(
+                chunk_x=chunk_x, chunk_y=chunk_y, tiles=tiles[idx:end], biome_quads=quads
+            )
+        )
+        while len(pkt) > MAX_ENTITY_BATCH_BYTES and (end - idx) > 1:
+            end = idx + max(1, (end - idx) // 2)
+            pkt = msgspec.msgpack.encode(
+                ChunkDeltaBatch(
+                    chunk_x=chunk_x, chunk_y=chunk_y, tiles=tiles[idx:end], biome_quads=quads
+                )
+            )
+        out.append(pkt)
+        idx = end
+    return out
 
 
 def _encode_entity_batches_bounded(
@@ -38,18 +84,73 @@ def _encode_entity_batches_bounded(
             removed_ids=removed_ids,
         )
     )
-    if len(full) <= MAX_ENTITY_BATCH_BYTES or len(deltas) <= 1:
+    if len(full) <= MAX_ENTITY_BATCH_BYTES:
         return [full]
+
     out: list[bytes] = []
-    chunk_size = max(1, len(deltas) // ((len(full) // MAX_ENTITY_BATCH_BYTES) + 1))
-    for i in range(0, len(deltas), chunk_size):
-        sub = tuple(deltas[i : i + chunk_size])
-        rem = removed_ids if i == 0 else ()
-        out.append(
-            msgspec.msgpack.encode(
-                EntityDeltaBatch(server_tick=tick_number, entities=sub, removed_ids=rem)
+    rem_idx = 0
+    rem_len = len(removed_ids)
+    ent_idx = 0
+    ent_len = len(deltas)
+
+    if ent_len > 0:
+        est_size = max(1, ent_len // ((len(full) // MAX_ENTITY_BATCH_BYTES) + 1))
+        while ent_idx < ent_len:
+            end = min(ent_len, ent_idx + est_size)
+            rem_slice = removed_ids[rem_idx:] if (ent_idx == 0 and rem_len <= 1024) else ()
+            pkt = msgspec.msgpack.encode(
+                EntityDeltaBatch(
+                    server_tick=tick_number,
+                    entities=tuple(deltas[ent_idx:end]),
+                    removed_ids=rem_slice,
+                )
             )
-        )
+            if len(pkt) > MAX_ENTITY_BATCH_BYTES and rem_slice:
+                rem_slice = ()
+                pkt = msgspec.msgpack.encode(
+                    EntityDeltaBatch(
+                        server_tick=tick_number,
+                        entities=tuple(deltas[ent_idx:end]),
+                        removed_ids=(),
+                    )
+                )
+            while len(pkt) > MAX_ENTITY_BATCH_BYTES and (end - ent_idx) > 1:
+                end = ent_idx + max(1, (end - ent_idx) // 2)
+                pkt = msgspec.msgpack.encode(
+                    EntityDeltaBatch(
+                        server_tick=tick_number,
+                        entities=tuple(deltas[ent_idx:end]),
+                        removed_ids=rem_slice,
+                    )
+                )
+            out.append(pkt)
+            if rem_slice:
+                rem_idx = rem_len
+            ent_idx = end
+
+    if rem_idx < rem_len:
+        rem_chunk = 4096
+        while rem_idx < rem_len:
+            end = min(rem_len, rem_idx + rem_chunk)
+            pkt = msgspec.msgpack.encode(
+                EntityDeltaBatch(
+                    server_tick=tick_number,
+                    entities=(),
+                    removed_ids=removed_ids[rem_idx:end],
+                )
+            )
+            while len(pkt) > MAX_ENTITY_BATCH_BYTES and (end - rem_idx) > 1:
+                end = rem_idx + max(1, (end - rem_idx) // 2)
+                pkt = msgspec.msgpack.encode(
+                    EntityDeltaBatch(
+                        server_tick=tick_number,
+                        entities=(),
+                        removed_ids=removed_ids[rem_idx:end],
+                    )
+                )
+            out.append(pkt)
+            rem_idx = end
+
     return out
 
 
@@ -63,14 +164,27 @@ def build_tick_broadcast(
     changed_tiles_by_chunk: Mapping[ChunkCoord, list[TileDelta]],
     per_session: dict[int, list[bytes]],
     disconnect_session_ids: tuple[int, ...] = (),
+    now_ms: int | None = None,
 ) -> TickBroadcast:
     """Assemble per-session AOI ChunkDeltaBatch & AOI-filtered EntityDeltaBatch packets."""
+    del removed_ids  # left_ids is derived from prev_vis - visible_now per session
     all_ents = entities.all_entities()
     deltas_by_eid: dict[int, EntityDelta] = {}
-    chunk_by_eid: dict[int, ChunkCoord] = {}
+    entities_by_chunk: dict[ChunkCoord, list[PlayerEntity]] = {}
     for e in all_ents:
-        chunk_by_eid[e.entity_id] = world_to_chunk(e.x, e.y)[0]
-    removed_set = set(removed_ids)
+        cc = world_to_chunk(e.x, e.y)[0]
+        entities_by_chunk.setdefault(cc, []).append(e)
+
+    # Pre-encode deduplicated changed chunk batches once outside the session loop
+    encoded_changed_chunks: dict[ChunkCoord, list[bytes]] = {}
+    for coord, tile_list in changed_tiles_by_chunk.items():
+        if not tile_list:
+            continue
+        deduped = _dedup_tile_deltas(tile_list)
+        encoded_changed_chunks[coord] = _encode_chunk_batches_bounded(coord[0], coord[1], deduped)
+
+    # Cache full chunk snapshots across sessions entering the same chunk in this tick
+    encoded_full_chunks: dict[ChunkCoord, list[bytes]] = {}
 
     for sid in entities.session_ids():
         ent = entities.get_by_session(sid)
@@ -82,33 +196,50 @@ def build_tick_broadcast(
         newly_entered_set = set(newly_entered)
         ent.aoi_chunks = desired_aoi
         for coord in newly_entered:
-            packets.append(msgspec.msgpack.encode(grid.build_chunk_delta_batch(coord)))
-        for coord, tile_list in changed_tiles_by_chunk.items():
-            if coord in desired_aoi and coord not in newly_entered_set:
-                packets.append(
-                    msgspec.msgpack.encode(
-                        ChunkDeltaBatch(chunk_x=coord[0], chunk_y=coord[1], tiles=tuple(tile_list))
-                    )
+            cached_full = encoded_full_chunks.get(coord)
+            if cached_full is None:
+                batch = grid.build_chunk_delta_batch(coord)
+                cached_full = _encode_chunk_batches_bounded(
+                    batch.chunk_x, batch.chunk_y, batch.tiles, batch.biome_quads
                 )
+                encoded_full_chunks[coord] = cached_full
+            packets.extend(cached_full)
+        for coord, pkts in encoded_changed_chunks.items():
+            if coord in desired_aoi and coord not in newly_entered_set:
+                packets.extend(pkts)
 
-        # AOI-culled entity visibility: always include self + entities in 3x3 AOI chunks
+        # AOI-culled entity visibility in O(9 + local_ents) via chunk spatial index
         visible_now: set[int] = set()
         visible_deltas: list[EntityDelta] = []
-        for other in all_ents:
-            if (
-                other.entity_id == ent.entity_id
-                or ent.vog_enabled
-                or chunk_by_eid[other.entity_id] in desired_aoi
-            ):
-                visible_now.add(other.entity_id)
-                d = deltas_by_eid.get(other.entity_id)
-                if d is None:
-                    d = other.to_delta()
-                    deltas_by_eid[other.entity_id] = d
-                visible_deltas.append(d)
+        candidates: list[PlayerEntity]
+        if ent.vog_enabled:
+            candidates = all_ents
+        else:
+            candidates = []
+            seen_self = False
+            for coord in desired_aoi:
+                bucket = entities_by_chunk.get(coord)
+                if bucket:
+                    for other in bucket:
+                        if other.entity_id == ent.entity_id:
+                            seen_self = True
+                        candidates.append(other)
+            if not seen_self:
+                candidates.append(ent)
+
+        for other in candidates:
+            oid = other.entity_id
+            if oid in visible_now:
+                continue
+            visible_now.add(oid)
+            d = deltas_by_eid.get(oid)
+            if d is None:
+                d = other.to_delta(now_ms=now_ms)
+                deltas_by_eid[oid] = d
+            visible_deltas.append(d)
 
         prev_vis = ent.visible_entity_ids
-        left_ids = tuple(sorted((prev_vis - visible_now) | removed_set))
+        left_ids = tuple(sorted(prev_vis - visible_now))
         entered_ids = visible_now - prev_vis
         ent.visible_entity_ids = visible_now
 

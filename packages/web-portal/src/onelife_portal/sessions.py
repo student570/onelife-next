@@ -6,12 +6,15 @@ import base64
 import hashlib
 import hmac
 import json
+import secrets
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 
 ADMIN_COOKIE_NAME: str = "ol_admin_sess"
 PLAYER_COOKIE_NAME: str = "ol_player_sess"
 DEFAULT_SESSION_TTL_SEC: int = 86400
+DEFAULT_ADMIN_SESSION_TTL_SEC: int = 7200
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,8 @@ class PortalSession:
     kind: str  # "admin" | "player"
     subject: str
     exp: int
+    jti: str = ""
+    iat: int = 0
 
 
 def _b64_encode(raw: bytes) -> str:
@@ -40,43 +45,74 @@ def _sign(payload_b64: str, *, secret: bytes, domain_prefix: bytes) -> str:
     return _b64_encode(mac)
 
 
+def _same_site_for_kind(kind: str) -> str:
+    return "Strict" if kind == "admin" else "Lax"
+
+
 def issue_session_cookie(
     *,
     kind: str,
     subject: str,
     secret: str,
-    ttl_sec: int = DEFAULT_SESSION_TTL_SEC,
+    ttl_sec: int | None = None,
     now_sec: int | None = None,
+    secure: bool = False,
 ) -> tuple[str, str]:
-    """Issue a signed Set-Cookie header value with HttpOnly and SameSite=Lax."""
+    """Issue a signed Set-Cookie header value with HttpOnly, SameSite, and optional Secure."""
     if kind not in ("admin", "player"):
         raise ValueError(f"Unsupported session kind: {kind!r}")
+    if isinstance(ttl_sec, bool):
+        raise ValueError("ttl_sec must be an int, not bool")
+    if isinstance(now_sec, bool):
+        raise ValueError("now_sec must be an int, not bool")
+    effective_ttl = max(
+        60,
+        ttl_sec
+        if ttl_sec is not None
+        else (DEFAULT_ADMIN_SESSION_TTL_SEC if kind == "admin" else DEFAULT_SESSION_TTL_SEC),
+    )
     cookie_name = ADMIN_COOKIE_NAME if kind == "admin" else PLAYER_COOKIE_NAME
     domain_prefix = b"ol_admin_sess:" if kind == "admin" else b"ol_player_sess:"
-    exp = (now_sec if now_sec is not None else int(time.time())) + max(60, ttl_sec)
-    payload = json.dumps({"k": kind, "s": subject, "e": exp}, separators=(",", ":")).encode("utf-8")
+    iat = now_sec if now_sec is not None else int(time.time())
+    exp = iat + effective_ttl
+    jti = secrets.token_urlsafe(16)
+    payload = json.dumps(
+        {"k": kind, "s": subject, "e": exp, "i": iat, "j": jti},
+        separators=(",", ":"),
+    ).encode("utf-8")
     payload_b64 = _b64_encode(payload)
     sig = _sign(payload_b64, secret=secret.encode("utf-8"), domain_prefix=domain_prefix)
     token = f"{payload_b64}.{sig}"
+    same_site = _same_site_for_kind(kind)
+    secure_attr = "; Secure" if secure else ""
     header_val = (
-        f"{cookie_name}={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age={max(60, ttl_sec)}"
+        f"{cookie_name}={token}; HttpOnly; Path=/; "
+        f"SameSite={same_site}; Max-Age={effective_ttl}{secure_attr}"
     )
     return cookie_name, header_val
 
 
-def clear_session_cookie(kind: str) -> str:
+def clear_session_cookie(kind: str, *, secure: bool = False) -> str:
+    """Return a Set-Cookie header that clears the specified session cookie."""
+    if kind not in ("admin", "player"):
+        raise ValueError(f"Unsupported session kind: {kind!r}")
     cookie_name = ADMIN_COOKIE_NAME if kind == "admin" else PLAYER_COOKIE_NAME
-    return f"{cookie_name}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0"
+    same_site = _same_site_for_kind(kind)
+    secure_attr = "; Secure" if secure else ""
+    return f"{cookie_name}=; HttpOnly; Path=/; SameSite={same_site}; Max-Age=0{secure_attr}"
 
 
 def parse_cookies(cookie_header: str) -> dict[str, str]:
+    """Parse Cookie header keeping only the first occurrence of each cookie name."""
     out: dict[str, str] = {}
     for part in cookie_header.split(";"):
         stripped = part.strip()
         if "=" not in stripped:
             continue
         k, v = stripped.split("=", 1)
-        out[k.strip()] = v.strip()
+        name = k.strip()
+        if name and name not in out:
+            out[name] = v.strip()
     return out
 
 
@@ -86,9 +122,12 @@ def verify_session_cookie(
     expected_kind: str,
     secret: str,
     now_sec: int | None = None,
+    revoked_jtis: Collection[str] | None = None,
 ) -> PortalSession | None:
-    """Verify ONLY the matching cookie name and domain-separated signature."""
+    """Verify ONLY the matching cookie name, domain-separated signature, expiry, and revocation."""
     if expected_kind not in ("admin", "player"):
+        return None
+    if isinstance(now_sec, bool):
         return None
     cookie_name = ADMIN_COOKIE_NAME if expected_kind == "admin" else PLAYER_COOKIE_NAME
     domain_prefix = b"ol_admin_sess:" if expected_kind == "admin" else b"ol_player_sess:"
@@ -97,6 +136,8 @@ def verify_session_cookie(
     if "." not in raw_token:
         return None
     payload_b64, provided_sig = raw_token.split(".", 1)
+    if not payload_b64.isascii() or not provided_sig.isascii():
+        return None
     expected_sig = _sign(payload_b64, secret=secret.encode("utf-8"), domain_prefix=domain_prefix)
     if not hmac.compare_digest(provided_sig, expected_sig):
         return None
@@ -116,9 +157,25 @@ def verify_session_cookie(
         return None
     subject = claims.get("s")
     exp = claims.get("e")
-    if not isinstance(subject, str) or not subject or not isinstance(exp, int):
+    if (
+        not isinstance(subject, str)
+        or not subject
+        or not isinstance(exp, int)
+        or isinstance(exp, bool)
+    ):
         return None
     cur_sec = now_sec if now_sec is not None else int(time.time())
-    if exp < cur_sec:
+    if exp <= cur_sec:
         return None
-    return PortalSession(kind=expected_kind, subject=subject, exp=exp)
+
+    raw_jti = claims.get("j", "")
+    if not isinstance(raw_jti, str):
+        return None
+    if revoked_jtis is not None and raw_jti and raw_jti in revoked_jtis:
+        return None
+
+    raw_iat = claims.get("i", 0)
+    if not isinstance(raw_iat, int) or isinstance(raw_iat, bool):
+        return None
+
+    return PortalSession(kind=expected_kind, subject=subject, exp=exp, jti=raw_jti, iat=raw_iat)

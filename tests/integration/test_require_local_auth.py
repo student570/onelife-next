@@ -165,8 +165,8 @@ def test_require_local_auth_rejects_invalid_and_accepts_valid(tmp_path: Path) ->
                     ("unknown@test.local", "ANY_KEY", "auth_failed"),
                     ("player1@test.local", "", "auth_failed"),
                     ("player1@test.local", "WRONG_KEY", "auth_failed"),
-                    ("pending@test.local", "PENDING_KEY_123", "account_inactive"),
-                    ("banned@test.local", "BANNED_KEY_123", "account_banned"),
+                    ("pending@test.local", "PENDING_KEY_123", "auth_failed"),
+                    ("banned@test.local", "BANNED_KEY_123", "auth_failed"),
                 ]
                 for identifier, key, expected_code in cases:
                     bot = HeadlessBot("127.0.0.1", ws_port)
@@ -230,8 +230,11 @@ def test_cli_parses_require_local_auth(tmp_path: Path, monkeypatch: pytest.Monke
         async def run(self) -> None:
             return None
 
+    def _noop_logging(**_kw: object) -> None:
+        return None
+
     monkeypatch.setattr(server_cli, "ServerRuntime", _FakeRuntime)
-    monkeypatch.setattr(server_cli, "configure_logging", lambda: None)
+    monkeypatch.setattr(server_cli, "configure_logging", _noop_logging)
 
     rc = server_cli.main(
         [
@@ -239,6 +242,8 @@ def test_cli_parses_require_local_auth(tmp_path: Path, monkeypatch: pytest.Monke
             str(tmp_path / "world.msgpack"),
             "--db",
             str(tmp_path / "world.sqlite"),
+            "--accounts-tsv",
+            str(tmp_path / "accounts.tsv"),
             "--require-local-auth",
         ]
     )

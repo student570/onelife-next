@@ -246,9 +246,9 @@ def test_same_tick_multislot_and_main_tile_restretch_no_miskill() -> None:
         changed_tiles_by_chunk=changed,
         decay_events=events,
     )
-    # Main tile ran first (restretched 0ms -> 5_001), so stale 5_000 slot timer is skipped!
+    # Main tile ran first (offset==0 preserved), and due slot item decays on schedule
     assert grid2.get_tile(0, 0).object_id == 11
-    assert grid2.get_tile(0, 0).contained_ids == (20,)
+    assert grid2.get_tile(0, 0).contained_ids == ()
 
 
 def test_evaporation_guards_use_transform_and_metadata_preservation(tmp_path: Path) -> None:

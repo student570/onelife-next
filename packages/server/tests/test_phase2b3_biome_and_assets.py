@@ -11,7 +11,7 @@ from onelife_server.world.biome_gen import generate_chunk_if_absent, get_biome
 from onelife_server.world.chunk_grid import ChunkGrid, TileState
 from onelife_server.world.tick_engine import TickEngine
 
-DATA7_DIR = Path(__file__).resolve().parents[4] / "OneLifeData7"
+DATA7_DIR = Path(__file__).resolve().parents[3] / "OneLifeData7"
 
 
 def _obj(oid: int, name: str, **kw: object) -> ServerObjectDef:

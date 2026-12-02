@@ -37,6 +37,7 @@ from onelife_schema.version import (
     CLIENT_ANIMATIONS_SCHEMA_VERSION,
     CLIENT_CATALOG_SCHEMA_VERSION,
     SERVER_WORLD_SCHEMA_VERSION,
+    assert_int64_recursive,
 )
 
 from onelife_asset_compiler.expanders.object_expander import compute_use_dummy_hidden_layers
@@ -48,17 +49,6 @@ def _sha256_file(path: Path) -> str:
         while chunk := fh.read(65536):
             h.update(chunk)
     return h.hexdigest()
-
-
-def load_content_settings(data_dir: Path) -> dict[str, str]:
-    """Load all `.ini` files from `OneLifeData7/contentSettings/` into a flat dict."""
-    cs_dir = data_dir / "contentSettings"
-    if not cs_dir.is_dir():
-        return {}
-    out: dict[str, str] = {}
-    for p in sorted(cs_dir.glob("*.ini")):
-        out[p.stem] = p.read_text(encoding="utf-8", errors="replace").strip()
-    return out
 
 
 def _to_server_object(obj: ObjectDef) -> ServerObjectDef:
@@ -164,6 +154,10 @@ def _split_client_objects(
                 r_value=obj.r_value,
                 blocks_walking=obj.tags.blocks_walking,
                 side_access=obj.tags.side_access,
+                head_indices=obj.head_indices,
+                body_indices=obj.body_indices,
+                back_foot_indices=obj.back_foot_indices,
+                front_foot_indices=obj.front_foot_indices,
             )
 
     for oid, obj in sorted(objects.items()):
@@ -206,8 +200,14 @@ def _write_sqlite_catalog(
     transitions: tuple[TransitionRule, ...],
     i18n: I18nBundle,
 ) -> None:
-    if sqlite_path.exists():
-        sqlite_path.unlink()
+    for candidate in (
+        sqlite_path,
+        Path(f"{sqlite_path}-wal"),
+        Path(f"{sqlite_path}-shm"),
+    ):
+        if candidate.exists():
+            candidate.unlink()
+
     conn = sqlite3.connect(sqlite_path)
     try:
         conn.executescript(
@@ -256,7 +256,7 @@ def _write_sqlite_catalog(
                     1 if o.is_variable_dummy else 0,
                     o.tags.raw_description,
                 )
-                for o in objects.values()
+                for _, o in sorted(objects.items())
             ],
         )
         conn.executemany(
@@ -278,8 +278,35 @@ def _write_sqlite_catalog(
             ],
         )
         conn.commit()
+        conn.execute("VACUUM")
     finally:
         conn.close()
+
+
+def _collect_built_artifact_rels(
+    out_dir: Path,
+    atlas_pages: tuple[str, ...],
+    ground_textures: dict[str, str],
+    sounds: dict[int, SoundAsset],
+) -> list[str]:
+    rels: set[str] = {
+        "server_world.msgpack",
+        "client_catalog.msgpack",
+        "client_animations.msgpack",
+        "world_data.sqlite",
+    }
+    rels.update(atlas_pages)
+    rels.update(ground_textures.values())
+    rels.update(s.rel_path for s in sounds.values() if s.rel_path)
+
+    for sub in ("audio/music", "ui"):
+        sub_dir = out_dir / sub
+        if sub_dir.is_dir():
+            for p in sub_dir.rglob("*"):
+                if p.is_file():
+                    rels.add(p.relative_to(out_dir).as_posix())
+
+    return sorted(rel for rel in rels if (out_dir / rel).is_file())
 
 
 def write_compiled_bundle(
@@ -301,6 +328,7 @@ def write_compiled_bundle(
     sounds: dict[int, SoundAsset],
     i18n: I18nBundle,
     quirks_applied: int,
+    content_settings: dict[str, str] | None = None,
 ) -> SplitAssetManifest:
     """Serialize 3 consumer-isolated MessagePack bundles, SQLite catalog, and manifest.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -308,38 +336,67 @@ def write_compiled_bundle(
     if old_mono.exists():
         old_mono.unlink()
 
+    sorted_sprites = dict(sorted(sprites.items()))
+    sorted_objects = dict(sorted(objects.items()))
+    sorted_categories = dict(sorted(categories.items()))
+    sorted_transitions = tuple(
+        sorted(
+            transitions,
+            key=lambda t: (t.actor, t.target, t.last_use_actor, t.last_use_target),
+        )
+    )
+    sorted_animations = tuple(
+        sorted(animations, key=lambda a: (a.object_id, a.anim_type, a.extra_index))
+    )
+    sorted_atlas_entries = dict(sorted(atlas_entries.items()))
+    sorted_ground_textures = dict(sorted(ground_textures.items()))
+    sorted_ground_heat = dict(sorted(ground_heat.items()))
+    sorted_sounds = dict(sorted(sounds.items()))
+    sorted_content_settings = dict(sorted((content_settings or {}).items()))
+    sorted_i18n = I18nBundle(
+        english_ui=dict(sorted(i18n.english_ui.items())),
+        chinese_ui=dict(sorted(i18n.chinese_ui.items())),
+        objects_chinese=dict(sorted(i18n.objects_chinese.items())),
+    )
+
     sqlite_path = out_dir / "world_data.sqlite"
-    _write_sqlite_catalog(sqlite_path, objects, transitions, i18n)
+    _write_sqlite_catalog(sqlite_path, sorted_objects, sorted_transitions, sorted_i18n)
 
     # 1. server_world.msgpack (gameplay-only)
     server_bundle = ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
         data_version=data_version,
         source_commit=source_commit,
-        objects={oid: _to_server_object(obj) for oid, obj in objects.items()},
-        categories=categories,
-        transitions=transitions,
-        ground_heat=ground_heat,
+        objects={oid: _to_server_object(obj) for oid, obj in sorted_objects.items()},
+        categories=sorted_categories,
+        transitions=sorted_transitions,
+        ground_heat=sorted_ground_heat,
+        content_settings=sorted_content_settings,
     )
+    assert_int64_recursive(server_bundle, "server_world")
     (out_dir / "server_world.msgpack").write_bytes(msgspec.msgpack.encode(server_bundle))
 
     # 2. client_catalog.msgpack (visual metadata + delta dummy inheritance)
-    base_objs, dummy_ovs = _split_client_objects(objects)
-    client_transitions = tuple((t.actor, t.target, t.new_actor, t.new_target) for t in transitions)
+    base_objs, dummy_ovs = _split_client_objects(sorted_objects)
+    client_transitions = tuple(
+        (t.actor, t.target, t.new_actor, t.new_target) for t in sorted_transitions
+    )
     client_catalog = ClientCatalogBundle(
         schema_version=CLIENT_CATALOG_SCHEMA_VERSION,
         data_version=data_version,
         source_commit=source_commit,
-        sprites=sprites,
+        sprites=sorted_sprites,
         base_objects=base_objs,
         dummy_overrides=dummy_ovs,
-        atlas_entries=atlas_entries,
+        atlas_entries=sorted_atlas_entries,
         atlas_pages=atlas_pages,
-        ground_textures=ground_textures,
-        sounds=sounds,
-        i18n=i18n,
+        ground_textures=sorted_ground_textures,
+        sounds=sorted_sounds,
+        i18n=sorted_i18n,
         transitions=client_transitions,
+        content_settings=sorted_content_settings,
     )
+    assert_int64_recursive(client_catalog, "client_catalog")
     (out_dir / "client_catalog.msgpack").write_bytes(msgspec.msgpack.encode(client_catalog))
 
     # 3. client_animations.msgpack (compact numeric animation tracks)
@@ -354,7 +411,7 @@ def write_compiled_bundle(
             sprite_tracks=tuple(pack_animation_track(t) for t in a.sprite_tracks),
             slot_tracks=tuple(pack_animation_track(t) for t in a.slot_tracks),
         )
-        for a in animations
+        for a in sorted_animations
     )
     client_anims = ClientAnimationsBundle(
         schema_version=CLIENT_ANIMATIONS_SCHEMA_VERSION,
@@ -363,6 +420,7 @@ def write_compiled_bundle(
         track_field_order=ANIM_TRACK_FIELD_ORDER,
         animations=compact_anims,
     )
+    assert_int64_recursive(client_anims, "client_animations")
     (out_dir / "client_animations.msgpack").write_bytes(msgspec.msgpack.encode(client_anims))
 
     # Build per-artifact manifest entries with explicit schema versions & dependencies
@@ -371,18 +429,37 @@ def write_compiled_bundle(
         "client_catalog.msgpack": CLIENT_CATALOG_SCHEMA_VERSION,
         "client_animations.msgpack": CLIENT_ANIMATIONS_SCHEMA_VERSION,
     }
+    sound_deps = tuple(
+        sorted(
+            s.rel_path
+            for s in sorted_sounds.values()
+            if s.rel_path and (out_dir / s.rel_path).is_file()
+        )
+    )
+    extra_client_deps: list[str] = []
+    for sub in ("audio/music", "ui"):
+        sub_dir = out_dir / sub
+        if sub_dir.is_dir():
+            for p in sorted(sub_dir.rglob("*")):
+                if p.is_file():
+                    extra_client_deps.append(p.relative_to(out_dir).as_posix())
     dependencies: dict[str, tuple[str, ...]] = {
         "server_world.msgpack": (),
-        "client_catalog.msgpack": tuple(atlas_pages) + tuple(sorted(ground_textures.values())),
+        "client_catalog.msgpack": (
+            tuple(atlas_pages)
+            + tuple(sorted(sorted_ground_textures.values()))
+            + sound_deps
+            + tuple(sorted(extra_client_deps))
+        ),
         "client_animations.msgpack": ("client_catalog.msgpack",),
         "world_data.sqlite": (),
     }
 
     artifacts: dict[str, ArtifactEntry] = {}
-    for path in sorted(p for p in out_dir.rglob("*") if p.is_file()):
-        rel = path.relative_to(out_dir).as_posix()
-        if rel in {"manifest.json", "compile_report.json"}:
-            continue
+    for rel in _collect_built_artifact_rels(
+        out_dir, atlas_pages, sorted_ground_textures, sorted_sounds
+    ):
+        path = out_dir / rel
         artifacts[rel] = ArtifactEntry(
             rel_path=rel,
             sha256=_sha256_file(path),
@@ -397,18 +474,18 @@ def write_compiled_bundle(
         data_version=data_version,
         source_commit=source_commit,
         counts={
-            "sprites": len(sprites),
+            "sprites": len(sorted_sprites),
             "authored_objects": authored_object_count,
-            "expanded_objects": len(objects),
+            "expanded_objects": len(sorted_objects),
             "base_client_objects": len(base_objs),
             "dummy_client_overrides": len(dummy_ovs),
-            "categories": len(categories),
+            "categories": len(sorted_categories),
             "authored_transitions": authored_transition_count,
-            "expanded_transitions": len(transitions),
-            "animations": len(animations),
+            "expanded_transitions": len(sorted_transitions),
+            "animations": len(sorted_animations),
             "atlas_pages": len(atlas_pages),
-            "ground_textures": len(ground_textures),
-            "sounds": len(sounds),
+            "ground_textures": len(sorted_ground_textures),
+            "sounds": len(sorted_sounds),
         },
         quirks_applied=quirks_applied,
         artifacts=artifacts,

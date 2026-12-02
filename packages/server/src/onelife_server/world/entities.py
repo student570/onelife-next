@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from onelife_schema import EntityDelta, RoleLevel
 
+from onelife_server.core.social import SOUL_REVEAL_AGE
 from onelife_server.world.chunk_grid import ChunkCoord
 
 DEFAULT_PLAYER_OBJECT_ID: int = 19
@@ -29,11 +30,13 @@ class PlayerEntity:
     held_contained_etas_ms: tuple[int, ...] = ()
     held_decay_eta_ms: int = 0
     held_decay_time_stretch: float = 1.0
+    held_metadata_id: int = 0
     mounted_object_id: int = 0
     mounted_contained_ids: tuple[int, ...] = ()
     mounted_contained_etas_ms: tuple[int, ...] = ()
     mounted_decay_eta_ms: int = 0
     mounted_metadata_id: int = 0
+    mounted_decay_time_stretch: float = 1.0
     speed_mult: float = 1.0
     last_move_ms: int = 0
     move_budget_tiles: float = 8.0
@@ -47,6 +50,7 @@ class PlayerEntity:
     eaten_food_ids: set[int] = field(default_factory=set)
     last_ate_id: int = 0
     craving_id: int = 0
+    satisfied_craving_pending: bool = False
     home_x: int = 0
     home_y: int = 0
     has_home: bool = False
@@ -54,6 +58,7 @@ class PlayerEntity:
     hunger_acc_sec: float = 0.0
     starving_since_ms: int = 0
     clothing_slots: dict[str, int] = field(default_factory=dict)
+    clothing_decay_etas_ms: dict[str, int] = field(default_factory=dict)
     is_eve: bool = True
     mother_entity_id: int | None = None
     mother_name: str = ""
@@ -87,8 +92,39 @@ class PlayerEntity:
     last_sent_home: tuple[int, int, bool] = (0, 0, False)
     last_sent_bleeding: bool = False
     last_sent_dying: bool = False
+    env_cache_x: int = 0
+    env_cache_y: int = 0
+    env_cache_ms: int = -1
+    env_cache_indoors: bool = False
+    env_cache_indoor_r: float = 0.0
+    env_cache_ground_heat: float = 0.0
+    env_cache_nearby_heat: float = 0.0
 
-    def to_delta(self) -> EntityDelta:
+    def reset_sync_caches(self) -> None:
+        """Clear visibility and stats throttling caches on session detach/reattach."""
+        self.visible_entity_ids.clear()
+        self.last_stats_sent_ms = 0
+        self.last_sent_food = -1
+        self.last_sent_age_int = -1
+        self.last_sent_yum = -1
+        self.last_sent_temp_q = -1
+        self.last_sent_craving = -1
+        self.last_sent_home = (0, 0, False)
+        self.last_sent_bleeding = False
+        self.last_sent_dying = False
+        self.env_cache_ms = -1
+
+    def to_delta(self, *, now_ms: int | None = None) -> EntityDelta:
+        is_bleeding = (
+            (self.bleed_lethal_at_ms > 0 or self.bleeding_until_ms > now_ms)
+            if now_ms is not None
+            else (self.bleed_lethal_at_ms > 0 or self.bleeding_until_ms > 0)
+        )
+        active_emote = (
+            self.emote
+            if (now_ms is None or self.emote_until_ms <= 0 or now_ms < self.emote_until_ms)
+            else ""
+        )
         return EntityDelta(
             entity_id=self.entity_id,
             object_id=self.object_id,
@@ -101,12 +137,12 @@ class PlayerEntity:
                 self.clothing_slots[k] for k in CLOTHING_SLOT_ORDER if k in self.clothing_slots
             ),
             name=self.character_name.upper()[:32],
-            soul_id=self.soul_id if self.age >= 18.0 else None,
+            soul_id=self.soul_id if self.age >= SOUL_REVEAL_AGE else None,
             cursed=self.cursed,
             mounted_object_id=self.mounted_object_id,
             held_contained_ids=self.held_contained_ids,
-            bleeding=self.bleeding_until_ms > 0,
-            emote=self.emote,
+            bleeding=is_bleeding,
+            emote=active_emote,
             held_player_id=self.held_player_id,
             carried_by_entity_id=self.carried_by_entity_id,
         )
@@ -144,6 +180,9 @@ class EntityTable:
         soul_id: str | None = None,
         account_email: str = "",
     ) -> PlayerEntity:
+        if session_id > 0 and session_id in self._session_to_entity:
+            old_eid = self._session_to_entity.pop(session_id)
+            self._entities.pop(old_eid, None)
         eid = self._next_entity_id
         self._next_entity_id += 1
         resolved_eve_id = lineage_eve_id if lineage_eve_id > 0 else eid
@@ -168,7 +207,8 @@ class EntityTable:
             account_email=account_email,
         )
         self._entities[eid] = ent
-        self._session_to_entity[session_id] = eid
+        if session_id > 0:
+            self._session_to_entity[session_id] = eid
         return ent
 
     def detach_session(self, session_id: int, now_ms: int) -> PlayerEntity | None:
@@ -181,6 +221,7 @@ class EntityTable:
             ent.session_id = 0
             ent.disconnected_at_ms = now_ms
             ent.aoi_chunks.clear()
+            ent.reset_sync_caches()
         return ent
 
     def reattach_session(self, entity_id: int, new_session_id: int) -> PlayerEntity | None:
@@ -190,15 +231,25 @@ class EntityTable:
             return None
         if ent.session_id > 0:
             self._session_to_entity.pop(ent.session_id, None)
+        if new_session_id > 0 and new_session_id in self._session_to_entity:
+            old_eid = self._session_to_entity.pop(new_session_id)
+            if old_eid != entity_id:
+                self._entities.pop(old_eid, None)
         ent.session_id = new_session_id
         ent.disconnected_at_ms = 0
-        self._session_to_entity[new_session_id] = entity_id
+        ent.aoi_chunks.clear()
+        ent.reset_sync_caches()
+        if new_session_id > 0:
+            self._session_to_entity[new_session_id] = entity_id
         return ent
 
     def find_disconnected_by_account(
         self, *, soul_id: str | None = None, account_email: str = "", identifier: str = ""
     ) -> PlayerEntity | None:
-        """Locate a disconnected player entity eligible for reconnect recovery."""
+        """Locate a disconnected entity eligible for reconnect recovery (authenticated only)."""
+        del identifier  # Guest identifier matching is disabled for security
+        if not soul_id and not account_email:
+            return None
         for ent in self._entities.values():
             if ent.session_id != 0 or ent.disconnected_at_ms <= 0:
                 continue
@@ -210,14 +261,16 @@ class EntityTable:
                 and ent.account_email.lower() == account_email.lower()
             ):
                 return ent
-            if not soul_id and not account_email and identifier and ent.identifier == identifier:
-                return ent
         return None
 
     def remove_entity(self, entity_id: int) -> PlayerEntity | None:
         """Remove an entity directly by entity_id (even when already detached)."""
         ent = self._entities.pop(entity_id, None)
-        if ent is not None and ent.session_id > 0:
+        if (
+            ent is not None
+            and ent.session_id > 0
+            and self._session_to_entity.get(ent.session_id) == entity_id
+        ):
             self._session_to_entity.pop(ent.session_id, None)
         return ent
 

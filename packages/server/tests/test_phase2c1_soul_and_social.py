@@ -213,6 +213,8 @@ def test_social_golden_couple_unrel_clears_golden_and_death_history(tmp_path: Pa
         b, _ = engine.spawn_player_session(2, "bob", soul_id="SoulB")
         a.age, a.max_food, a.food = 50.0, 14, 14
         b.age, b.max_food, b.food = 50.0, 14, 14
+        b.x, b.y = a.x + 1, a.y
+        b.character_name = "bob"
         engine.step_once()
 
         # Invite expires after 31s

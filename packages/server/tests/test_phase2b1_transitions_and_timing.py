@@ -32,7 +32,7 @@ from onelife_server.world.timing_wheel import DecayTimingWheel, compute_decay_du
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[2]
-EXTERNAL_DATA_DIR = REPO_ROOT.parent / "OneLifeData7"
+EXTERNAL_DATA_DIR = REPO_ROOT / "OneLifeData7"
 for _p in (str(REPO_ROOT), str(TESTS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)

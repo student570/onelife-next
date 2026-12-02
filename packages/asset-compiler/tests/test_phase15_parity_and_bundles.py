@@ -47,7 +47,7 @@ from onelife_schema import (
 from onelife_schema.assets import AnimationTrack, I18nBundle
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DATA_DIR = REPO_ROOT.parent / "OneLifeData7"
+DATA_DIR = REPO_ROOT / "OneLifeData7"
 
 
 @pytest.fixture(scope="module")
@@ -57,7 +57,7 @@ def world_data() -> tuple[
     TransitionBank,
 ]:
     if not DATA_DIR.is_dir():
-        pytest.skip("External ../OneLifeData7 not available")
+        pytest.skip("Local OneLifeData7 not available")
     authored_objs, _, obj_err = load_all_objects(DATA_DIR)
     assert not obj_err
     cats, rev_cats, cat_err = load_all_categories(DATA_DIR)

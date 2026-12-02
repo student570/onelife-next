@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+import urllib.parse
 from collections import deque
 from enum import StrEnum
 from pathlib import Path
@@ -14,6 +15,13 @@ import msgspec
 from onelife_server.observability.logging import get_logger
 
 ChunkCoord = tuple[int, int]
+
+_SCHEMA_USER_VERSION: int = 1
+_ALLOWED_CHECKPOINT_MODES: frozenset[str] = frozenset({"PASSIVE", "FULL", "RESTART", "TRUNCATE"})
+_COMMIT_MAX_RETRIES: int = 5
+_SHUTDOWN_CKPT_RETRY_TIMEOUT_SEC: float = 3.0
+_SHUTDOWN_CKPT_RETRY_INTERVAL_SEC: float = 0.2
+_START_READY_TIMEOUT_SEC: float = 30.0
 
 
 class WriterHealth(StrEnum):
@@ -78,6 +86,7 @@ class PersistenceWorker:
 
         self._dirty_lock = threading.Lock()
         self._dirty_chunks: dict[ChunkCoord, bytes] = {}
+        self._inflight_chunks: dict[ChunkCoord, bytes] = {}
         self._dirty_metadata: dict[int, str] = {}
         self._dirty_curses: dict[tuple[str, str], bool] = {}
         self._dirty_world_meta: dict[str, str] = {}
@@ -149,7 +158,15 @@ class PersistenceWorker:
             daemon=False,
         )
         self._thread.start()
-        self._ready_event.wait()
+        if not self._ready_event.wait(timeout=_START_READY_TIMEOUT_SEC):
+            with self._state_lock:
+                self._health = WriterHealth.FAILED
+            with self._append_lock:
+                self._stop_requested = True
+            self._wake_event.set()
+            raise TimeoutError(
+                f"SQLite writer thread did not become ready within {_START_READY_TIMEOUT_SEC}s"
+            )
         if self._startup_error is not None:
             self._thread.join(timeout=5.0)
             raise RuntimeError("SQLite writer failed to start") from self._startup_error
@@ -161,13 +178,16 @@ class PersistenceWorker:
         return dict(self._initial_metadata), list(self._initial_curses)
 
     def load_chunk_on_demand(self, coord: ChunkCoord) -> bytes | None:
-        """Read a single persisted chunk from SQLite (or pending dirty buffer) on demand."""
+        """Read a single persisted chunk from pending/inflight buffers or SQLite on demand."""
         with self._dirty_lock:
             if coord in self._dirty_chunks:
                 return self._dirty_chunks[coord]
+            if coord in self._inflight_chunks:
+                return self._inflight_chunks[coord]
         if not self._db_path.exists():
             return None
-        conn = sqlite3.connect(f"file:{self._db_path}?mode=ro", uri=True)
+        quoted = urllib.parse.quote(self._db_path.resolve().as_posix(), safe="/")
+        conn = sqlite3.connect(f"file:{quoted}?mode=ro", uri=True, timeout=5.0)
         try:
             row = conn.execute(
                 "SELECT payload FROM chunks WHERE cx = ? AND cy = ?",
@@ -227,11 +247,12 @@ class PersistenceWorker:
         return True
 
     def enqueue_critical_event(self, event: AppendEvent) -> bool:
-        """Enqueue a high-priority business event (life/relation/admin) bypassing soft cap."""
+        """Enqueue a high-priority business event (life/relation/admin) up to hard cap 2x."""
         if self.health != WriterHealth.HEALTHY:
             return False
+        hard_limit = self._append_capacity * 2
         with self._append_lock:
-            if self._stop_requested:
+            if self._stop_requested or len(self._append_queue) >= hard_limit:
                 return False
             self._append_queue.append(event)
         self._wake_event.set()
@@ -249,9 +270,14 @@ class PersistenceWorker:
         self._wake_event.set()
 
     def pending_counts(self) -> tuple[int, int]:
-        """Return (dirty_chunks_count, append_events_count)."""
+        """Return (pending_dirty_state_count, append_events_count)."""
         with self._dirty_lock:
-            dirty_n = len(self._dirty_chunks)
+            dirty_n = (
+                len(self._dirty_chunks.keys() | self._inflight_chunks.keys())
+                + len(self._dirty_metadata)
+                + len(self._dirty_curses)
+                + len(self._dirty_world_meta)
+            )
         with self._append_lock:
             append_n = len(self._append_queue)
         return dirty_n, append_n
@@ -286,7 +312,20 @@ class PersistenceWorker:
             self._wake_event.set()
             self._thread.join(timeout=timeout_sec)
             if self._thread.is_alive():
-                raise TimeoutError(f"PersistenceWorker did not exit within {timeout_sec}s")
+                dirty_n, append_n = self.pending_counts()
+                self._log.error(
+                    "sqlite_shutdown_timeout",
+                    timeout_sec=timeout_sec,
+                    remaining_dirty_chunks=dirty_n,
+                    remaining_append_events=append_n,
+                )
+                with self._state_lock:
+                    self._health = WriterHealth.FAILED
+                self._started = False
+                raise TimeoutError(
+                    f"PersistenceWorker did not exit within {timeout_sec}s "
+                    f"(remaining_dirty_chunks={dirty_n}, remaining_append_events={append_n})"
+                )
             self._started = False
 
         with self._state_lock:
@@ -304,45 +343,62 @@ class PersistenceWorker:
         return self.get_stats()
 
     def _open_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self._db_path)
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=5000;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS chunks (
-                cx INTEGER NOT NULL,
-                cy INTEGER NOT NULL,
-                payload BLOB NOT NULL,
-                updated_ms INTEGER NOT NULL,
-                PRIMARY KEY (cx, cy)
-            );
-            CREATE TABLE IF NOT EXISTS append_events (
-                seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                event_type TEXT NOT NULL,
-                ts_ms INTEGER NOT NULL,
-                payload BLOB NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_append_events_type_seq
-                ON append_events(event_type, seq DESC);
-            CREATE TABLE IF NOT EXISTS world_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS metadata_texts (
-                metadata_id INTEGER PRIMARY KEY,
-                text TEXT NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS soul_curses (
-                target_key TEXT NOT NULL,
-                giver_key TEXT NOT NULL,
-                PRIMARY KEY (target_key, giver_key)
-            );
-            """
-        )
-        conn.commit()
-        return conn
+        conn = sqlite3.connect(self._db_path, timeout=5.0)
+        try:
+            mode_row = conn.execute("PRAGMA journal_mode=WAL;").fetchone()
+            if mode_row is None or str(mode_row[0]).lower() != "wal":
+                raise RuntimeError(f"Failed to enable SQLite WAL mode: got {mode_row!r}")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("PRAGMA journal_size_limit=67108864;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+
+            uv_row = conn.execute("PRAGMA user_version;").fetchone()
+            current_uv = int(uv_row[0]) if uv_row is not None else 0
+            if current_uv > _SCHEMA_USER_VERSION:
+                raise RuntimeError(
+                    f"Unsupported SQLite schema user_version={current_uv} > {_SCHEMA_USER_VERSION}"
+                )
+
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS chunks (
+                    cx INTEGER NOT NULL,
+                    cy INTEGER NOT NULL,
+                    payload BLOB NOT NULL,
+                    updated_ms INTEGER NOT NULL,
+                    PRIMARY KEY (cx, cy)
+                );
+                CREATE TABLE IF NOT EXISTS append_events (
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_type TEXT NOT NULL,
+                    ts_ms INTEGER NOT NULL,
+                    payload BLOB NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_append_events_type_seq
+                    ON append_events(event_type, seq DESC);
+                CREATE TABLE IF NOT EXISTS world_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS metadata_texts (
+                    metadata_id INTEGER PRIMARY KEY,
+                    text TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS soul_curses (
+                    target_key TEXT NOT NULL,
+                    giver_key TEXT NOT NULL,
+                    PRIMARY KEY (target_key, giver_key)
+                );
+                """
+            )
+            if current_uv < _SCHEMA_USER_VERSION:
+                conn.execute(f"PRAGMA user_version={_SCHEMA_USER_VERSION};")
+            conn.commit()
+            return conn
+        except BaseException:
+            conn.close()
+            raise
 
     def _drain_pending(
         self,
@@ -356,6 +412,7 @@ class PersistenceWorker:
         with self._dirty_lock:
             chunks = self._dirty_chunks
             self._dirty_chunks = {}
+            self._inflight_chunks = chunks
             metas = self._dirty_metadata
             self._dirty_metadata = {}
             curses = self._dirty_curses
@@ -366,6 +423,10 @@ class PersistenceWorker:
             events = list(self._append_queue)
             self._append_queue.clear()
         return chunks, events, metas, curses, wmeta
+
+    def _clear_inflight_chunks(self) -> None:
+        with self._dirty_lock:
+            self._inflight_chunks = {}
 
     def _commit_transaction(
         self,
@@ -380,58 +441,82 @@ class PersistenceWorker:
         if not chunks and not events and not metas and not curses and not wmeta:
             return False
         now_ms = int(time.time() * 1000)
-        try:
-            with conn:
-                if chunks:
-                    conn.executemany(
-                        """
-                        INSERT INTO chunks(cx, cy, payload, updated_ms)
-                        VALUES (?, ?, ?, ?)
-                        ON CONFLICT(cx, cy) DO UPDATE SET
-                            payload = excluded.payload,
-                            updated_ms = excluded.updated_ms
-                        """,
-                        [(cx, cy, payload, now_ms) for (cx, cy), payload in chunks.items()],
-                    )
-                if events:
-                    conn.executemany(
-                        "INSERT INTO append_events(event_type, ts_ms, payload) VALUES (?, ?, ?)",
-                        [(ev.event_type, ev.ts_ms, ev.payload) for ev in events],
-                    )
-                if metas:
-                    conn.executemany(
-                        "INSERT INTO metadata_texts(metadata_id, text) VALUES (?, ?) "
-                        "ON CONFLICT(metadata_id) DO UPDATE SET text = excluded.text",
-                        list(metas.items()),
-                    )
-                if curses:
-                    adds = [(tk, gk) for (tk, gk), act in curses.items() if act]
-                    dels = [(tk, gk) for (tk, gk), act in curses.items() if not act]
-                    if adds:
+
+        for attempt in range(_COMMIT_MAX_RETRIES):
+            try:
+                with conn:
+                    if chunks:
                         conn.executemany(
-                            "INSERT OR IGNORE INTO soul_curses(target_key, giver_key) "
-                            "VALUES (?, ?)",
-                            adds,
+                            """
+                            INSERT INTO chunks(cx, cy, payload, updated_ms)
+                            VALUES (?, ?, ?, ?)
+                            ON CONFLICT(cx, cy) DO UPDATE SET
+                                payload = excluded.payload,
+                                updated_ms = excluded.updated_ms
+                            """,
+                            [(cx, cy, payload, now_ms) for (cx, cy), payload in chunks.items()],
                         )
-                    if dels:
+                    if events:
                         conn.executemany(
-                            "DELETE FROM soul_curses WHERE target_key = ? AND giver_key = ?",
-                            dels,
+                            "INSERT INTO append_events(event_type, ts_ms, payload) "
+                            "VALUES (?, ?, ?)",
+                            [(ev.event_type, ev.ts_ms, ev.payload) for ev in events],
                         )
-                if wmeta:
-                    conn.executemany(
-                        "INSERT INTO world_meta(key, value) VALUES (?, ?) "
-                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                        list(wmeta.items()),
+                    if metas:
+                        conn.executemany(
+                            "INSERT INTO metadata_texts(metadata_id, text) VALUES (?, ?) "
+                            "ON CONFLICT(metadata_id) DO UPDATE SET text = excluded.text",
+                            list(metas.items()),
+                        )
+                    if curses:
+                        adds = [(tk, gk) for (tk, gk), act in curses.items() if act]
+                        dels = [(tk, gk) for (tk, gk), act in curses.items() if not act]
+                        if adds:
+                            conn.executemany(
+                                "INSERT OR IGNORE INTO soul_curses(target_key, giver_key) "
+                                "VALUES (?, ?)",
+                                adds,
+                            )
+                        if dels:
+                            conn.executemany(
+                                "DELETE FROM soul_curses WHERE target_key = ? AND giver_key = ?",
+                                dels,
+                            )
+                    if wmeta:
+                        conn.executemany(
+                            "INSERT INTO world_meta(key, value) VALUES (?, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            list(wmeta.items()),
+                        )
+                break
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                is_transient = "locked" in msg or "busy" in msg
+                if is_transient and attempt + 1 < _COMMIT_MAX_RETRIES:
+                    backoff = min(0.5, 0.05 * (2**attempt))
+                    self._log.warning(
+                        "sqlite_transaction_retry",
+                        attempt=attempt + 1,
+                        backoff_sec=backoff,
+                        error=str(exc),
                     )
-        except BaseException as exc:
-            self._log.error(
-                "sqlite_transaction_failed",
-                dirty_chunks=len(chunks),
-                append_events=len(events),
-                error=str(exc),
-            )
-            raise
+                    time.sleep(backoff)
+                    continue
+                self._log.error(
+                    "sqlite_transaction_failed",
+                    dirty_chunks=len(chunks),
+                    append_events=len(events),
+                    error=str(exc),
+                )
+                raise
+            except BaseException as exc:
+                self._log.error(
+                    "sqlite_transaction_failed",
+                    dirty_chunks=len(chunks),
+                    append_events=len(events),
+                    error=str(exc),
+                )
+                raise
 
         with self._stats_lock:
             self._batches_committed += 1
@@ -441,6 +526,8 @@ class PersistenceWorker:
 
     def _run_checkpoint(self, conn: sqlite3.Connection, mode: str) -> tuple[int, int, int]:
         """Execute PRAGMA wal_checkpoint and return (busy, log_frames, checkpointed)."""
+        if mode not in _ALLOWED_CHECKPOINT_MODES:
+            raise ValueError(f"Unsupported SQLite checkpoint mode: {mode!r}")
         try:
             row = conn.execute(f"PRAGMA wal_checkpoint({mode});").fetchone()
         except BaseException as exc:
@@ -449,6 +536,14 @@ class PersistenceWorker:
         if row is None or len(row) < 3:
             raise RuntimeError(f"Unexpected wal_checkpoint({mode}) result: {row!r}")
         busy, log_frames, checkpointed = int(row[0]), int(row[1]), int(row[2])
+        if busy != 0:
+            self._log.warning(
+                "sqlite_checkpoint_busy",
+                mode=mode,
+                busy=busy,
+                log_frames=log_frames,
+                checkpointed=checkpointed,
+            )
         with self._stats_lock:
             self._checkpoint_runs += 1
         return busy, log_frames, checkpointed
@@ -462,8 +557,17 @@ class PersistenceWorker:
         curses: dict[tuple[str, str], bool] | None = None,
         wmeta: dict[str, str] | None = None,
     ) -> None:
-        if self._commit_transaction(conn, chunks, events, metas, curses, wmeta):
-            self._run_checkpoint(conn, "PASSIVE")
+        should_ckpt = self._commit_transaction(conn, chunks, events, metas, curses, wmeta)
+        self._clear_inflight_chunks()
+        if should_ckpt:
+            try:
+                self._run_checkpoint(conn, "PASSIVE")
+            except sqlite3.OperationalError as exc:
+                msg = str(exc).lower()
+                if "locked" in msg or "busy" in msg:
+                    self._log.warning("sqlite_periodic_checkpoint_deferred", error=str(exc))
+                else:
+                    raise
 
     def _worker_main(self) -> None:
         conn: sqlite3.Connection | None = None
@@ -496,6 +600,8 @@ class PersistenceWorker:
                 chunks, events, metas, curses, wmeta = self._drain_pending()
                 if chunks or events or metas or curses or wmeta:
                     self._commit_batch(conn, chunks, events, metas, curses, wmeta)
+                else:
+                    self._clear_inflight_chunks()
 
                 with self._append_lock:
                     stopping = self._stop_requested
@@ -515,12 +621,36 @@ class PersistenceWorker:
                             and not rem_curses
                             and not rem_wm
                         ):
+                            self._clear_inflight_chunks()
                             break
                         self._commit_batch(
                             conn, rem_chunks, rem_events, rem_metas, rem_curses, rem_wm
                         )
 
-                    busy, log_frames, checkpointed = self._run_checkpoint(conn, "TRUNCATE")
+                    ckpt_deadline = time.monotonic() + _SHUTDOWN_CKPT_RETRY_TIMEOUT_SEC
+                    busy, log_frames, checkpointed = 1, -1, -1
+                    while True:
+                        try:
+                            busy, log_frames, checkpointed = self._run_checkpoint(conn, "TRUNCATE")
+                        except sqlite3.OperationalError as exc:
+                            msg = str(exc).lower()
+                            if (
+                                "locked" in msg or "busy" in msg
+                            ) and time.monotonic() < ckpt_deadline:
+                                time.sleep(_SHUTDOWN_CKPT_RETRY_INTERVAL_SEC)
+                                continue
+                            raise
+                        if (
+                            busy == 0
+                            and log_frames >= 0
+                            and checkpointed >= 0
+                            and log_frames == checkpointed
+                        ):
+                            break
+                        if time.monotonic() >= ckpt_deadline:
+                            break
+                        time.sleep(_SHUTDOWN_CKPT_RETRY_INTERVAL_SEC)
+
                     if (
                         busy != 0
                         or log_frames < 0

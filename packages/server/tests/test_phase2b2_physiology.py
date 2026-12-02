@@ -120,28 +120,36 @@ def test_eat_and_yum_chain_bonus() -> None:
     potato = _food_obj(1148, "Potato", 12)
     popcorn = _food_obj(1121, "Popcorn", 1)
 
-    # First distinct food: yummy, chain size 1 => +0 YUM bonus
+    # First distinct food: yummy, chain 0 => +0 YUM bonus
     r1 = evaluate_eat(corn, current_food=2, max_food=20, yum_bonus=0, eaten_food_ids=frozenset())
-    assert r1.ate is True and r1.was_yummy is True
-    assert r1.new_food == 8 and r1.new_yum_bonus == 0
+    assert r1.ate is True and r1.was_yummy is True and r1.was_meh is False
+    assert r1.new_food == 8 and r1.new_yum_bonus == 0 and r1.new_yum_chain == 0
 
-    # Repeat same food: NOT yummy => +0 YUM bonus
+    # Repeat same food: Meh penalty (-1 food, min 1) + chain reset
     r2 = evaluate_eat(
         corn, current_food=8, max_food=20, yum_bonus=0, eaten_food_ids=r1.new_eaten_food_ids
     )
-    assert r2.was_yummy is False and r2.new_food == 14 and r2.new_yum_bonus == 0
+    assert r2.was_yummy is False and r2.was_meh is True
+    assert r2.new_food == 13 and r2.new_yum_bonus == 0 and r2.new_yum_chain == 0
 
-    # Second distinct food: yummy, chain size 2 => +1 YUM bonus
+    # Second distinct food: yummy, linear +1 YUM bonus (chain 1)
     r3 = evaluate_eat(
         potato, current_food=5, max_food=20, yum_bonus=0, eaten_food_ids=r2.new_eaten_food_ids
     )
-    assert r3.was_yummy is True and r3.new_food == 17 and r3.new_yum_bonus == 1
+    assert r3.was_yummy is True and r3.was_meh is False
+    assert r3.new_food == 17 and r3.new_yum_bonus == 1 and r3.new_yum_chain == 1
 
-    # Third distinct food: yummy, chain size 3 => +2 YUM bonus (total 3)
+    # Third distinct food: yummy, linear +1 YUM bonus (total 2, chain 2)
     r4 = evaluate_eat(
-        popcorn, current_food=17, max_food=20, yum_bonus=1, eaten_food_ids=r3.new_eaten_food_ids
+        popcorn,
+        current_food=17,
+        max_food=20,
+        yum_bonus=1,
+        eaten_food_ids=r3.new_eaten_food_ids,
+        yum_chain=r3.new_yum_chain,
     )
-    assert r4.was_yummy is True and r4.new_food == 18 and r4.new_yum_bonus == 3
+    assert r4.was_yummy is True and r4.was_meh is False
+    assert r4.new_food == 18 and r4.new_yum_bonus == 2 and r4.new_yum_chain == 2
 
 
 def test_step_physiology_yum_buffer_starvation_and_old_age() -> None:

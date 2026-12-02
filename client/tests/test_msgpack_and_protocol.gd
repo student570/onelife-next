@@ -52,6 +52,9 @@ func _run_all() -> bool:
 		elif typeof(s) != TYPE_ARRAY:
 			if not _assert_true(dec.value == s, "value mismatch for " + str(s)):
 				return false
+		else:
+			if not _assert_true(dec.value is Array and str(dec.value) == str(s), "array value mismatch for " + str(s)):
+				return false
 
 	# 2. Structured errors on malformed & malicious buffers
 	if not _assert_true(not MsgPack.decode(PackedByteArray()).ok, "empty should fail"):
@@ -83,7 +86,7 @@ func _run_all() -> bool:
 		elif args[i] == "--out-dir":
 			out_dir = args[i + 1]
 
-	DirAccess.make_dir_recursive_absolute(out_dir)
+	var _mk_err: Error = DirAccess.make_dir_recursive_absolute(out_dir)
 	var da: DirAccess = DirAccess.open(fixtures_dir)
 	if not _assert_true(da != null, "cannot open fixtures_dir: " + fixtures_dir):
 		return false
@@ -108,6 +111,8 @@ func _run_all() -> bool:
 		if not _assert_true(re_enc.ok, "re-encode failed: " + fname):
 			return false
 		var f: FileAccess = FileAccess.open(out_dir.path_join(fname), FileAccess.WRITE)
+		if not _assert_true(f != null, "cannot open output file: " + fname):
+			return false
 		f.store_buffer(re_enc.bytes)
 		f.close()
 		count += 1

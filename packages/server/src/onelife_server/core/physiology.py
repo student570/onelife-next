@@ -10,6 +10,7 @@ Strictly pure functions (zero I/O, zero mutable state), matching `../OneLife/ser
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 import msgspec
@@ -44,6 +45,8 @@ class EatOutcome(msgspec.Struct, frozen=True):
     was_yummy: bool
     new_eaten_food_ids: frozenset[int]
     satisfied_craving: bool = False
+    new_yum_chain: int = 0
+    was_meh: bool = False
 
 
 class PhysiologyStepOutcome(msgspec.Struct, frozen=True):
@@ -59,6 +62,10 @@ class PhysiologyStepOutcome(msgspec.Struct, frozen=True):
     new_starving_since_ms: int = 0
 
 
+def _finite_or(val: float, default: float) -> float:
+    return val if math.isfinite(val) else default
+
+
 def advance_age(
     age: float,
     dt_sec: float,
@@ -66,15 +73,19 @@ def advance_age(
     seconds_per_year: float = SECONDS_PER_YEAR,
 ) -> float:
     """Advance player age (`../OneLife/server/server.cpp:4170, 4218-4267`)."""
-    if dt_sec <= 0.0:
-        return min(FORCE_DEATH_AGE, max(0.0, age))
-    rate = 1.0 / max(0.01, seconds_per_year)
-    return min(FORCE_DEATH_AGE, max(0.0, age + dt_sec * rate))
+    safe_age = _finite_or(age, 0.0)
+    safe_dt = _finite_or(dt_sec, 0.0)
+    safe_spy = _finite_or(seconds_per_year, SECONDS_PER_YEAR)
+    if safe_dt <= 0.0:
+        return min(FORCE_DEATH_AGE, max(0.0, safe_age))
+    rate = 1.0 / max(0.01, safe_spy)
+    return min(FORCE_DEATH_AGE, max(0.0, safe_age + safe_dt * rate))
 
 
 def compute_food_capacity(age: float) -> int:
     """Compute max food bars by age (`../OneLife/server/server.cpp:4391-4411`)."""
-    age_years = max(0, round(age))
+    safe_age = _finite_or(age, 0.0)
+    age_years = max(0, int(safe_age))
     if age_years < 44:
         capped = min(age_years, 16)
         return capped + 4
@@ -83,8 +94,8 @@ def compute_food_capacity(age: float) -> int:
 
 def r_combine(ra: float, rb: float) -> float:
     """Combine two thermal insulation R-values (`../OneLife/server/server.cpp:4784`)."""
-    ca = max(0.0, min(1.0, ra))
-    cb = max(0.0, min(1.0, rb))
+    ca = max(0.0, min(1.0, _finite_or(ra, 0.0)))
+    cb = max(0.0, min(1.0, _finite_or(rb, 0.0)))
     return 1.0 - (1.0 - ca) * (1.0 - cb)
 
 
@@ -93,8 +104,9 @@ def compute_clothing_r(clothing_r_values: Mapping[str, float]) -> float:
     clothing_r = 0.0
     for slot_key, r_val in clothing_r_values.items():
         weight = CLOTHING_SLOT_WEIGHTS.get(slot_key, 0.0)
-        if weight > 0.0 and r_val > 0.0:
-            clothing_r += weight * max(0.0, min(1.0, r_val))
+        safe_r = _finite_or(r_val, 0.0)
+        if weight > 0.0 and safe_r > 0.0:
+            clothing_r += weight * max(0.0, min(1.0, safe_r))
     return r_combine(R_AIR, min(1.0, clothing_r))
 
 
@@ -103,15 +115,24 @@ def compute_temperature(
     nearby_heat: float,
     clothing_r: float,
 ) -> float:
-    """Compute insulated player temperature in `[0.0, 1.0]` (`0.5` = comfortable)."""
-    ambient = max(0.0, min(1.0, 0.5 + ground_heat * 0.25 + nearby_heat))
-    insulation = max(0.0, min(1.0, clothing_r))
-    return max(0.0, min(1.0, 0.5 + (ambient - 0.5) * (1.0 - insulation)))
+    """Compute insulated player temperature in `[0.0, 1.0]` (`0.5` = comfortable).
+
+    Insulation warms the player in cold environments (`ambient < 0.5`) and retains heat
+    rather than cooling in hot environments (`ambient > 0.5`).
+    """
+    safe_gh = _finite_or(ground_heat, 0.0)
+    safe_nh = _finite_or(nearby_heat, 0.0)
+    ambient = max(0.0, min(1.0, 0.5 + safe_gh * 0.25 + safe_nh))
+    insulation = max(0.0, min(1.0, _finite_or(clothing_r, R_AIR)))
+    if ambient <= 0.5:
+        return max(0.0, min(1.0, 0.5 + (ambient - 0.5) * (1.0 - insulation)))
+    return max(0.0, min(1.0, ambient + (ambient - 0.5) * insulation * 0.5))
 
 
 def compute_hunger_rate_multiplier(temperature: float) -> float:
     """Compute hunger drain multiplier from temperature deviation around `0.5`."""
-    return 1.0 + 3.0 * abs(temperature - 0.5)
+    safe_t = max(0.0, min(1.0, _finite_or(temperature, 0.5)))
+    return 1.0 + 3.0 * abs(safe_t - 0.5)
 
 
 def canonical_yum_food_id(food_obj: ServerObjectDef) -> int:
@@ -132,12 +153,15 @@ def evaluate_eat(
     eaten_food_ids: frozenset[int],
     yum_bonus_cap: int = -1,
     craving_id: int = 0,
+    yum_chain: int = 0,
 ) -> EatOutcome:
     """Evaluate eating `food_obj` (`../OneLife/server/server.cpp:208, 8229-8320, 28878`).
 
     - Rejects eating when `current_food >= max_food` (`server.cpp:28878`).
     - Normalizes `yum_parent_id` and `use_dummy_parent` so equivalent foods do not
       re-trigger `+YUM`.
+    - Applies linear `+1` YUM bonus per subsequent distinct food (capped at 100 / `yum_bonus_cap`)
+      and Meh penalty (`max(1, food_value - 1)`) + chain reset on repeated foods.
     - Grants extra `+YUM` bonus when satisfying the player's current `craving_id`.
     """
     if food_obj.food_value <= 0 or current_food >= max_food:
@@ -148,23 +172,34 @@ def evaluate_eat(
             was_yummy=False,
             new_eaten_food_ids=eaten_food_ids,
             satisfied_craving=False,
+            new_yum_chain=yum_chain,
+            was_meh=False,
         )
 
     base_food_id = canonical_yum_food_id(food_obj)
     was_yummy = base_food_id not in eaten_food_ids
+    was_meh = not was_yummy
     new_eaten = eaten_food_ids | {base_food_id} if was_yummy else eaten_food_ids
     new_yum = yum_bonus
+    new_yum_chain = yum_chain
     if was_yummy:
-        chain_bonus = max(0, len(new_eaten) - 1)
-        if yum_bonus_cap >= 0:
-            chain_bonus = min(chain_bonus, yum_bonus_cap)
-        new_yum += chain_bonus
+        if eaten_food_ids:
+            new_yum_chain = yum_chain + 1
+            chain_bonus = 1
+            if yum_bonus_cap >= 0:
+                chain_bonus = min(chain_bonus, max(0, yum_bonus_cap - new_yum))
+            new_yum = min(100, new_yum + chain_bonus)
+        else:
+            new_yum_chain = 0
+    else:
+        new_yum_chain = 0
 
     satisfied_craving = craving_id > 0 and (food_obj.id == craving_id or base_food_id == craving_id)
     if satisfied_craving:
-        new_yum += CRAVING_BONUS_YUM
+        new_yum = min(100, new_yum + CRAVING_BONUS_YUM)
 
-    new_food = min(max_food, current_food + food_obj.food_value)
+    food_gain = max(1, food_obj.food_value - 1) if was_meh else food_obj.food_value
+    new_food = min(max_food, current_food + food_gain)
     return EatOutcome(
         ate=True,
         new_food=new_food,
@@ -172,6 +207,8 @@ def evaluate_eat(
         was_yummy=was_yummy,
         new_eaten_food_ids=new_eaten,
         satisfied_craving=satisfied_craving,
+        new_yum_chain=new_yum_chain,
+        was_meh=was_meh,
     )
 
 
@@ -195,26 +232,37 @@ def step_physiology(
     bleed_lethal_at_ms: int = 0,
 ) -> PhysiologyStepOutcome:
     """Advance player age, temperature, hunger, bleeding, and check death conditions."""
-    new_age = advance_age(age, dt_sec, seconds_per_year=seconds_per_year)
+    safe_dt = max(0.0, _finite_or(dt_sec, 0.0))
+    safe_acc = max(0.0, _finite_or(hunger_acc_sec, 0.0))
+    safe_td = _finite_or(temp_delta, 0.0)
+    new_age = advance_age(age, safe_dt, seconds_per_year=seconds_per_year)
     new_max_food = compute_food_capacity(new_age)
     new_temp = max(
-        0.0, min(1.0, compute_temperature(ground_heat, nearby_heat, clothing_r) + temp_delta)
+        0.0, min(1.0, compute_temperature(ground_heat, nearby_heat, clothing_r) + safe_td)
     )
 
-    new_food = min(food, new_max_food)
-    new_yum = yum_bonus
+    new_food = max(0, min(food, new_max_food))
+    new_yum = max(0, yum_bonus)
     hunger_mult = compute_hunger_rate_multiplier(new_temp)
     if bleeding:
         hunger_mult *= 2.0
-    new_acc = hunger_acc_sec + max(0.0, dt_sec) * hunger_mult
-    interval = max(0.1, base_hunger_interval_sec)
+    effective_dt = safe_dt
+    new_acc = safe_acc + effective_dt * hunger_mult
+    interval = max(0.1, _finite_or(base_hunger_interval_sec, BASE_HUNGER_INTERVAL_SEC))
 
-    while new_acc >= interval:
-        new_acc -= interval
-        if new_yum > 0:
-            new_yum -= 1
-        elif new_food > 0:
-            new_food -= 1
+    ticks = int(new_acc // interval)
+    if ticks > 0 and (new_yum > 0 or new_food > 0):
+        total_avail = new_yum + new_food
+        consumed = min(ticks, total_avail)
+        new_acc -= consumed * interval
+        yum_used = min(new_yum, consumed)
+        new_yum -= yum_used
+        new_food -= consumed - yum_used
+
+    overflow_ms = 0.0
+    if new_food <= 0 and new_yum <= 0:
+        overflow_ms = min(effective_dt * 1000.0, (new_acc / hunger_mult) * 1000.0)
+        new_acc = 0.0
 
     new_starving_since = starving_since_ms
     death_reason: str | None = None
@@ -222,13 +270,15 @@ def step_physiology(
         death_reason = "old_age"
     elif bleeding and bleed_lethal_at_ms > 0 and now_ms >= bleed_lethal_at_ms:
         death_reason = "bleeding"
-    elif new_food <= 0:
+    elif new_food <= 0 and new_yum <= 0:
         if starvation_grace_ms <= 0:
             death_reason = "starvation"
         elif new_starving_since <= 0:
-            new_starving_since = now_ms if now_ms > 0 else 1
-            if dt_sec * 1000.0 >= starvation_grace_ms:
+            if overflow_ms >= starvation_grace_ms:
+                new_starving_since = max(1, now_ms - round(overflow_ms)) if now_ms > 0 else 1
                 death_reason = "starvation"
+            else:
+                new_starving_since = max(1, now_ms - round(overflow_ms)) if now_ms > 0 else 1
         elif now_ms - new_starving_since >= starvation_grace_ms:
             death_reason = "starvation"
     else:

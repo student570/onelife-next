@@ -13,6 +13,7 @@ Strictly matches `../OneLife/gameSource/transitionBank.cpp`, `../OneLife/gameSou
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Mapping
 
@@ -66,6 +67,8 @@ def can_pickup_age(
     Does NOT reject `permanent=True` so held permanent transitions (`server.cpp:27165-27167`)
     remain valid.
     """
+    if not math.isfinite(player_age) or player_age < 0.0:
+        return False
     if obj_id <= 0:
         return True
     obj = objects.get(obj_id)
@@ -120,12 +123,25 @@ def pick_from_prob_set(
     if cat is None or not cat.is_probability_set:
         return parent_id
 
+    pairs = list(zip(cat.object_ids, cat.object_weights, strict=False))
+    if not pairs:
+        return 0
+
+    valid_pairs = [(oid, w) for oid, w in pairs if math.isfinite(w) and w > 0.0]
+    total_weight = sum(w for _, w in valid_pairs)
+    if not valid_pairs or not math.isfinite(total_weight) or total_weight <= 0.0:
+        return pairs[-1][0]
+
+    safe_rand = rand_float if math.isfinite(rand_float) else 0.0
+    target = max(0.0, min(1.0, safe_rand)) * total_weight
     weight_sum = 0.0
-    for oid, weight in zip(cat.object_ids, cat.object_weights, strict=True):
+    last_valid_oid = valid_pairs[-1][0]
+    for oid, weight in valid_pairs:
+        last_valid_oid = oid
         weight_sum += weight
-        if weight_sum >= rand_float:
+        if weight_sum >= target:
             return oid
-    return parent_id
+    return last_valid_oid
 
 
 def _lookup_with_last_use_fallback(
@@ -175,11 +191,15 @@ def lookup_transition(
 
     Returns `(rule, is_default_trans)`.
     """
+    if actor_id < -1 or target_id < -1:
+        return None, False
     rule = _lookup_with_last_use_fallback(
         index.by_key, actor_id, target_id, last_use_actor, last_use_target
     )
     if rule is not None:
         return rule, False
+    if actor_id < 0:
+        return None, False
 
     # Generic empty-ground use: (actor, -1) when target_id == 0
     if target_id == 0 and actor_id > 0:
@@ -214,9 +234,28 @@ def lookup_auto_decay(index: TransitionIndex, target_id: int) -> TransitionRule 
     rule = index.by_key.get((-1, target_id, False, False))
     if rule is None:
         return None
-    if rule.auto_decay_seconds != 0 or rule.epoch_auto_decay > 0:
+    if rule.auto_decay_seconds > 0 or rule.epoch_auto_decay > 0:
         return rule
     return None
+
+
+def _meets_min_use_fraction(
+    obj: ServerObjectDef | None,
+    min_fraction: float,
+    objects: Mapping[int, ServerObjectDef],
+) -> bool:
+    if not math.isfinite(min_fraction) or min_fraction <= 0.0 or obj is None:
+        return True
+    if obj.is_use_dummy and obj.use_dummy_parent > 0:
+        parent = objects.get(obj.use_dummy_parent)
+        total_uses = parent.num_uses if parent is not None and parent.num_uses > 0 else obj.num_uses
+        remaining_uses = max(0, obj.use_dummy_index + 1)
+    else:
+        total_uses = obj.num_uses
+        remaining_uses = obj.num_uses
+    if total_uses <= 0:
+        return True
+    return (float(remaining_uses) / float(total_uses)) + 1e-9 >= min_fraction
 
 
 def evaluate_transition(
@@ -231,6 +270,16 @@ def evaluate_transition(
     last_use_target: bool = False,
 ) -> TransitionOutcome:
     """Purely evaluate a transition between `actor_id` and `target_id`."""
+    if not math.isfinite(player_age) or player_age < 0.0:
+        return TransitionOutcome(
+            matched=False,
+            actor_id=actor_id,
+            target_id=target_id,
+            new_actor=actor_id,
+            new_target=target_id,
+            blocked_by_age=True,
+        )
+    actor_obj = world_bundle.objects.get(actor_id) if actor_id > 0 else None
     target_obj = world_bundle.objects.get(target_id) if target_id > 0 else None
     rule, is_default = lookup_transition(
         index,
@@ -249,6 +298,66 @@ def evaluate_transition(
             new_target=target_id,
         )
 
+    if not _meets_min_use_fraction(
+        actor_obj, rule.actor_min_use_fraction, world_bundle.objects
+    ) or not _meets_min_use_fraction(
+        target_obj, rule.target_min_use_fraction, world_bundle.objects
+    ):
+        return TransitionOutcome(
+            matched=False,
+            actor_id=actor_id,
+            target_id=target_id,
+            new_actor=actor_id,
+            new_target=target_id,
+            rule_source_kind=rule.source_kind,
+        )
+
+    # Pre-check deterministic `new_actor == 0` before consuming rng
+    deterministic_new_actor_zero = (is_default and actor_id == 0) or (
+        not is_default
+        and (
+            (rule.actor_change_chance >= 1.0 and rule.new_actor == 0)
+            or (
+                rule.actor_change_chance <= 0.0
+                and (
+                    rule.new_actor_no_change == 0
+                    or (rule.new_actor_no_change < 0 and actor_id == 0)
+                )
+            )
+        )
+    )
+    if (is_default or deterministic_new_actor_zero) and player_age < DEFAULT_ACTION_AGE:
+        return TransitionOutcome(
+            matched=False,
+            actor_id=actor_id,
+            target_id=target_id,
+            new_actor=actor_id,
+            new_target=target_id,
+            blocked_by_age=True,
+            rule_source_kind=rule.source_kind,
+        )
+    if not is_default:
+        det_actor: int | None = None
+        if rule.actor_change_chance >= 1.0:
+            det_actor = rule.new_actor
+        elif rule.actor_change_chance <= 0.0:
+            det_actor = rule.new_actor_no_change if rule.new_actor_no_change >= 0 else actor_id
+        if (
+            det_actor is not None
+            and det_actor > 0
+            and not _is_prob_set(det_actor, world_bundle.categories)
+            and not can_pickup_age(det_actor, player_age, world_bundle.objects)
+        ):
+            return TransitionOutcome(
+                matched=False,
+                actor_id=actor_id,
+                target_id=target_id,
+                new_actor=actor_id,
+                new_target=target_id,
+                blocked_by_age=True,
+                rule_source_kind=rule.source_kind,
+            )
+
     new_actor = actor_id if is_default else rule.new_actor
     new_target = rule.new_target
 
@@ -265,9 +374,9 @@ def evaluate_transition(
     new_target = resolve_prob_set(new_target, world_bundle.categories, rng)
 
     # Age gate (`server.cpp:27486-27490`):
-    # rule.new_actor == 0 requires player_age >= DEFAULT_ACTION_AGE (3.0);
+    # final new_actor == 0 requires player_age >= DEFAULT_ACTION_AGE (3.0);
     # non-default new_actor > 0 requires can_pickup_age(new_actor, player_age).
-    if rule.new_actor == 0 and player_age < DEFAULT_ACTION_AGE:
+    if new_actor == 0 and player_age < DEFAULT_ACTION_AGE:
         return TransitionOutcome(
             matched=False,
             actor_id=actor_id,

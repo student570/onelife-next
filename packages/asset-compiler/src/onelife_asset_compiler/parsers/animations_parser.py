@@ -7,16 +7,16 @@ from pathlib import Path
 
 from onelife_schema.assets import AnimationDef, AnimationSound, AnimationTrack
 
-_OFFSET_RE = re.compile(r"offset=\(([^,]+),([^)]+)\)")
+_OFFSET_RE = re.compile(r"^\s*offset=\(([^,]+),([^)]+)\)\s*$")
 _SPRITE_PARAM_RE = re.compile(
-    r"animParam="
+    r"^\s*animParam="
     r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+"
     r"\(([^,]+),([^)]+)\)\s+"
     r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+"
-    r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)"
+    r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$"
 )
 _SLOT_PARAM_RE = re.compile(
-    r"animParam=(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)"
+    r"^\s*animParam=(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$"
 )
 
 
@@ -25,14 +25,15 @@ def _parse_track(lines: list[str], idx: int, is_slot: bool) -> tuple[AnimationTr
     offset_y = 0.0
     start_pause = 0.0
 
-    if idx < len(lines) and "offset" in lines[idx]:
-        m_off = _OFFSET_RE.search(lines[idx])
-        if m_off is not None:
-            offset_x = float(m_off.group(1))
-            offset_y = float(m_off.group(2))
+    if idx < len(lines) and lines[idx].strip().startswith("offset="):
+        m_off = _OFFSET_RE.match(lines[idx])
+        if m_off is None:
+            raise ValueError(f"Malformed offset line: {lines[idx]!r}")
+        offset_x = float(m_off.group(1))
+        offset_y = float(m_off.group(2))
         idx += 1
 
-    if idx < len(lines) and "startPause" in lines[idx]:
+    if idx < len(lines) and lines[idx].strip().startswith("startPause="):
         start_pause = float(lines[idx].split("=", 1)[1].strip())
         idx += 1
 
@@ -43,7 +44,7 @@ def _parse_track(lines: list[str], idx: int, is_slot: bool) -> tuple[AnimationTr
     idx += 1
 
     if is_slot:
-        m_slot = _SLOT_PARAM_RE.search(line)
+        m_slot = _SLOT_PARAM_RE.match(line)
         if m_slot is not None:
             v = [float(m_slot.group(g)) for g in range(1, 9)]
             return (
@@ -75,7 +76,7 @@ def _parse_track(lines: list[str], idx: int, is_slot: bool) -> tuple[AnimationTr
                 idx,
             )
 
-    m_param = _SPRITE_PARAM_RE.search(line)
+    m_param = _SPRITE_PARAM_RE.match(line)
     if m_param is None:
         raise ValueError(f"Malformed animParam line: {line!r}")
 
@@ -110,7 +111,7 @@ def _parse_track(lines: list[str], idx: int, is_slot: bool) -> tuple[AnimationTr
 
 def parse_animation_txt(text: str) -> AnimationDef:
     """Parse one animations/<id>_<type>.txt file matching animationBank.cpp lines 180-455."""
-    lines = text.split("\n")
+    lines = text.splitlines()
     if len(lines) <= 4:
         raise ValueError("Animation file has <= 4 lines")
 
@@ -133,51 +134,62 @@ def parse_animation_txt(text: str) -> AnimationDef:
     idx += 1
 
     force_zero_start = False
-    if idx < len(lines) and "forceZeroStart=" in lines[idx]:
+    if idx < len(lines) and lines[idx].startswith("forceZeroStart="):
         force_zero_start = int(lines[idx].split("=", 1)[1].strip()) != 0
         idx += 1
 
     num_sounds = 0
-    if idx < len(lines) and "numSounds=" in lines[idx]:
+    if idx < len(lines) and lines[idx].startswith("numSounds="):
         num_sounds = int(lines[idx].split("=", 1)[1].strip())
+        if num_sounds < 0:
+            raise ValueError(f"Negative numSounds={num_sounds} in animation {object_id}")
         idx += 1
 
     sounds: list[AnimationSound] = []
-    for _ in range(num_sounds):
+    for snd_i in range(num_sounds):
         if idx >= len(lines):
-            break
+            raise ValueError(f"Unexpected EOF while parsing soundParam[{snd_i}]")
         line = lines[idx]
         idx += 1
         payload = line[len("soundParam=") :] if line.startswith("soundParam=") else line
         parts = payload.split()
-        if len(parts) >= 6:
-            sounds.append(
-                AnimationSound(
-                    sound_spec=parts[0],
-                    repeat_per_sec=float(parts[1]),
-                    repeat_phase=float(parts[2]),
-                    age_start=float(parts[3]),
-                    age_end=float(parts[4]),
-                    footstep=int(parts[5]),
-                )
+        if len(parts) < 5:
+            raise ValueError(f"Malformed soundParam line (expected >= 5 fields): {line!r}")
+        sounds.append(
+            AnimationSound(
+                sound_spec=parts[0],
+                repeat_per_sec=float(parts[1]),
+                repeat_phase=float(parts[2]),
+                age_start=float(parts[3]),
+                age_end=float(parts[4]),
+                footstep=int(parts[5]) if len(parts) >= 6 else 0,
             )
+        )
 
+    if idx >= len(lines):
+        raise ValueError("Unexpected EOF while reading numSprites")
     num_sprites = int(lines[idx].split("=", 1)[1].strip())
+    if num_sprites < 0:
+        raise ValueError(f"Negative numSprites={num_sprites} in animation {object_id}")
     idx += 1
+    if idx >= len(lines):
+        raise ValueError("Unexpected EOF while reading numSlots")
     num_slots = int(lines[idx].split("=", 1)[1].strip())
+    if num_slots < 0:
+        raise ValueError(f"Negative numSlots={num_slots} in animation {object_id}")
     idx += 1
 
     sprite_tracks: list[AnimationTrack] = []
-    for _ in range(num_sprites):
+    for spr_i in range(num_sprites):
         if idx >= len(lines):
-            break
+            raise ValueError(f"Unexpected EOF while parsing sprite track {spr_i}/{num_sprites}")
         track, idx = _parse_track(lines, idx, is_slot=False)
         sprite_tracks.append(track)
 
     slot_tracks: list[AnimationTrack] = []
-    for _ in range(num_slots):
+    for slot_i in range(num_slots):
         if idx >= len(lines):
-            break
+            raise ValueError(f"Unexpected EOF while parsing slot track {slot_i}/{num_slots}")
         track, idx = _parse_track(lines, idx, is_slot=True)
         slot_tracks.append(track)
 
@@ -199,10 +211,23 @@ def load_all_animations(data_dir: Path) -> tuple[list[AnimationDef], list[str]]:
     anims: list[AnimationDef] = []
     errors: list[str] = []
 
+    if not anim_dir.is_dir():
+        errors.append(f"Missing animations directory: {anim_dir}")
+        return anims, errors
+
+    seen_keys: dict[tuple[int, int, int], str] = {}
     for txt_path in sorted(anim_dir.glob("*.txt")):
         try:
-            anims.append(parse_animation_txt(txt_path.read_text(encoding="utf-8")))
-        except (ValueError, IndexError) as exc:
+            anim = parse_animation_txt(txt_path.read_text(encoding="utf-8"))
+        except (ValueError, IndexError, UnicodeDecodeError, OSError) as exc:
             errors.append(f"Failed to parse animation {txt_path.name}: {exc}")
+            continue
+        key = (anim.object_id, anim.anim_type, anim.extra_index)
+        prev = seen_keys.get(key)
+        if prev is not None:
+            errors.append(f"Duplicate animation key {key} between {prev} and {txt_path.name}")
+            continue
+        seen_keys[key] = txt_path.name
+        anims.append(anim)
 
     return anims, errors

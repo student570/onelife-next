@@ -1,6 +1,8 @@
 [Unit]
 Description=OneLife-Next Authoritative Game Server
 After=network.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -15,15 +17,28 @@ ExecStart=/opt/onelife-next/.venv/bin/onelife-server \
   --ws-port 8005 \
   --admin-host 127.0.0.1 \
   --admin-port 8008 \
-  --admin-token REPLACE_WITH_ADMIN_TOKEN \
+  --admin-token-file /opt/onelife-next/data/admin.token \
   --data-version 441 \
   --require-local-auth
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
+TimeoutStartSec=300
 TimeoutStopSec=30s
+UMask=0077
+LimitNOFILE=65536
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+ReadWritePaths=/opt/onelife-next/data
 
 [Install]
 WantedBy=multi-user.target

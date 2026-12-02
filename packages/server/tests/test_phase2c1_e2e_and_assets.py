@@ -27,7 +27,7 @@ from onelife_schema import (
 )
 from onelife_server.bot import HeadlessBot
 
-DATA7_DIR = Path(__file__).resolve().parents[4] / "OneLifeData7"
+DATA7_DIR = Path(__file__).resolve().parents[3] / "OneLifeData7"
 ONELIFE_DIR = Path(__file__).resolve().parents[4] / "OneLife"
 
 

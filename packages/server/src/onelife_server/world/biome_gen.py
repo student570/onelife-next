@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import math
 import random
+import threading
+import weakref
 
 from onelife_schema import ServerObjectDef, ServerWorldBundle
 
@@ -12,19 +15,31 @@ from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord, ChunkGrid, T
 
 _DEFAULT_BIOMES: tuple[int, ...] = (0, 1, 2, 3, 4)
 
-# Cache `(sorted_by_heat_biomes, candidates_by_biome)` keyed by `id(world_bundle)`.
-# Each candidate entry is `(obj_id, normalized_cumulative_prob, blocks_walking)` for O(1) lookup.
-_BiomeCacheEntry = tuple[tuple[int, ...], dict[int, tuple[tuple[int, float, bool], ...]]]
-_BUNDLE_BIOME_CACHE: dict[int, tuple[ServerWorldBundle, _BiomeCacheEntry]] = {}
+# Cache `(sorted_by_heat_biomes, cdf_by_biome)` per ServerWorldBundle.
+# Each biome entry is `(thresholds, items)` where `items` is `(obj_id, blocks_walking)` for bisect.
+_BiomeCdfEntry = tuple[tuple[float, ...], tuple[tuple[int, bool], ...]]
+_BiomeCacheEntry = tuple[tuple[int, ...], dict[int, _BiomeCdfEntry]]
+_BUNDLE_BIOME_CACHE_LOCK = threading.Lock()
+_BUNDLE_BIOME_CACHE: weakref.WeakKeyDictionary[ServerWorldBundle, _BiomeCacheEntry] = (
+    weakref.WeakKeyDictionary()
+)
+_BUNDLE_BIOME_FALLBACK: dict[int, tuple[ServerWorldBundle, _BiomeCacheEntry]] = {}
 
 
 def _get_biome_cache(world_bundle: ServerWorldBundle | None) -> _BiomeCacheEntry:
     if world_bundle is None:
         return (_DEFAULT_BIOMES, {})
     bid = id(world_bundle)
-    cached = _BUNDLE_BIOME_CACHE.get(bid)
-    if cached is not None and cached[0] is world_bundle:
-        return cached[1]
+    with _BUNDLE_BIOME_CACHE_LOCK:
+        try:
+            cached = _BUNDLE_BIOME_CACHE.get(world_bundle)
+            if cached is not None:
+                return cached
+        except TypeError:
+            fb = _BUNDLE_BIOME_FALLBACK.get(bid)
+            if fb is not None and fb[0] is world_bundle:
+                return fb[1]
+
     if world_bundle.ground_heat:
         available = tuple(
             sorted(
@@ -36,25 +51,32 @@ def _get_biome_cache(world_bundle: ServerWorldBundle | None) -> _BiomeCacheEntry
         available = _DEFAULT_BIOMES
     raw_by_biome: dict[int, list[ServerObjectDef]] = {}
     for obj in world_bundle.objects.values():
-        if obj.map_chance > 0.0 and obj.biomes:
+        if math.isfinite(obj.map_chance) and obj.map_chance > 0.0 and obj.biomes:
             for b in obj.biomes:
                 raw_by_biome.setdefault(b, []).append(obj)
-    cdf_by_biome: dict[int, tuple[tuple[int, float, bool], ...]] = {}
+    cdf_by_biome: dict[int, _BiomeCdfEntry] = {}
     for b, lst in raw_by_biome.items():
         lst.sort(key=lambda o: o.id)
         weights = [o.map_chance * 0.05 for o in lst]
         total = sum(weights)
         scale = 1.0 / total if total > 1.0 else 1.0
         acc = 0.0
-        cdf: list[tuple[int, float, bool]] = []
+        thresholds: list[float] = []
+        items: list[tuple[int, bool]] = []
         for obj, w in zip(lst, weights, strict=True):
             acc += w * scale
-            cdf.append((obj.id, acc, obj.blocks_walking))
-        cdf_by_biome[b] = tuple(cdf)
-    if len(_BUNDLE_BIOME_CACHE) > 64:
-        _BUNDLE_BIOME_CACHE.clear()
+            thresholds.append(acc)
+            items.append((obj.id, obj.blocks_walking))
+        cdf_by_biome[b] = (tuple(thresholds), tuple(items))
+
     entry: _BiomeCacheEntry = (available, cdf_by_biome)
-    _BUNDLE_BIOME_CACHE[bid] = (world_bundle, entry)
+    with _BUNDLE_BIOME_CACHE_LOCK:
+        try:
+            _BUNDLE_BIOME_CACHE[world_bundle] = entry
+        except TypeError:
+            if len(_BUNDLE_BIOME_FALLBACK) >= 32:
+                _BUNDLE_BIOME_FALLBACK.clear()
+            _BUNDLE_BIOME_FALLBACK[bid] = (world_bundle, entry)
     return entry
 
 
@@ -90,7 +112,7 @@ def _region_biome(rx: int, ry: int, world_seed: int, available: tuple[int, ...])
         return available[0]
     # Base multi-octave continuous noise (natural biome blobs ~32-64 tiles wide)
     n_coarse = _value_noise_2d(rx / 2.5, ry / 2.5, world_seed)
-    n_detail = _value_noise_2d(rx / 1.0, ry / 1.0, world_seed ^ 0x9E3779B9)
+    n_detail = _hash_unit(rx, ry, world_seed ^ 0x9E3779B9)
     noise_val = 0.72 * n_coarse + 0.28 * n_detail
     # Gentle north-south latitude climate gradient (north=colder, south=warmer)
     lat_shift = max(-0.22, min(0.22, math.sin(ry / 14.0) * 0.22))
@@ -138,8 +160,11 @@ def generate_chunk_if_absent(
 
     Returns True if newly generated, False if already present (from SQLite or prior visit).
     """
+    if grid.has_chunk(coord) and grid.has_biome_quads(coord):
+        return False
+    quads = get_chunk_biome_quads(coord, world_bundle, world_seed)
     if not grid.has_biome_quads(coord):
-        grid.set_chunk_biome_quads(coord, get_chunk_biome_quads(coord, world_bundle, world_seed))
+        grid.set_chunk_biome_quads(coord, quads)
     if grid.has_chunk(coord):
         return False
 
@@ -151,7 +176,7 @@ def generate_chunk_if_absent(
     cx, cy = coord
     base_x = cx * CHUNK_SIZE
     base_y = cy * CHUNK_SIZE
-    q00, q10, q01, q11 = get_chunk_biome_quads(coord, world_bundle, world_seed)
+    q00, q10, q01, q11 = quads
     quad_biomes = ((q00, q10), (q01, q11))
     seed_bytes = hashlib.blake2b(
         f"{world_seed}:chunk:{cx}:{cy}".encode("ascii"), digest_size=8
@@ -167,20 +192,21 @@ def generate_chunk_if_absent(
             if 0 <= wx <= 6 and 0 <= wy <= 2:
                 continue
             biome = quad_biomes[qy][0 if lx < 16 else 1]
-            cdf = cdf_by_biome.get(biome)
-            if not cdf:
+            cdf_entry = cdf_by_biome.get(biome)
+            if not cdf_entry:
                 continue
+            thresholds, items = cdf_entry
             roll = rng.random()
-            for oid, threshold, blocks_walk in cdf:
-                if roll < threshold:
-                    # Avoid clumping impassable obstacles orthogonally to prevent walled-in spawns
-                    if blocks_walk and any(
-                        (lx + dx, ly + dy) in blocking_placed
-                        for dx, dy in ((-1, 0), (0, -1), (-1, -1))
-                    ):
-                        break
-                    grid.set_tile(wx, wy, TileState(object_id=oid))
-                    if blocks_walk:
-                        blocking_placed.add((lx, ly))
-                    break
+            idx = bisect.bisect_right(thresholds, roll)
+            if idx < len(items):
+                oid, blocks_walk = items[idx]
+                # Avoid clumping impassable obstacles orthogonally/diagonally
+                if blocks_walk and any(
+                    (lx + dx, ly + dy) in blocking_placed
+                    for dx, dy in ((-1, 0), (0, -1), (-1, -1), (1, -1))
+                ):
+                    continue
+                grid.set_tile(wx, wy, TileState(object_id=oid))
+                if blocks_walk:
+                    blocking_placed.add((lx, ly))
     return True

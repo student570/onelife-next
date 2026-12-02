@@ -19,7 +19,7 @@ from onelife_server.auth.account_store import AccountStore
 from onelife_server.core.physiology import compute_food_capacity
 from onelife_server.persistence.sqlite_writer import AppendEvent
 from onelife_server.world.biome_gen import generate_chunk_if_absent
-from onelife_server.world.chunk_grid import ChunkGrid, world_to_chunk
+from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.timing_wheel import DecayTimingWheel
 
@@ -27,10 +27,34 @@ ADMIN_COMMAND_HELP = "/help /who /pos /tp /summon /spawn /age /heal /say /kick /
 
 
 def _populate_aoi(
-    grid: ChunkGrid, x: int, y: int, world_bundle: ServerWorldBundle, world_seed: int
+    grid: ChunkGrid,
+    x: int,
+    y: int,
+    world_bundle: ServerWorldBundle,
+    world_seed: int,
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
 ) -> None:
     for coord in ChunkGrid.iter_aoi_coords(x, y):
-        generate_chunk_if_absent(grid, coord, world_bundle, world_seed)
+        if ensure_chunk_fn is not None:
+            ensure_chunk_fn(coord)
+        else:
+            generate_chunk_if_absent(grid, coord, world_bundle, world_seed)
+
+
+def _move_with_carry(ent: PlayerEntity, nx: int, ny: int, entities: EntityTable) -> None:
+    """Move an entity to `(nx, ny)`, detaching from carrier or syncing carried baby."""
+    if ent.carried_by_entity_id > 0:
+        if (carrier := entities.get_by_entity_id(ent.carried_by_entity_id)) is not None:
+            if carrier.held_player_id == ent.entity_id:
+                carrier.held_player_id = 0
+        ent.carried_by_entity_id = 0
+    ent.x, ent.y = nx, ny
+    if ent.held_player_id > 0:
+        baby = entities.get_by_entity_id(ent.held_player_id)
+        if baby is not None and baby.carried_by_entity_id == ent.entity_id:
+            baby.x, baby.y = nx, ny
+        else:
+            ent.held_player_id = 0
 
 
 def handle_admin_command(
@@ -47,7 +71,9 @@ def handle_admin_command(
     now_ms: int,
     per_session: dict[int, list[bytes]],
     append_events: list[AppendEvent],
-    changed_tiles_by_chunk: dict[tuple[int, int], list[TileDelta]],
+    changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+    kicked_eids_out: list[int] | None = None,
 ) -> tuple[bool, tuple[int, ...]]:
     """Execute in-game admin command; returns `(entity_dirty, disconnect_session_ids)`."""
     audit_payload = msgspec.msgpack.encode(
@@ -56,7 +82,8 @@ def handle_admin_command(
     if actor.role != RoleLevel.ADMIN:
         append_events.append(AppendEvent("admin_denied", now_ms, audit_payload))
         resp = AdminResponse(ok=False, text="权限不足 (Admin required)")
-        per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(resp))
+        if actor.session_id > 0:
+            per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(resp))
         return False, ()
 
     append_events.append(AppendEvent("admin_audit", now_ms, audit_payload))
@@ -69,9 +96,10 @@ def handle_admin_command(
     kicked_sids: list[int] = []
 
     def _reply(ok: bool, text: str) -> None:
-        per_session.setdefault(actor.session_id, []).append(
-            msgspec.msgpack.encode(AdminResponse(ok=ok, text=text))
-        )
+        if actor.session_id > 0:
+            per_session.setdefault(actor.session_id, []).append(
+                msgspec.msgpack.encode(AdminResponse(ok=ok, text=text))
+            )
 
     if cmd == "/help":
         _reply(True, ADMIN_COMMAND_HELP)
@@ -95,9 +123,9 @@ def handle_admin_command(
         if abs(nx) > 10_000_000 or abs(ny) > 10_000_000:
             _reply(False, "Coordinates out of bounds")
             return False, ()
-        actor.x, actor.y = nx, ny
-        _populate_aoi(grid, nx, ny, world_bundle, world_seed)
-        if actor.vog_enabled:
+        _move_with_carry(actor, nx, ny, entities)
+        _populate_aoi(grid, nx, ny, world_bundle, world_seed, ensure_chunk_fn=ensure_chunk_fn)
+        if actor.vog_enabled and actor.session_id > 0:
             vog_pkt = VogStateUpdate(enabled=True, center_x=actor.x, center_y=actor.y)
             per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(vog_pkt))
         dirty = True
@@ -110,8 +138,15 @@ def handle_admin_command(
         if target is None:
             _reply(False, "Target not found")
         else:
-            target.x, target.y = actor.x, actor.y
-            _populate_aoi(grid, target.x, target.y, world_bundle, world_seed)
+            _move_with_carry(target, actor.x, actor.y, entities)
+            _populate_aoi(
+                grid, target.x, target.y, world_bundle, world_seed, ensure_chunk_fn=ensure_chunk_fn
+            )
+            if target.vog_enabled and target.session_id > 0:
+                vog_pkt = VogStateUpdate(enabled=True, center_x=target.x, center_y=target.y)
+                per_session.setdefault(target.session_id, []).append(
+                    msgspec.msgpack.encode(vog_pkt)
+                )
             dirty = True
             _reply(True, f"Summoned {target.character_name or target.identifier}")
     elif cmd == "/spawn":
@@ -127,11 +162,21 @@ def handle_admin_command(
             _reply(False, f"Unknown object_id: {oid}")
             return False, ()
         tx, ty = actor.x + 1, actor.y
+        cc, _ = world_to_chunk(tx, ty)
+        if ensure_chunk_fn is not None:
+            ensure_chunk_fn(cc)
         timing_wheel.cancel_all_slots(tx, ty)
         schedule_tile_fn(tx, ty, oid, now_ms)
-        cc, _ = world_to_chunk(tx, ty)
+        tile = grid.get_tile(tx, ty)
         changed_tiles_by_chunk.setdefault(cc, []).append(
-            TileDelta(x=tx, y=ty, object_id=oid, floor_id=grid.get_tile(tx, ty).floor_id)
+            TileDelta(
+                x=tx,
+                y=ty,
+                object_id=oid,
+                contained_ids=tile.contained_ids,
+                metadata_id=tile.metadata_id,
+                floor_id=tile.floor_id,
+            )
         )
         _reply(True, f"Spawned {oid} at ({tx}, {ty})")
     elif cmd == "/age":
@@ -154,6 +199,11 @@ def handle_admin_command(
         _reply(True, f"Age set to {actor.age} (max_food={actor.max_food}){warn}")
     elif cmd == "/heal":
         actor.food = actor.max_food
+        actor.starving_since_ms = 0
+        actor.bleeding_until_ms = 0
+        actor.bleed_lethal_at_ms = 0
+        actor.alcohol_until_ms = 0
+        dirty = True
         _reply(True, f"Healed to {actor.food}/{actor.max_food}")
     elif cmd == "/say":
         if not args:
@@ -176,8 +226,15 @@ def handle_admin_command(
         target = _find_player(entities, args[0])
         if target is None:
             _reply(False, "Target not found")
+        elif target.entity_id == actor.entity_id:
+            _reply(False, "Cannot kick yourself")
+        elif target.role == RoleLevel.ADMIN:
+            _reply(False, "Cannot kick another admin")
         else:
-            kicked_sids.append(target.session_id)
+            if target.session_id > 0:
+                kicked_sids.append(target.session_id)
+            elif kicked_eids_out is not None:
+                kicked_eids_out.append(target.entity_id)
             dirty = True
             _reply(True, f"Kicked {target.character_name or target.identifier}")
     elif cmd == "/ban":
@@ -185,19 +242,42 @@ def handle_admin_command(
             _reply(False, "Usage: /ban <name|email|id>")
             return False, ()
         target = _find_player(entities, args[0])
+        if target is not None and target.entity_id == actor.entity_id:
+            _reply(False, "Cannot ban yourself")
+            return False, ()
+        if target is not None and target.role == RoleLevel.ADMIN:
+            _reply(False, "Cannot ban another admin")
+            return False, ()
         ban_key = (
             (target.account_email or target.soul_id or target.identifier)
             if target is not None
             else args[0]
         )
-        rec = account_store.set_status(ban_key, "banned")
-        if target is not None:
-            kicked_sids.append(target.session_id)
-            dirty = True
-        if rec is not None:
-            _reply(True, f"Banned {ban_key}")
-        else:
+        ban_low = ban_key.strip().lower()
+        if ban_low and (
+            (actor.account_email and actor.account_email.lower() == ban_low)
+            or (actor.soul_id and actor.soul_id.lower() == ban_low)
+        ):
+            _reply(False, "Cannot ban yourself")
+            return False, ()
+        existing_rec = account_store.get_by_identifier(ban_key)
+        if existing_rec is None:
             _reply(False, f"Account not found: {args[0]}")
+            return False, ()
+        if existing_rec.role == RoleLevel.ADMIN:
+            _reply(False, "Cannot ban another admin")
+            return False, ()
+        rec = account_store.set_status(ban_key, "banned")
+        if rec is None:
+            _reply(False, f"Account not found: {args[0]}")
+            return False, ()
+        if target is not None:
+            if target.session_id > 0:
+                kicked_sids.append(target.session_id)
+            elif kicked_eids_out is not None:
+                kicked_eids_out.append(target.entity_id)
+            dirty = True
+        _reply(True, f"Banned {ban_key}")
     elif cmd == "/unban":
         if len(args) < 1:
             _reply(False, "Usage: /unban <email|soul_id>")
@@ -209,8 +289,9 @@ def handle_admin_command(
             _reply(False, f"Account not found: {args[0]}")
     elif cmd == "/vog":
         actor.vog_enabled = not actor.vog_enabled
-        vog_pkt = VogStateUpdate(enabled=actor.vog_enabled, center_x=actor.x, center_y=actor.y)
-        per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(vog_pkt))
+        if actor.session_id > 0:
+            vog_pkt = VogStateUpdate(enabled=actor.vog_enabled, center_x=actor.x, center_y=actor.y)
+            per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(vog_pkt))
         _reply(True, f"VOG={'ON' if actor.vog_enabled else 'OFF'}")
     else:
         _reply(False, f"Unknown or malformed admin command: {cmd}")

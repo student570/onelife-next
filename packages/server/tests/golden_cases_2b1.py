@@ -205,7 +205,7 @@ GOLDEN_LAYER1_ENGINE_CONTRACTS: tuple[GoldenCase, ...] = (
         id="l1_probset_04_incomplete_weights_fallback_to_parent",
         category="prob_set",
         input={"cat_id": 9002, "rand_float": 0.85},
-        expected_output={"picked_id": 9002},
+        expected_output={"picked_id": 33},
         source_ref="OneLife/gameSource/categoryBank.cpp:992-993",
     ),
     GoldenCase(

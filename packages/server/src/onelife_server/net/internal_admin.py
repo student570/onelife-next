@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import time
+import urllib.parse
 from collections.abc import Callable
 from typing import cast
 
@@ -18,6 +19,15 @@ from onelife_server.config import validate_loopback_host
 from onelife_server.net.admin_handlers import AdminRouteContext, dispatch_internal_admin_route
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import AppendEvent, PersistenceWorker
+
+_MAX_BODY_BYTES: int = 65536
+_MAX_CONCURRENT_CLIENTS: int = 32
+_TRANSPORT_ERRORS = (
+    anyio.EndOfStream,
+    anyio.ClosedResourceError,
+    anyio.BrokenResourceError,
+    OSError,
+)
 
 
 class AdminStatusSnapshot(msgspec.Struct, frozen=True):
@@ -44,6 +54,9 @@ class InternalAdminServer:
         self._admin_token = admin_token
         self._persistence = persistence
         self._status_provider = status_provider
+        self._log = get_logger("internal_admin")
+        self._conn_limiter = anyio.CapacityLimiter(_MAX_CONCURRENT_CLIENTS)
+
         loaded_modules: list[dict[str, object]] = []
         raw_mods_json = persistence.load_world_meta().get("portal_modules", "")
         if raw_mods_json:
@@ -54,15 +67,20 @@ class InternalAdminServer:
                         if isinstance(m, dict):
                             m_dict = cast(dict[object, object], m)
                             loaded_modules.append({str(k): v for k, v in m_dict.items()})
-            except json.JSONDecodeError:
-                pass
+                else:
+                    self._log.error(
+                        "portal_modules_corrupted_json",
+                        error="expected JSON list",
+                    )
+            except json.JSONDecodeError as exc:
+                self._log.error("portal_modules_corrupted_json", error=str(exc))
+
         self._route_ctx = AdminRouteContext(
             account_store=account_store if account_store is not None else AccountStore(),
             persistence=persistence,
             portal_modules=loaded_modules,
             kick_account_fn=kick_account_fn,
         )
-        self._log = get_logger("internal_admin")
         self.bound_port: int = port
 
     async def serve(
@@ -78,16 +96,61 @@ class InternalAdminServer:
             await listener.serve(self._handle_client)
 
     async def _handle_client(self, stream: SocketStream) -> None:
-        conn = h11.Connection(h11.SERVER)
-        async with stream:
-            with anyio.move_on_after(5.0):
-                await self._process_single_request(stream, conn)
+        try:
+            self._conn_limiter.acquire_nowait()
+        except anyio.WouldBlock:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await stream.aclose()
+                except _TRANSPORT_ERRORS:
+                    pass
+            return
+        try:
+            conn = h11.Connection(h11.SERVER)
+            async with stream:
+                with anyio.move_on_after(5.0):
+                    try:
+                        await self._process_single_request(stream, conn)
+                    except h11.RemoteProtocolError as exc:
+                        self._log.warning("internal_admin_protocol_error", error=str(exc))
+                        await self._try_send_error(stream, conn, 400, {"error": "bad_request"})
+                    except _TRANSPORT_ERRORS:
+                        pass
+                    except Exception as exc:
+                        self._log.error(
+                            "internal_admin_unhandled_error",
+                            error=str(exc),
+                            exc_info=True,
+                        )
+                        await self._try_send_error(
+                            stream, conn, 500, {"error": "internal_server_error"}
+                        )
+        finally:
+            self._conn_limiter.release()
 
-    def _is_authorized(self, headers: dict[str, str]) -> bool:
-        provided = headers.get("x-internal-token", "")
+    async def _try_send_error(
+        self,
+        stream: SocketStream,
+        conn: h11.Connection,
+        status_code: int,
+        payload: dict[str, object],
+    ) -> None:
+        try:
+            await self._send_json(stream, conn, status_code, payload)
+        except (h11.LocalProtocolError, *_TRANSPORT_ERRORS):
+            pass
+
+    def _is_authorized(self, raw_headers: list[tuple[bytes, bytes]]) -> bool:
         if not self._admin_token:
             return False
-        return hmac.compare_digest(provided, self._admin_token)
+        token_values = [
+            v.decode("latin-1")
+            for k, v in raw_headers
+            if k.decode("latin-1").lower() == "x-internal-token"
+        ]
+        if len(token_values) != 1:
+            return False
+        return hmac.compare_digest(token_values[0], self._admin_token)
 
     async def _process_single_request(self, stream: SocketStream, conn: h11.Connection) -> None:
         request: h11.Request | None = None
@@ -101,8 +164,21 @@ class InternalAdminServer:
                 continue
             if isinstance(event, h11.Request):
                 request = event
+                for k, v in event.headers:
+                    if k.decode("latin-1").lower() == "content-length":
+                        try:
+                            cl = int(v.decode("ascii").strip())
+                        except ValueError:
+                            await self._send_json(stream, conn, 400, {"error": "bad_request"})
+                            return
+                        if cl < 0:
+                            await self._send_json(stream, conn, 400, {"error": "bad_request"})
+                            return
+                        if cl > _MAX_BODY_BYTES:
+                            await self._send_json(stream, conn, 413, {"error": "payload_too_large"})
+                            return
             elif isinstance(event, h11.Data):
-                if len(body) + len(event.data) > 65536:
+                if len(body) + len(event.data) > _MAX_BODY_BYTES:
                     await self._send_json(stream, conn, 413, {"error": "payload_too_large"})
                     return
                 body.extend(event.data)
@@ -115,8 +191,19 @@ class InternalAdminServer:
             return
 
         target = request.target.decode("ascii", errors="replace").split("?", 1)[0]
+        decoded_target = urllib.parse.unquote(target)
+        if (
+            not target.startswith("/")
+            or ".." in target.split("/")
+            or ".." in decoded_target.split("/")
+            or "\\" in target
+            or "\\" in decoded_target
+            or "\x00" in target
+            or "\x00" in decoded_target
+        ):
+            await self._send_json(stream, conn, 400, {"error": "invalid_path"})
+            return
         method = request.method.decode("ascii", errors="replace").upper()
-        headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in request.headers}
 
         if method == "GET" and target == "/health":
             from onelife_server.persistence.sqlite_writer import WriterHealth
@@ -124,7 +211,7 @@ class InternalAdminServer:
             st = self._status_provider()
             dirty_n, append_n = self._persistence.pending_counts()
             writer_health = self._persistence.health
-            degraded = writer_health == WriterHealth.FAILED
+            degraded = writer_health != WriterHealth.HEALTHY
             await self._send_json(
                 stream,
                 conn,
@@ -141,7 +228,12 @@ class InternalAdminServer:
             return
 
         if target.startswith("/internal/"):
-            if not self._is_authorized(headers):
+            if not self._is_authorized(list(request.headers)):
+                self._log.warning(
+                    "internal_admin_unauthorized",
+                    method=method,
+                    target=target,
+                )
                 await self._send_json(stream, conn, 401, {"error": "unauthorized"})
                 return
 
@@ -161,7 +253,9 @@ class InternalAdminServer:
                 await self._send_json(stream, conn, 200, {"ok": True, "ts_ms": now_ms})
                 return
 
-            routed = dispatch_internal_admin_route(method, target, bytes(body), self._route_ctx)
+            routed = await anyio.to_thread.run_sync(
+                dispatch_internal_admin_route, method, target, bytes(body), self._route_ctx
+            )
             if routed is not None:
                 status_code, payload = routed
                 await self._send_json(stream, conn, status_code, payload)
@@ -182,6 +276,8 @@ class InternalAdminServer:
             headers=[
                 (b"content-type", b"application/json; charset=utf-8"),
                 (b"content-length", str(len(raw)).encode("ascii")),
+                (b"cache-control", b"no-store"),
+                (b"x-content-type-options", b"nosniff"),
                 (b"connection", b"close"),
             ],
         )

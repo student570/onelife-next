@@ -1,8 +1,45 @@
-"""Canonical immutable msgspec.Struct schemas for compiled OneLifeData7 assets."""
+"""Canonical immutable msgspec.Struct schemas for compiled OneLifeData7 assets.
+
+Immutability contract:
+- All structs use `frozen=True` so field attributes cannot be reassigned after decode.
+- Nested `dict` fields (e.g. `I18nBundle.*`, `CompiledAssetManifest.file_sha256`,
+  `CompiledAssetBundle.*`) are logically read-only after load and MUST NOT be mutated
+  in place by consumers. Use `as_readonly_mapping` when exposing read-only views.
+"""
 
 from __future__ import annotations
 
+import math
+from collections.abc import Mapping
+from types import MappingProxyType
+
 import msgspec
+
+_HEX_CHARS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
+
+
+def as_readonly_mapping[K, V](mapping: Mapping[K, V]) -> MappingProxyType[K, V]:
+    """Return a read-only MappingProxyType view over an asset bundle dictionary."""
+    return MappingProxyType(mapping)
+
+
+def validate_safe_rel_path(path: str, field_name: str = "rel_path") -> str:
+    """Validate a safe relative POSIX path (no empty, absolute, drive, backslash, '..' or ctl)."""
+    if not path or not path.strip():
+        raise ValueError(f"{field_name}: relative path must be non-empty")
+    if path.startswith("/") or "\\" in path or "\x00" in path or "\r" in path or "\n" in path:
+        raise ValueError(f"{field_name}={path!r}: unsafe relative path")
+    parts = path.split("/")
+    if ":" in parts[0] or any(seg in ("", ".", "..") for seg in parts):
+        raise ValueError(f"{field_name}={path!r}: invalid path segment or traversal")
+    return path
+
+
+def validate_sha256_hex(digest: str, field_name: str = "sha256") -> str:
+    """Validate that a SHA-256 digest is exactly 64 hexadecimal characters."""
+    if len(digest) != 64 or any(ch not in _HEX_CHARS for ch in digest):
+        raise ValueError(f"{field_name}={digest!r}: must be a 64-character hex SHA-256 digest")
+    return digest
 
 
 class SpriteMeta(msgspec.Struct, frozen=True):
@@ -142,6 +179,10 @@ class ObjectDef(msgspec.Struct, frozen=True):
     variable_dummy_parent: int = 0
     variable_dummy_index: int = -1
     variable_dummy_ids: tuple[int, ...] = ()
+    head_indices: tuple[int, ...] = ()
+    body_indices: tuple[int, ...] = ()
+    back_foot_indices: tuple[int, ...] = ()
+    front_foot_indices: tuple[int, ...] = ()
 
 
 class CategoryDef(msgspec.Struct, frozen=True):
@@ -152,6 +193,18 @@ class CategoryDef(msgspec.Struct, frozen=True):
     is_probability_set: bool
     object_ids: tuple[int, ...]
     object_weights: tuple[float, ...]
+
+    def __post_init__(self) -> None:
+        if len(self.object_weights) != len(self.object_ids):
+            raise ValueError(
+                f"CategoryDef(parent_id={self.parent_id}): object_weights length "
+                f"({len(self.object_weights)}) != object_ids length ({len(self.object_ids)})"
+            )
+        for idx, weight in enumerate(self.object_weights):
+            if isinstance(weight, bool) or not math.isfinite(weight) or weight < 0.0:
+                raise ValueError(
+                    f"CategoryDef(parent_id={self.parent_id}): invalid weight[{idx}]={weight}"
+                )
 
 
 class TransitionRule(msgspec.Struct, frozen=True):
@@ -250,6 +303,43 @@ class AtlasEntry(msgspec.Struct, frozen=True):
     source_kind: str
 
 
+def validate_atlas_entry(entry: AtlasEntry) -> None:
+    """Validate pixel geometry and normalized UV coordinates of an AtlasEntry."""
+    if isinstance(entry.atlas_index, bool) or entry.atlas_index < 0:
+        raise ValueError(f"AtlasEntry(sprite_id={entry.sprite_id}): atlas_index must be >= 0")
+    if (
+        isinstance(entry.x, bool)
+        or isinstance(entry.y, bool)
+        or isinstance(entry.width, bool)
+        or isinstance(entry.height, bool)
+        or entry.x < 0
+        or entry.y < 0
+        or entry.width <= 0
+        or entry.height <= 0
+    ):
+        raise ValueError(
+            f"AtlasEntry(sprite_id={entry.sprite_id}): invalid rect "
+            f"({entry.x}, {entry.y}, {entry.width}, {entry.height})"
+        )
+    for name, val in (
+        ("u0", entry.u0),
+        ("v0", entry.v0),
+        ("u1", entry.u1),
+        ("v1", entry.v1),
+    ):
+        if isinstance(val, bool) or not math.isfinite(val) or not (0.0 <= val <= 1.0):
+            raise ValueError(
+                f"AtlasEntry(sprite_id={entry.sprite_id}): {name}={val} out of [0.0, 1.0]"
+            )
+    if entry.u0 > entry.u1 or entry.v0 > entry.v1:
+        raise ValueError(
+            f"AtlasEntry(sprite_id={entry.sprite_id}): inverted UV bounds "
+            f"({entry.u0}, {entry.v0})..({entry.u1}, {entry.v1})"
+        )
+    if not entry.source_kind.strip():
+        raise ValueError(f"AtlasEntry(sprite_id={entry.sprite_id}): source_kind must be non-empty")
+
+
 class SoundAsset(msgspec.Struct, frozen=True):
     """Compiled audio asset metadata (Ogg Vorbis or PCM WAV)."""
 
@@ -258,9 +348,15 @@ class SoundAsset(msgspec.Struct, frozen=True):
     format: str
     source_ext: str
 
+    def __post_init__(self) -> None:
+        validate_safe_rel_path(self.rel_path, f"SoundAsset(sound_id={self.sound_id}).rel_path")
+
 
 class I18nBundle(msgspec.Struct, frozen=True):
-    """Validated localization tables (English, Chinese, and Chinese object names)."""
+    """Validated localization tables (English, Chinese, and Chinese object names).
+
+    Nested dict attributes are logically immutable after load; do not mutate in place.
+    """
 
     english_ui: dict[str, str]
     chinese_ui: dict[str, str]
@@ -268,7 +364,10 @@ class I18nBundle(msgspec.Struct, frozen=True):
 
 
 class CompiledAssetManifest(msgspec.Struct, frozen=True):
-    """Manifest header with schema version, provenance, counts, and SHA-256 checksums."""
+    """Manifest header with schema version, provenance, counts, and SHA-256 checksums.
+
+    `file_sha256` is logically immutable after load; do not mutate in place.
+    """
 
     asset_schema_version: int
     data_version: int
@@ -287,7 +386,10 @@ class CompiledAssetManifest(msgspec.Struct, frozen=True):
 
 
 class CompiledAssetBundle(msgspec.Struct, frozen=True):
-    """Top-level MessagePack bundle loaded at startup by server and thin client."""
+    """Top-level MessagePack bundle loaded at startup by server and thin client.
+
+    All nested dict attributes are logically immutable after load; do not mutate in place.
+    """
 
     manifest: CompiledAssetManifest
     sprites: dict[int, SpriteMeta]
@@ -298,3 +400,54 @@ class CompiledAssetBundle(msgspec.Struct, frozen=True):
     atlas_entries: dict[int, AtlasEntry]
     sounds: dict[int, SoundAsset]
     i18n: I18nBundle
+
+
+def validate_compiled_asset_bundle(bundle: CompiledAssetBundle) -> None:
+    """Validate counts, categories, and atlas invariants of a CompiledAssetBundle."""
+    m = bundle.manifest
+    expected_counts = (
+        ("object_count", m.object_count, len(bundle.objects)),
+        ("sprite_count", m.sprite_count, len(bundle.sprites)),
+        ("category_count", m.category_count, len(bundle.categories)),
+        ("transition_count", m.transition_count, len(bundle.transitions)),
+        ("animation_count", m.animation_count, len(bundle.animations)),
+        ("sound_count", m.sound_count, len(bundle.sounds)),
+    )
+    for field_name, declared, actual in expected_counts:
+        if declared != actual:
+            raise ValueError(
+                f"CompiledAssetBundle manifest.{field_name}={declared} != actual {actual}"
+            )
+    for cat_id, cat in bundle.categories.items():
+        if cat.parent_id != cat_id:
+            raise ValueError(
+                f"CompiledAssetBundle categories[{cat_id}].parent_id={cat.parent_id} mismatch"
+            )
+        if len(cat.object_weights) != len(cat.object_ids):
+            raise ValueError(
+                f"CategoryDef(parent_id={cat.parent_id}): object_weights length mismatch"
+            )
+    for page_idx, page_path in enumerate(m.atlas_pages):
+        validate_safe_rel_path(page_path, f"manifest.atlas_pages[{page_idx}]")
+    for rel_path, digest in m.file_sha256.items():
+        validate_safe_rel_path(rel_path, "manifest.file_sha256.key")
+        validate_sha256_hex(digest, f"manifest.file_sha256[{rel_path!r}]")
+    for sound_id, sound in bundle.sounds.items():
+        if sound.sound_id != sound_id:
+            raise ValueError(
+                f"CompiledAssetBundle sounds[{sound_id}].sound_id={sound.sound_id} mismatch"
+            )
+        validate_safe_rel_path(sound.rel_path, f"sounds[{sound_id}].rel_path")
+    num_pages = len(m.atlas_pages)
+    for sprite_id, entry in bundle.atlas_entries.items():
+        if entry.sprite_id != sprite_id:
+            raise ValueError(
+                f"CompiledAssetBundle atlas_entries[{sprite_id}] "
+                f"sprite_id={entry.sprite_id} mismatch"
+            )
+        validate_atlas_entry(entry)
+        if entry.atlas_index >= num_pages:
+            raise ValueError(
+                f"AtlasEntry(sprite_id={entry.sprite_id}): atlas_index={entry.atlas_index} "
+                f"out of range for {num_pages} atlas_pages"
+            )

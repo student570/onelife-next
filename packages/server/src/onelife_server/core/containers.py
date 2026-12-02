@@ -6,9 +6,20 @@ Aligns with `../OneLife/server/map.cpp:6548-6560, 8244, 8387, 8985-8986` and
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from onelife_schema import ServerObjectDef
+
+
+def _safe_stretch(val: float) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(f) or f <= 0.0:
+        return 1.0
+    return max(0.01, f)
 
 
 def can_put_in_container(
@@ -26,9 +37,28 @@ def can_put_in_container(
         return False
     if not item_obj.containable:
         return False
+    if (
+        not math.isfinite(item_obj.contain_size)
+        or not math.isfinite(container_obj.slot_size)
+        or item_obj.contain_size < 0.0
+        or container_obj.slot_size < 0.0
+    ):
+        return False
     if item_obj.contain_size > container_obj.slot_size:
         return False
     if container_id > 0 and item_id > 0 and container_id == item_id:
+        return False
+    container_base = (
+        container_obj.use_dummy_parent
+        if container_obj.is_use_dummy and container_obj.use_dummy_parent > 0
+        else (container_id if container_id > 0 else container_obj.id)
+    )
+    item_base = (
+        item_obj.use_dummy_parent
+        if item_obj.is_use_dummy and item_obj.use_dummy_parent > 0
+        else (item_id if item_id > 0 else item_obj.id)
+    )
+    if container_base > 0 and item_base > 0 and container_base == item_base:
         return False
     return True
 
@@ -37,8 +67,10 @@ def stretch_eta_on_put(item_eta_ms: int, now_ms: int, slot_time_stretch: float) 
     """Convert world-rate decay ETA into container-stretched ETA (`map.cpp:8244`)."""
     if item_eta_ms <= 0:
         return 0
-    offset = max(0, item_eta_ms - now_ms)
-    stretch = max(0.01, float(slot_time_stretch))
+    offset = item_eta_ms - now_ms
+    if offset <= 0:
+        return now_ms
+    stretch = _safe_stretch(slot_time_stretch)
     return now_ms + max(1, round(float(offset) / stretch))
 
 
@@ -46,8 +78,10 @@ def unstretch_eta_on_remove(slot_eta_ms: int, now_ms: int, slot_time_stretch: fl
     """Convert container-stretched ETA back to world-rate ETA (`map.cpp:8387`)."""
     if slot_eta_ms <= 0:
         return 0
-    offset = max(0, slot_eta_ms - now_ms)
-    stretch = max(0.01, float(slot_time_stretch))
+    offset = slot_eta_ms - now_ms
+    if offset <= 0:
+        return now_ms
+    stretch = _safe_stretch(slot_time_stretch)
     return now_ms + max(1, round(float(offset) * stretch))
 
 
@@ -60,23 +94,29 @@ def restretch_eta_on_transform(
     """Re-scale contained item ETA when container transforms (`map.cpp:8985-8986`)."""
     if slot_eta_ms <= 0:
         return 0
-    old_s = max(0.01, float(old_stretch))
-    new_s = max(0.01, float(new_stretch))
+    old_s = _safe_stretch(old_stretch)
+    new_s = _safe_stretch(new_stretch)
     if abs(old_s - new_s) < 1e-9:
         return slot_eta_ms
-    offset = max(0, slot_eta_ms - now_ms)
+    offset = slot_eta_ms - now_ms
+    if offset <= 0:
+        return now_ms
     return now_ms + max(1, round(float(offset) * old_s / new_s))
 
 
 def resolve_wear_slot(
     item_obj: ServerObjectDef,
     current_slots: Mapping[str, int],
+    *,
+    preferred_slot: str | None = None,
 ) -> str | None:
     """Resolve target clothing slot key (`h`, `t`, `b`, `s`, `s2`, `p`) or None."""
     c_type = item_obj.clothing
     if c_type in ("h", "t", "b", "p"):
         return c_type
     if c_type == "s":
+        if preferred_slot in ("s", "s2"):
+            return preferred_slot
         if "s" not in current_slots:
             return "s"
         if "s2" not in current_slots:
@@ -96,16 +136,22 @@ def compute_effective_speed_mult(
     mounted_object_id: int,
 ) -> float:
     """Aggregate movement speed multiplier from worn clothing and mounted object."""
+    mount_obj = world_objects.get(mounted_object_id) if mounted_object_id > 0 else None
+    mounted_valid = (
+        mount_obj is not None and math.isfinite(mount_obj.speed_mult) and mount_obj.speed_mult > 0.0
+    )
     mult = 1.0
-    for oid in clothing_slots.values():
+    for slot_key, oid in clothing_slots.items():
+        if mounted_valid and slot_key in ("s", "s2"):
+            continue
         obj = world_objects.get(oid)
-        if obj is not None and obj.speed_mult > 0.0:
+        if obj is not None and math.isfinite(obj.speed_mult) and obj.speed_mult > 0.0:
             mult *= obj.speed_mult
-    if mounted_object_id > 0:
-        mount_obj = world_objects.get(mounted_object_id)
-        if mount_obj is not None and mount_obj.speed_mult > 0.0:
-            mult *= mount_obj.speed_mult
-    return max(0.1, mult)
+    if mounted_valid and mount_obj is not None:
+        mult *= mount_obj.speed_mult
+    if not math.isfinite(mult):
+        return 1.0
+    return max(0.1, min(10.0, mult))
 
 
 def transform_container_contents(
@@ -130,7 +176,11 @@ def transform_container_contents(
     overflow: list[tuple[int, int]] = []
     for idx, c_oid in enumerate(contained_ids):
         c_eta = contained_decay_etas_ms[idx] if idx < len(contained_decay_etas_ms) else 0
-        if idx < new_slots:
+        c_obj = world_objects.get(c_oid)
+        fits_size = new_obj is not None and (
+            c_obj is None or (c_obj.containable and c_obj.contain_size <= new_obj.slot_size)
+        )
+        if len(kept_ids) < new_slots and fits_size:
             kept_ids.append(c_oid)
             kept_etas.append(restretch_eta_on_transform(c_eta, now_ms, old_stretch, new_stretch))
         else:

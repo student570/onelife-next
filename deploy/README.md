@@ -6,25 +6,32 @@
 
 ## 1. 服务端与白名单初始化
 
-1. 准备运行用户、目录与已编译世界资产（`/opt/onelife-next/dist/assets/v441/server_world.msgpack`）：
+1. 准备运行用户、最小权限目录归属与已编译世界资产（`/opt/onelife-next/dist/assets/v441/server_world.msgpack`）。代码与 `.venv` 保持 `root:root` 只读，仅运行时数据目录 `/opt/onelife-next/data` 归 `onelife:onelife` 所有：
 
 ```bash
 sudo useradd --system --create-home --shell /usr/sbin/nologin onelife || true
-sudo mkdir -p /opt/onelife-next/data/backups
-sudo chown -R onelife:onelife /opt/onelife-next
+sudo chown -R root:root /opt/onelife-next
+sudo install -d -o onelife -g onelife -m 700 /opt/onelife-next/data
+sudo install -d -o onelife -g onelife -m 700 /opt/onelife-next/data/backups
 ```
 
-2. 创建 7 列白名单账号表 `/opt/onelife-next/data/accounts.tsv`（`chmod 600`）与管理令牌 `/opt/onelife-next/data/admin.token`（`chmod 600`）：
+2. 创建 7 列白名单账号表 `/opt/onelife-next/data/accounts.tsv`（`0600`）与管理令牌 `/opt/onelife-next/data/admin.token`（原子 `0600` 创建，避免明文暴露窗口）：
 
 ```bash
-sudo cp /opt/onelife-next/examples/accounts.tsv.example /opt/onelife-next/data/accounts.tsv
-# 使用 `openssl rand -base64 18` 为每位玩家生成独立密钥并填入第 2 列 pure_key
-sudo chown onelife:onelife /opt/onelife-next/data/accounts.tsv
-sudo chmod 600 /opt/onelife-next/data/accounts.tsv
+sudo install -o onelife -g onelife -m 600 \
+  /opt/onelife-next/examples/accounts.tsv.example \
+  /opt/onelife-next/data/accounts.tsv
+# 使用 `openssl rand -base64 18` 为每位玩家生成独立密钥并填入第 2 列 pure_key，
+# 启用账号时将第 4 列 status 从 disabled 改为 active
 
-openssl rand -hex 32 | sudo tee /opt/onelife-next/data/admin.token >/dev/null
-sudo chown onelife:onelife /opt/onelife-next/data/admin.token
-sudo chmod 600 /opt/onelife-next/data/admin.token
+sudo -u onelife sh -c '
+  umask 077
+  for name in admin.token portal_player_session.secret portal_admin_session.secret; do
+    tmp_f=$(mktemp "/opt/onelife-next/data/.${name}.XXXXXX")
+    openssl rand -hex 32 > "${tmp_f}"
+    mv -f "${tmp_f}" "/opt/onelife-next/data/${name}"
+  done
+'
 ```
 
 3. （可选）创建 R2 备份配置 `/opt/onelife-next/data/r2_backup.json`（`chmod 600`，零环境变量）：
@@ -44,11 +51,11 @@ sudo chmod 600 /opt/onelife-next/data/admin.token
 ```
 
 ```bash
-sudo chown onelife:onelife /opt/onelife-next/data/r2_backup.json
-sudo chmod 600 /opt/onelife-next/data/r2_backup.json
+sudo install -o onelife -g onelife -m 600 /dev/null /opt/onelife-next/data/r2_backup.json
+# 编辑 /opt/onelife-next/data/r2_backup.json 填入上方 JSON（文件已原子设为 0600，无明文暴露窗口）
 ```
 
-4. 安装并启动 `onelife-server` 与 `onelife-backup.timer`（编辑 `onelife-server.service` 替换 `REPLACE_WITH_ADMIN_TOKEN`）：
+4. 安装并启动 `onelife-server` 与 `onelife-backup.timer`（`onelife-server.service` 已通过 `--admin-token-file /opt/onelife-next/data/admin.token` 安全读取令牌，无需在 unit 文件中硬编码明文）：
 
 ```bash
 sudo cp /opt/onelife-next/deploy/systemd/onelife-server.service /etc/systemd/system/
@@ -145,6 +152,10 @@ sudo systemctl stop onelife-server.service
 # 实时查看日志
 sudo journalctl -u onelife-server.service -f
 sudo journalctl -u onelife-backup.service -n 50 --no-pager
+
+# 安全原子备份说明：onelife-backup.service 每小时通过 ExecStartPre 先以 0600 原子写入
+# /opt/onelife-next/data/backups/accounts.tsv.<UTC>.bak（保留最近 24 份），
+# 再执行 SQLite 在线安全快照并上传 Cloudflare R2（超时 300s，沙箱最小权限隔离）。
 
 # 增删账号：直接编辑 /opt/onelife-next/data/accounts.tsv（服务端自动热重载）
 # - 新增玩家：追加一行 7 列记录（status 填 active）

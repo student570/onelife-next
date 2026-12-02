@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import csv
+import math
 import tomllib
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
-import polars as pl
 from onelife_schema.assets import (
     AnimationDef,
     CategoryDef,
@@ -16,13 +18,17 @@ from onelife_schema.assets import (
     SpriteMeta,
     TransitionRule,
 )
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 @dataclass(frozen=True)
 class QuirksAllowlist:
     unused_sprites: frozenset[int]
     unused_sounds: frozenset[int]
+    truncated_slot_parent_objects: frozenset[int] = frozenset()
+    legacy_last_use_single_use_transitions: frozenset[tuple[int, int]] = frozenset()
+    source_commit: str | None = None
+    data_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -34,14 +40,85 @@ class ValidationReport:
 
 
 def load_quirks_allowlist(path: Path | None) -> QuirksAllowlist:
-    if path is None or not path.is_file():
+    if path is None:
         return QuirksAllowlist(unused_sprites=frozenset(), unused_sounds=frozenset())
+    if not path.is_file():
+        raise FileNotFoundError(f"Quirks allowlist file not found: {path}")
     raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    spr_tbl = raw.get("unused_sprites", {})
-    snd_tbl = raw.get("unused_sounds", {})
-    spr_ids = frozenset(int(x) for x in spr_tbl.get("ids", []))
-    snd_ids = frozenset(int(x) for x in snd_tbl.get("ids", []))
-    return QuirksAllowlist(unused_sprites=spr_ids, unused_sounds=snd_ids)
+
+    def _get_table(section: str) -> dict[str, object]:
+        val: object = raw.get(section, {})
+        if not isinstance(val, dict):
+            raise ValueError(f"Allowlist section [{section}] must be a TOML table")
+        return cast(dict[str, object], val)
+
+    def _get_int_ids(table: dict[str, object], section: str) -> frozenset[int]:
+        raw_ids: object = table.get("ids", [])
+        if not isinstance(raw_ids, list):
+            raise ValueError(f"Allowlist {section}.ids must be a list of integers")
+        out: list[int] = []
+        for item in cast(list[object], raw_ids):
+            if isinstance(item, bool) or not isinstance(item, int):
+                raise ValueError(f"Allowlist {section}.ids entry must be int, got {item!r}")
+            out.append(item)
+        return frozenset(out)
+
+    meta = _get_table("metadata")
+    spr_tbl = _get_table("unused_sprites")
+    snd_tbl = _get_table("unused_sounds")
+    trunc_tbl = _get_table("truncated_slot_parent_objects")
+    legacy_lu_tbl = _get_table("legacy_last_use_single_use_transitions")
+
+    spr_ids = _get_int_ids(spr_tbl, "unused_sprites")
+    snd_ids = _get_int_ids(snd_tbl, "unused_sounds")
+    trunc_ids = _get_int_ids(trunc_tbl, "truncated_slot_parent_objects")
+    legacy_lu_pairs_list: list[tuple[int, int]] = []
+    raw_pairs: object = legacy_lu_tbl.get("pairs", [])
+    if not isinstance(raw_pairs, list):
+        raise ValueError("Allowlist legacy_last_use_single_use_transitions.pairs must be a list")
+    for raw_pair in cast(list[object], raw_pairs):
+        if not isinstance(raw_pair, list):
+            raise ValueError(
+                "Allowlist legacy_last_use_single_use_transitions.pairs entry "
+                f"must be [int, int], got {raw_pair!r}"
+            )
+        pair_items = cast(list[object], raw_pair)
+        if len(pair_items) != 2:
+            raise ValueError(
+                "Allowlist legacy_last_use_single_use_transitions.pairs entry "
+                f"must be [int, int], got {raw_pair!r}"
+            )
+        a_val, t_val = pair_items[0], pair_items[1]
+        if (
+            isinstance(a_val, bool)
+            or not isinstance(a_val, int)
+            or isinstance(t_val, bool)
+            or not isinstance(t_val, int)
+        ):
+            raise ValueError(
+                "Allowlist legacy_last_use_single_use_transitions.pairs entry "
+                f"must be [int, int], got {raw_pair!r}"
+            )
+        legacy_lu_pairs_list.append((a_val, t_val))
+    legacy_lu_pairs = frozenset(legacy_lu_pairs_list)
+
+    raw_commit = meta.get("source_commit")
+    if raw_commit is not None and not isinstance(raw_commit, str):
+        raise ValueError(f"Allowlist metadata.source_commit must be a string, got {raw_commit!r}")
+    source_commit = raw_commit.strip() if raw_commit is not None else None
+    raw_ver = meta.get("data_version")
+    if raw_ver is not None and (isinstance(raw_ver, bool) or not isinstance(raw_ver, int)):
+        raise ValueError(f"Allowlist metadata.data_version must be an integer, got {raw_ver!r}")
+    data_version = raw_ver
+
+    return QuirksAllowlist(
+        unused_sprites=spr_ids,
+        unused_sounds=snd_ids,
+        truncated_slot_parent_objects=trunc_ids,
+        legacy_last_use_single_use_transitions=legacy_lu_pairs,
+        source_commit=source_commit or None,
+        data_version=data_version,
+    )
 
 
 def _extract_sound_ids(spec: str) -> list[int]:
@@ -57,6 +134,47 @@ def _extract_sound_ids(spec: str) -> list[int]:
     return out
 
 
+def _check_layer_parent_hierarchy(obj: ObjectDef, fatal: list[str]) -> None:
+    num_layers = len(obj.layers)
+    for idx, layer in enumerate(obj.layers):
+        parent = layer.parent
+        if parent == -1:
+            continue
+        if parent < 0 or parent >= num_layers:
+            fatal.append(
+                f"Object {obj.id} layer {idx} has out-of-range parent {parent} "
+                f"(num_layers={num_layers})"
+            )
+            continue
+        seen: set[int] = {idx}
+        cur = parent
+        while cur != -1:
+            if cur in seen:
+                fatal.append(f"Object {obj.id} layer {idx} forms a parent cycle at layer {cur}")
+                break
+            if cur < 0 or cur >= num_layers:
+                break
+            seen.add(cur)
+            cur = obj.layers[cur].parent
+
+
+def _violates_transparent_white_rgb(hd_path: Path) -> bool:
+    """Return True if any pixel with alpha < 24 has RGB != (255, 255, 255)."""
+    with Image.open(hd_path) as raw_im:
+        im = raw_im.convert("RGBA")
+    try:
+        r, g, b, a = im.split()
+        transparent_lut = [255 if i < 24 else 0 for i in range(256)]
+        non_white_lut = [255 if i < 255 else 0 for i in range(256)]
+        transparent_mask = a.point(transparent_lut)  # pyright: ignore[reportUnknownMemberType]
+        min_rgb = ImageChops.darker(ImageChops.darker(r, g), b)
+        non_white_mask = min_rgb.point(non_white_lut)  # pyright: ignore[reportUnknownMemberType]
+        violation = ImageChops.darker(transparent_mask, non_white_mask)
+        return violation.getbbox() is not None
+    finally:
+        im.close()
+
+
 def validate_assets(
     data_dir: Path,
     sprites: dict[int, SpriteMeta],
@@ -68,15 +186,54 @@ def validate_assets(
     sound_ids_present: set[int],
     i18n: I18nBundle,
     allowlist: QuirksAllowlist,
+    *,
+    truncated_slot_parent_ids: set[int] | frozenset[int] = frozenset(),
+    data_version: int | None = None,
+    source_commit: str | None = None,
 ) -> ValidationReport:
     """Validate referential integrity, multiplicativeBlend cleanliness, manifest, and i18n."""
     fatal: list[str] = []
     quirks: list[str] = []
     warnings: list[str] = []
 
-    # 1. Object -> Sprite references
+    # 0. Allowlist metadata & truncated slot parent checks
+    if (
+        allowlist.data_version is not None
+        and data_version is not None
+        and allowlist.data_version != data_version
+    ):
+        warnings.append(
+            f"Allowlist metadata data_version={allowlist.data_version} "
+            f"differs from compiled data_version={data_version}"
+        )
+    if (
+        allowlist.source_commit
+        and source_commit
+        and source_commit != "unknown"
+        and allowlist.source_commit != source_commit
+    ):
+        warnings.append(
+            f"Allowlist metadata source_commit={allowlist.source_commit} "
+            f"differs from data_dir commit={source_commit}"
+        )
+    for oid in sorted(truncated_slot_parent_ids):
+        if oid in allowlist.truncated_slot_parent_objects:
+            quirks.append(f"truncated_slot_parent:{oid}")
+        else:
+            warnings.append(f"Unallowlisted truncated slot parent in object {oid}")
+
+    # 1. Object -> Sprite, layer parent, and yum/road parent references
     used_sprites: set[int] = set()
     for obj in authored_objects.values():
+        _check_layer_parent_hierarchy(obj, fatal)
+        if obj.tags.yum_parent_id > 0 and obj.tags.yum_parent_id not in authored_objects:
+            fatal.append(
+                f"Object {obj.id} references missing yum_parent_id {obj.tags.yum_parent_id}"
+            )
+        if obj.tags.road_parent_id > 0 and obj.tags.road_parent_id not in authored_objects:
+            fatal.append(
+                f"Object {obj.id} references missing road_parent_id {obj.tags.road_parent_id}"
+            )
         for layer in obj.layers:
             used_sprites.add(layer.sprite_id)
             if layer.sprite_id not in sprites:
@@ -90,11 +247,34 @@ def validate_assets(
         else:
             warnings.append(f"Unallowlisted unused sprite {sid}")
 
-    # 3. Category -> Object references
+    # 3. Category -> Object references & probSet weight invariants
     for cat in categories.values():
         for oid in cat.object_ids:
+            if oid == 0 and (cat.is_pattern or cat.is_probability_set):
+                continue
             if oid not in authored_objects and oid not in categories:
                 fatal.append(f"Category {cat.parent_id} references missing object {oid}")
+        if cat.is_probability_set:
+            if len(cat.object_ids) != len(cat.object_weights):
+                fatal.append(f"probSet category {cat.parent_id} object_ids/weights length mismatch")
+            else:
+                invalid_w = False
+                for oid, w in zip(cat.object_ids, cat.object_weights, strict=True):
+                    if not math.isfinite(w) or w < 0.0:
+                        fatal.append(
+                            f"probSet category {cat.parent_id} object {oid} has invalid weight {w}"
+                        )
+                        invalid_w = True
+                if not invalid_w:
+                    total_w = sum(cat.object_weights)
+                    if total_w <= 0.0:
+                        warnings.append(
+                            f"probSet category {cat.parent_id} non-positive total weight {total_w}"
+                        )
+                    elif total_w > 1.0 + 1e-3:
+                        warnings.append(
+                            f"probSet category {cat.parent_id} weight sum {total_w:.6f} exceeds 1.0"
+                        )
 
     # 4. Expanded transition -> Object/Category references
     for rule in expanded_transitions:
@@ -117,8 +297,20 @@ def validate_assets(
                     fatal.append(f"Object {obj.id} references missing sound {sid}")
 
     for anim in animations:
-        if anim.object_id not in authored_objects:
+        anim_obj = authored_objects.get(anim.object_id)
+        if anim_obj is None:
             fatal.append(f"Animation references missing object {anim.object_id}")
+        else:
+            if len(anim.sprite_tracks) != len(anim_obj.layers):
+                warnings.append(
+                    f"Animation ({anim.object_id}, type={anim.anim_type}) has "
+                    f"{len(anim.sprite_tracks)} sprite_tracks != {len(anim_obj.layers)} layers"
+                )
+            if len(anim.slot_tracks) != len(anim_obj.slots):
+                warnings.append(
+                    f"Animation ({anim.object_id}, type={anim.anim_type}) has "
+                    f"{len(anim.slot_tracks)} slot_tracks != {len(anim_obj.slots)} slots"
+                )
         for snd in anim.sounds:
             for sid in _extract_sound_ids(snd.sound_spec):
                 used_sounds.add(sid)
@@ -135,12 +327,18 @@ def validate_assets(
     manifest_csv = data_dir / "art" / "redraw_manifest.csv"
     if manifest_csv.is_file():
         manifest_ids: set[int] = set()
-        with manifest_csv.open(newline="", encoding="utf-8") as fh:
-            for row in csv.DictReader(fh):
-                manifest_ids.add(int(row["sprite_id"]))
-        missing_manifest = sorted(set(sprites) - manifest_ids)
-        if missing_manifest:
-            fatal.append(f"redraw_manifest.csv missing sprites: {missing_manifest[:10]}")
+        try:
+            with manifest_csv.open(newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    manifest_ids.add(int(row["sprite_id"]))
+        except (KeyError, ValueError, TypeError, csv.Error, OSError, UnicodeDecodeError) as exc:
+            fatal.append(f"Failed to parse redraw_manifest.csv: {exc}")
+        else:
+            missing_manifest = sorted(set(sprites) - manifest_ids)
+            if missing_manifest:
+                fatal.append(f"redraw_manifest.csv missing sprites: {missing_manifest[:10]}")
+    else:
+        warnings.append(f"Missing redraw_manifest.csv: {manifest_csv}")
 
     for sid, sm in sprites.items():
         if not sm.multiplicative_blend:
@@ -149,33 +347,33 @@ def validate_assets(
         if not hd_path.is_file():
             fatal.append(f"multiplicativeBlend sprite {sid} missing sprites_hd/{sid}.png")
             continue
-        raw = Image.open(hd_path).convert("RGBA").tobytes()
-        for i in range(0, len(raw), 4):
-            if raw[i + 3] < 24 and (raw[i] != 255 or raw[i + 1] != 255 or raw[i + 2] != 255):
-                fatal.append(
-                    f"multiplicativeBlend sprite {sid} violates transparent white-RGB invariant"
-                )
-                break
+        try:
+            violates = _violates_transparent_white_rgb(hd_path)
+        except OSError as exc:
+            fatal.append(f"Failed to inspect multiplicativeBlend sprite {sid}: {exc}")
+            continue
+        if violates:
+            fatal.append(
+                f"multiplicativeBlend sprite {sid} violates transparent white-RGB invariant"
+            )
 
-    # 7. Chinese object dictionary coverage
+    # 7. Chinese object dictionary coverage, non-blank names & orphan IDs
     missing_zh = sorted(set(authored_objects) - set(i18n.objects_chinese))
     if missing_zh:
         fatal.append(f"objects_Chinese.txt missing {len(missing_zh)} objects: {missing_zh[:10]}")
+    orphan_zh = sorted(set(i18n.objects_chinese) - set(authored_objects))
+    if orphan_zh:
+        warnings.append(
+            f"objects_Chinese.txt has {len(orphan_zh)} orphan object IDs: {orphan_zh[:10]}"
+        )
+    for oid, zh_name in sorted(i18n.objects_chinese.items()):
+        if not zh_name.strip():
+            fatal.append(f"objects_Chinese.txt has blank name for object {oid}")
 
-    # 8. Polars transition graph summary
-    trans_df = pl.DataFrame(
-        {
-            "actor": [r.actor for r in expanded_transitions],
-            "target": [r.target for r in expanded_transitions],
-            "source_kind": [r.source_kind for r in expanded_transitions],
-            "is_auto_decay": [1 if r.actor == -1 else 0 for r in expanded_transitions],
-            "is_last_use": [
-                1 if (r.last_use_actor or r.last_use_target) else 0 for r in expanded_transitions
-            ],
-        }
-    )
-    vc_rows = trans_df.get_column("source_kind").value_counts().to_dicts()
-    kind_counts = {str(row["source_kind"]): int(row["count"]) for row in vc_rows}
+    # 8. Standard-library Counter transition graph summary
+    kind_counts = Counter(r.source_kind for r in expanded_transitions)
+    auto_decay_count = sum(1 for r in expanded_transitions if r.actor == -1)
+    last_use_count = sum(1 for r in expanded_transitions if r.last_use_actor or r.last_use_target)
 
     stats: dict[str, int] = {
         "sprites_total": len(sprites),
@@ -185,8 +383,8 @@ def validate_assets(
         "expanded_objects": len(expanded_objects),
         "categories": len(categories),
         "expanded_transitions": len(expanded_transitions),
-        "auto_decay_transitions": int(trans_df.get_column("is_auto_decay").sum()),
-        "last_use_transitions": int(trans_df.get_column("is_last_use").sum()),
+        "auto_decay_transitions": auto_decay_count,
+        "last_use_transitions": last_use_count,
         "animations": len(animations),
         "sounds_total": len(sound_ids_present),
         "i18n_ui_keys": len(i18n.chinese_ui),

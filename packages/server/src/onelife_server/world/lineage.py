@@ -69,6 +69,13 @@ def compute_kinship_label(
         and viewer.mother_entity_id == target.ancestor_ids[1]
     ):
         return "外甥" if is_male else "外甥女"
+    if (
+        len(viewer.ancestor_ids) >= 2
+        and len(target.ancestor_ids) >= 2
+        and viewer.ancestor_ids[1] == target.ancestor_ids[1]
+        and viewer.mother_entity_id != target.mother_entity_id
+    ):
+        return "表兄弟" if is_male else "表姐妹"
     if viewer.lineage_eve_id > 0 and viewer.lineage_eve_id == target.lineage_eve_id:
         return "同族亲戚"
     return ""
@@ -83,13 +90,14 @@ class LineageManager:
         *,
         world_bundle: ServerWorldBundle | None = None,
         world_seed: int = 0x5F3759DF,
+        eve_spawn_count: int = 0,
     ) -> None:
         self._world_objects = world_objects
         self._world_bundle = world_bundle
         self._world_seed = world_seed
         self._last_birth_ms: dict[int, int] = {}
         self._grave_object_id = self._resolve_grave_object_id(world_objects)
-        self._eve_spawn_count: int = 0
+        self._eve_spawn_count: int = max(0, eve_spawn_count)
 
         self._female_pool: list[int] = []
         self._all_pool: list[int] = []
@@ -104,6 +112,14 @@ class LineageManager:
     @property
     def grave_object_id(self) -> int:
         return self._grave_object_id
+
+    @property
+    def eve_spawn_count(self) -> int:
+        return self._eve_spawn_count
+
+    @eve_spawn_count.setter
+    def eve_spawn_count(self, value: int) -> None:
+        self._eve_spawn_count = max(0, int(value))
 
     @staticmethod
     def _resolve_grave_object_id(world_objects: Mapping[int, ServerObjectDef]) -> int:
@@ -130,10 +146,17 @@ class LineageManager:
         return DEFAULT_PLAYER_OBJECT_ID
 
     def _pick_eve_spawn_coord(
-        self, *, cursed: bool = False, curse_score: int = 0
+        self,
+        *,
+        cursed: bool = False,
+        curse_score: int = 0,
+        seed_idx: int = 0,
     ) -> tuple[int, int]:
         if cursed:
-            return (-2048 - max(1, curse_score) * 64, 0)
+            spread = self._eve_spawn_count + max(0, seed_idx)
+            offset_x = (spread % 8) * 16
+            offset_y = ((spread // 8) % 5 - 2) * 16
+            return (-2048 - max(1, curse_score) * 64 - offset_x, offset_y)
         idx = self._eve_spawn_count
         if idx == 0:
             return (0, 0)
@@ -166,8 +189,15 @@ class LineageManager:
         eligible: list[PlayerEntity] = []
         if not cursed:
             for ent in live_entities:
+                if ent.session_id <= 0 or ent.cursed:
+                    continue
+                if ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms:
+                    continue
                 obj = self._world_objects.get(ent.object_id)
-                if obj is not None and obj.male:
+                if obj is not None:
+                    if obj.male or (bool(self._female_pool) and not obj.is_person):
+                        continue
+                elif ent.object_id != DEFAULT_PLAYER_OBJECT_ID:
                     continue
                 if not (FERTILE_MIN_AGE <= ent.age <= FERTILE_MAX_AGE):
                     continue
@@ -191,11 +221,7 @@ class LineageManager:
             return LineageBirthResult(
                 is_eve=False,
                 mother_entity_id=mother.entity_id,
-                mother_name=(
-                    mother.character_name.upper()[:32]
-                    if mother.character_name
-                    else ("" if "@" in mother.identifier else mother.identifier.upper()[:32])
-                ),
+                mother_name=(mother.character_name.upper()[:32] if mother.character_name else ""),
                 birth_x=mother.x,
                 birth_y=mother.y,
                 lineage_eve_id=mother.lineage_eve_id or mother.entity_id,
@@ -207,7 +233,9 @@ class LineageManager:
             )
 
         cap = compute_food_capacity(EVE_STARTING_AGE)
-        bx, by = self._pick_eve_spawn_coord(cursed=cursed, curse_score=curse_score)
+        bx, by = self._pick_eve_spawn_coord(
+            cursed=cursed, curse_score=curse_score, seed_idx=next_entity_id
+        )
         eve_oid = self._pick_eve_object_id(self._eve_spawn_count + next_entity_id)
         return LineageBirthResult(
             is_eve=True,

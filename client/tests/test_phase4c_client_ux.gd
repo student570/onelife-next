@@ -1,24 +1,33 @@
 extends SceneTree
 ## Phase 4C headless tests: EntityView overhead label, Main focus/click queue, WorldView chunked hydration & culling.
 
-const EntityViewScript = preload("res://scripts/world/entity_view.gd")
-const WorldViewScript = preload("res://scripts/world/world_view.gd")
-const MainScript = preload("res://scripts/main.gd")
-const ChunkHydrationQueueScript = preload("res://scripts/world/chunk_hydration_queue.gd")
+const EntityViewScript := preload("res://scripts/world/entity_view.gd")
+const WorldViewScript := preload("res://scripts/world/world_view.gd")
+const MainScript := preload("res://scripts/main.gd")
+
+var _failed: bool = false
+var _done: bool = false
 
 
-func _init() -> void:
+func _process(_delta: float) -> bool:
+	if _done:
+		return true
+	_done = true
 	_test_entity_view_labels()
 	_test_main_focus_and_click_queue()
 	_test_world_view_chunked_hydration_and_culling()
+	if _failed:
+		quit(1)
+		return true
 	print("PHASE4C_CLIENT_UX_OK")
 	quit(0)
+	return true
 
 
 func _assert(cond: bool, msg: String) -> void:
 	if not cond:
+		_failed = true
 		push_error("ASSERT FAILED: " + msg)
-		quit(1)
 
 
 func _test_entity_view_labels() -> void:
@@ -28,7 +37,7 @@ func _test_entity_view_labels() -> void:
 	_assert(not ev._name_label.visible, "empty name must hide _name_label")
 	_assert(ev._name_label.position.y == -112.0, "_name_label must sit above head at y=-112")
 	_assert(ev._name_label.z_index == 20, "_name_label z_index must be 20")
-	_assert(ev._bubble_label.position.y == -138.0, "_bubble_label must sit above name at y=-138")
+	_assert(ev._bubble_label.position.y == -142.0, "_bubble_label must sit above name at y=-142")
 	_assert(ev._bubble_label.grow_vertical == Control.GROW_DIRECTION_BEGIN, "_bubble_label must grow upward")
 
 	ev.update_from_delta({"entity_id": 7, "x": 0.0, "y": 0.0, "name": "ALICE@EXAMPLE", "cursed": false}, null)
@@ -46,8 +55,10 @@ func _test_main_focus_and_click_queue() -> void:
 	main_node.set("_force_input_ready", true)
 
 	var wv: WorldViewScript = main_node.get("world_view")
-	wv.local_entity_id = 1
-	wv.apply_entity_delta({"entities": [{"entity_id": 1, "x": 0.0, "y": 0.0}]})
+	_assert(wv != null, "main_node.world_view must be initialized after _ready()")
+	if wv != null:
+		wv.local_entity_id = 1
+		wv.apply_entity_delta({"entities": [{"entity_id": 1, "x": 0.0, "y": 0.0}]})
 
 	# Focus isolation: focused LineEdit blocks gameplay movement input
 	var le: LineEdit = LineEdit.new()
@@ -56,13 +67,13 @@ func _test_main_focus_and_click_queue() -> void:
 	_assert(bool(main_node.call("_has_text_focus")), "LineEdit focus must be detected")
 	_assert(not bool(main_node.call("_can_accept_gameplay_input")), "text focus must block gameplay input")
 	le.release_focus()
-	le.queue_free()
+	le.free()
 
 	# Click-to-move queue & abort on stuck
-	main_node.call("_build_click_path", Vector2i(0, 0), Vector2i(3, 0))
+	var _r: Variant = main_node.call("_build_click_path", Vector2i(0, 0), Vector2i(3, 0))
 	var q: Array = main_node.get("_click_path_queue")
 	_assert(q.size() == 3, "click path from (0,0) to (3,0) must have 3 steps")
-	main_node.call("_clear_click_path")
+	_r = main_node.call("_clear_click_path")
 	var q2: Array = main_node.get("_click_path_queue")
 	_assert(q2.is_empty(), "clear_click_path must empty queue")
 
@@ -70,7 +81,7 @@ func _test_main_focus_and_click_queue() -> void:
 	_assert(int(main_node.call("_compute_target_fps", 144.0, "NVIDIA GeForce RTX 4070")) == 144, "hardware GPU must use native 144Hz")
 	_assert(int(main_node.call("_compute_target_fps", 120.0, "llvmpipe (LLVM 21.1.8)")) == 60, "llvmpipe must cap at 60 FPS")
 	_assert(int(main_node.call("_compute_target_fps", -1.0, "")) == 60, "headless/unknown refresh must fallback to 60")
-	main_node.queue_free()
+	main_node.free()
 
 
 func _test_world_view_chunked_hydration_and_culling() -> void:
@@ -112,4 +123,4 @@ func _test_world_view_chunked_hydration_and_culling() -> void:
 
 	wv.clear_world()
 	_assert(wv._hydration_queue.pending_count() == 0, "clear_world must leave 0 pending jobs")
-	wv.queue_free()
+	wv.free()

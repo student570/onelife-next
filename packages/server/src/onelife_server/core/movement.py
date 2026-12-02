@@ -31,16 +31,21 @@ class MoveValidationResult(msgspec.Struct, frozen=True):
     new_last_move_ms: int
 
 
+def _finite_or(val: float, default: float) -> float:
+    return val if math.isfinite(val) else default
+
+
 def compute_age_speed_mult(age: float) -> float:
     """Return OHOL age-based movement speed multiplier (slow toddler, peak adult, slower elder)."""
-    if age < 3.0:
-        return 0.6 + 0.1 * max(0.0, age)
-    if age < 14.0:
-        return 0.9 + 0.1 * ((age - 3.0) / 11.0)
-    if age <= 45.0:
+    safe_age = _finite_or(age, 20.0)
+    if safe_age < 3.0:
+        return 0.6 + 0.1 * max(0.0, safe_age)
+    if safe_age < 14.0:
+        return 0.9 + 0.1 * ((safe_age - 3.0) / 11.0)
+    if safe_age <= 45.0:
         return 1.0
-    if age < 60.0:
-        return max(0.75, 1.0 - 0.25 * ((age - 45.0) / 15.0))
+    if safe_age < 60.0:
+        return max(0.75, 1.0 - 0.25 * ((safe_age - 45.0) / 15.0))
     return 0.75
 
 
@@ -51,8 +56,10 @@ def compute_effective_speed_mult(
     age: float | None = None,
 ) -> float:
     """Combine clothing/mount speed_mult, optional age curve, and social bro speed_bonus (+8%)."""
+    safe_base = _finite_or(base_speed_mult, 1.0)
+    safe_bonus = _finite_or(social_speed_bonus, 0.0)
     age_mult = compute_age_speed_mult(age) if age is not None else 1.0
-    return max(0.1, base_speed_mult) * age_mult * (1.0 + max(0.0, social_speed_bonus))
+    return max(0.1, min(10.0, safe_base)) * age_mult * (1.0 + max(0.0, min(1.0, safe_bonus)))
 
 
 def compute_effective_speed_tps(
@@ -97,6 +104,8 @@ def is_tile_blocked(
     y: int,
     tiles: Mapping[tuple[int, int], _TileLike],
     world_objects: Mapping[int, ServerObjectDef],
+    *,
+    max_wide_radius: int = MAX_WIDE_BLOCK_RADIUS,
 ) -> bool:
     """Check if `(x, y)` is blocked directly or by neighbor `left/right_blocking_radius`."""
     cur = tiles.get((x, y))
@@ -107,7 +116,7 @@ def is_tile_blocked(
         and obj.blocks_walking
     ):
         return True
-    for r in range(1, MAX_WIDE_BLOCK_RADIUS + 1):
+    for r in range(1, max(0, max_wide_radius) + 1):
         left_tile = tiles.get((x - r, y))
         if (
             left_tile is not None
@@ -129,6 +138,35 @@ def is_tile_blocked(
     return False
 
 
+def is_path_blocked(
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    tiles: Mapping[tuple[int, int], _TileLike],
+    world_objects: Mapping[int, ServerObjectDef],
+    *,
+    max_wide_radius: int = MAX_WIDE_BLOCK_RADIUS,
+) -> bool:
+    """Check if Bresenham path from `(x0, y0)` to `(x1, y1)` hits a wall or diagonal corner."""
+    steps = iter_line_steps(x0, y0, x1, y1)
+    if (x0 != x1 or y0 != y1) and (not steps or steps[-1] != (x1, y1)):
+        return True
+    prev_x, prev_y = x0, y0
+    for sx, sy in steps:
+        if is_tile_blocked(sx, sy, tiles, world_objects, max_wide_radius=max_wide_radius):
+            return True
+        if sx != prev_x and sy != prev_y:
+            if is_tile_blocked(
+                sx, prev_y, tiles, world_objects, max_wide_radius=max_wide_radius
+            ) and is_tile_blocked(
+                prev_x, sy, tiles, world_objects, max_wide_radius=max_wide_radius
+            ):
+                return True
+        prev_x, prev_y = sx, sy
+    return False
+
+
 def validate_player_move(
     *,
     cur_x: int,
@@ -144,13 +182,25 @@ def validate_player_move(
     age: float | None = None,
 ) -> MoveValidationResult:
     """Validate PlayerMove using a token-bucket distance budget scaled by effective speed."""
+    if target_x == cur_x and target_y == cur_y:
+        return MoveValidationResult(
+            allowed=False,
+            new_x=cur_x,
+            new_y=cur_y,
+            new_facing=cur_facing,
+            new_budget_tiles=move_budget_tiles,
+            new_last_move_ms=last_move_ms,
+        )
+
+    safe_budget = max(0.0, _finite_or(move_budget_tiles, 0.0))
+    effective_now_ms = max(last_move_ms, now_ms)
     effective_tps = compute_effective_speed_tps(speed_mult, social_speed_bonus, age=age)
     max_budget = max(MIN_MOVE_BUDGET_TILES, effective_tps * MOVE_BURST_WINDOW_SEC)
     if last_move_ms <= 0:
         refilled = max_budget
     else:
-        dt_sec = max(0.0, (now_ms - last_move_ms) / 1000.0)
-        refilled = min(max_budget, move_budget_tiles + dt_sec * effective_tps)
+        dt_sec = max(0.0, (effective_now_ms - last_move_ms) / 1000.0)
+        refilled = min(max_budget, safe_budget + dt_sec * effective_tps)
 
     dist = math.hypot(target_x - cur_x, target_y - cur_y)
     dx = target_x - cur_x
@@ -162,13 +212,13 @@ def validate_player_move(
             new_y=target_y,
             new_facing=new_facing,
             new_budget_tiles=max(0.0, refilled - dist),
-            new_last_move_ms=now_ms,
+            new_last_move_ms=effective_now_ms,
         )
     return MoveValidationResult(
         allowed=False,
         new_x=cur_x,
         new_y=cur_y,
         new_facing=cur_facing,
-        new_budget_tiles=refilled,
+        new_budget_tiles=move_budget_tiles,
         new_last_move_ms=last_move_ms,
     )

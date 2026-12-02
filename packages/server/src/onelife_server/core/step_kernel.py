@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Mapping
 
@@ -10,6 +11,7 @@ from onelife_schema import ClientMsg, PlayerMove, ServerObjectDef, ServerWorldBu
 
 from onelife_server.core.containers import transform_container_contents
 from onelife_server.core.movement import (
+    is_path_blocked,
     is_tile_blocked,
     iter_line_steps,
     validate_player_move,
@@ -63,6 +65,9 @@ class PlayerSnapshot(msgspec.Struct, frozen=True):
     craving_id: int = 0
     held_player_id: int = 0
     carried_by_entity_id: int = 0
+    held_metadata_id: int = 0
+    clothing_decay_etas_ms: tuple[tuple[str, int], ...] = ()
+    mounted_decay_time_stretch: float = 1.0
 
 
 class SimInputCommand(msgspec.Struct, frozen=True):
@@ -78,6 +83,7 @@ class MoveDelta(msgspec.Struct, frozen=True):
     new_facing: int
     new_move_budget_tiles: float = 8.0
     new_last_move_ms: int = 0
+    cmd_seq: int = 0
 
 
 class TileChangedDelta(msgspec.Struct, frozen=True):
@@ -103,6 +109,7 @@ class HeldChangedDelta(msgspec.Struct, frozen=True):
     new_held_decay_eta_ms: int = 0
     new_held_decay_time_stretch: float = 1.0
     overflow_drops: tuple[tuple[int, int], ...] = ()
+    held_metadata_id: int = 0
 
 
 class FoodChangedDelta(msgspec.Struct, frozen=True):
@@ -112,12 +119,14 @@ class FoodChangedDelta(msgspec.Struct, frozen=True):
     last_ate_id: int
     new_eaten_food_ids: frozenset[int]
     alcohol_value: int = 0
+    satisfied_craving: bool = False
 
 
 class ClothingChangedDelta(msgspec.Struct, frozen=True):
     entity_id: int
     new_clothing_slots: tuple[tuple[str, int], ...]
     new_speed_mult: float
+    new_clothing_decay_etas_ms: tuple[tuple[str, int], ...] = ()
 
 
 class MountChangedDelta(msgspec.Struct, frozen=True):
@@ -128,6 +137,7 @@ class MountChangedDelta(msgspec.Struct, frozen=True):
     new_mounted_contained_etas_ms: tuple[int, ...] = ()
     new_mounted_decay_eta_ms: int = 0
     new_mounted_metadata_id: int = 0
+    new_mounted_decay_time_stretch: float = 1.0
 
 
 class HomeChangedDelta(msgspec.Struct, frozen=True):
@@ -142,6 +152,7 @@ class CarryChangedDelta(msgspec.Struct, frozen=True):
     carrying: bool
     drop_x: int = 0
     drop_y: int = 0
+    cmd_seq: int = 0
 
 
 class AuditEventDelta(msgspec.Struct, frozen=True):
@@ -180,14 +191,66 @@ def _auto_decay_eta(
     return (now_ms + dur) if dur > 0 else 0
 
 
+def _is_wall_tile(
+    x: int,
+    y: int,
+    tiles: Mapping[tuple[int, int], TileSnapshot],
+    world_objects: Mapping[int, ServerObjectDef],
+) -> bool:
+    mt = tiles.get((x, y))
+    if mt is None or mt.object_id <= 0:
+        return False
+    mobj = world_objects.get(mt.object_id)
+    return mobj is not None and mobj.wall_layer
+
+
+def _has_wall_between(
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    tiles: Mapping[tuple[int, int], TileSnapshot],
+    world_objects: Mapping[int, ServerObjectDef],
+) -> bool:
+    if max(abs(x1 - x0), abs(y1 - y0)) <= 1:
+        return False
+    steps = iter_line_steps(x0, y0, x1, y1)
+    if not steps or steps[-1] != (x1, y1):
+        return True
+    prev_x, prev_y = x0, y0
+    for idx, (sx, sy) in enumerate(steps):
+        if sx != prev_x and sy != prev_y:
+            if _is_wall_tile(sx, prev_y, tiles, world_objects) and _is_wall_tile(
+                prev_x, sy, tiles, world_objects
+            ):
+                return True
+        if idx < len(steps) - 1 and _is_wall_tile(sx, sy, tiles, world_objects):
+            return True
+        prev_x, prev_y = sx, sy
+    return False
+
+
+def _is_single_or_last_use(obj: ServerObjectDef | None) -> bool:
+    if obj is None:
+        return False
+    if obj.is_use_dummy:
+        return obj.use_dummy_index == 0
+    return obj.num_uses <= 1
+
+
 def _consume_held_food_id(
     held_id: int,
     transition_index: TransitionIndex | None,
     world_bundle: ServerWorldBundle | None,
     rng: random.Random,
     age: float,
-) -> int:
+    *,
+    now_ms: int = 0,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
+) -> tuple[int, tuple[tuple[int, int], ...]]:
     if transition_index is not None and world_bundle is not None:
+        held_obj = world_bundle.objects.get(held_id)
+        last_use = _is_single_or_last_use(held_obj)
         outcome = evaluate_transition(
             transition_index,
             world_bundle,
@@ -195,14 +258,31 @@ def _consume_held_food_id(
             target_id=-1,
             rng=rng,
             player_age=age,
+            last_use_actor=last_use,
         )
         if outcome.matched and outcome.new_target == 0:
-            return outcome.new_actor
-    return 0
-
-
-def _is_single_or_last_use(obj: ServerObjectDef | None) -> bool:
-    return obj is not None and obj.num_uses <= 1 and not obj.is_use_dummy
+            return outcome.new_actor, ()
+        if outcome.blocked_by_age:
+            # Residue item cannot be held at this age -> drop residue to ground as overflow
+            adult_outcome = evaluate_transition(
+                transition_index,
+                world_bundle,
+                actor_id=held_id,
+                target_id=-1,
+                rng=rng,
+                player_age=100.0,
+                last_use_actor=last_use,
+            )
+            if (
+                adult_outcome.matched
+                and adult_outcome.new_target == 0
+                and adult_outcome.new_actor > 0
+            ):
+                drop_eta = _auto_decay_eta(
+                    adult_outcome.new_actor, now_ms, transition_index, epoch_seconds
+                )
+                return 0, ((adult_outcome.new_actor, drop_eta),)
+    return 0, ()
 
 
 def evaluate_tick_commands(
@@ -232,7 +312,7 @@ def evaluate_tick_commands(
     home_changes: list[HomeChangedDelta] = []
     carry_changes: list[CarryChangedDelta] = []
 
-    for cmd in commands:
+    for cmd_seq, cmd in enumerate(commands):
         p = local_players.get(cmd.entity_id)
         if p is None:
             continue
@@ -241,8 +321,7 @@ def evaluate_tick_commands(
         if isinstance(msg, PlayerMove):
             if p.carried_by_entity_id > 0:
                 continue
-            path_steps = iter_line_steps(p.x, p.y, msg.target_x, msg.target_y)
-            if any(is_tile_blocked(sx, sy, local_tiles, world_objects) for sx, sy in path_steps):
+            if is_path_blocked(p.x, p.y, msg.target_x, msg.target_y, local_tiles, world_objects):
                 continue
             cur_tile = local_tiles.get((p.x, p.y))
             floor_mult = 1.0
@@ -250,12 +329,16 @@ def evaluate_tick_commands(
                 if (
                     cur_tile.floor_id > 0
                     and (fl_obj := world_objects.get(cur_tile.floor_id)) is not None
+                    and math.isfinite(fl_obj.speed_mult)
+                    and fl_obj.speed_mult > 0.0
                 ):
-                    floor_mult = max(0.5, fl_obj.speed_mult)
-                elif (
+                    floor_mult = max(floor_mult, max(0.5, fl_obj.speed_mult))
+                if (
                     cur_tile.object_id > 0
                     and (road_obj := world_objects.get(cur_tile.object_id)) is not None
-                    and road_obj.road_parent_id >= 0
+                    and road_obj.road_parent_id > 0
+                    and math.isfinite(road_obj.speed_mult)
+                    and road_obj.speed_mult > 0.0
                 ):
                     floor_mult = max(floor_mult, road_obj.speed_mult)
             mv_res = validate_player_move(
@@ -288,6 +371,7 @@ def evaluate_tick_commands(
                         mv_res.new_facing,
                         mv_res.new_budget_tiles,
                         mv_res.new_last_move_ms,
+                        cmd_seq=cmd_seq,
                     )
                 )
                 if p.held_player_id > 0 and (baby := local_players.get(p.held_player_id)):
@@ -304,20 +388,27 @@ def evaluate_tick_commands(
                             mv_res.new_y,
                             mv_res.new_facing,
                             baby.move_budget_tiles,
-                            now_ms,
+                            baby.last_move_ms,
+                            cmd_seq=cmd_seq,
                         )
                     )
             continue
 
         if not isinstance(msg, TileAction):
             continue
+        if p.carried_by_entity_id > 0:
+            continue
         max_dist = 2
         if msg.action == "use" and p.held_object_id in world_objects:
             max_dist = max(2, world_objects[p.held_object_id].use_distance)
-        if msg.action not in ("eat", "wear", "unwear") and (
-            abs(msg.x - p.x) > max_dist or abs(msg.y - p.y) > max_dist
-        ):
-            continue
+        cheb_dist = max(abs(msg.x - p.x), abs(msg.y - p.y))
+        if msg.action not in ("eat", "wear", "unwear"):
+            if cheb_dist > max_dist:
+                continue
+            if cheb_dist > 1 and _has_wall_between(
+                p.x, p.y, msg.x, msg.y, local_tiles, world_objects
+            ):
+                continue
         coord = (msg.x, msg.y)
         tile = local_tiles.get(coord, TileSnapshot(object_id=0))
         cur_obj = tile.object_id
@@ -338,7 +429,7 @@ def evaluate_tick_commands(
                 ),
                 None,
             )
-            if baby_target is not None and cur_obj == 0:
+            if baby_target is not None:
                 local_players[p.entity_id] = msgspec.structs.replace(
                     p, held_player_id=baby_target.entity_id
                 )
@@ -349,7 +440,9 @@ def evaluate_tick_commands(
                     y=p.y,
                 )
                 carry_changes.append(
-                    CarryChangedDelta(p.entity_id, baby_target.entity_id, True, p.x, p.y)
+                    CarryChangedDelta(
+                        p.entity_id, baby_target.entity_id, True, p.x, p.y, cmd_seq=cmd_seq
+                    )
                 )
                 audit_events.append(
                     AuditEventDelta("baby_pickup", now_ms, p.entity_id, msg.x, msg.y, 0)
@@ -365,7 +458,7 @@ def evaluate_tick_commands(
                     else _auto_decay_eta(cur_obj, now_ms, transition_index, epoch_seconds)
                 )
                 local_tiles[coord] = TileSnapshot(
-                    object_id=0, metadata_id=tile.metadata_id, floor_id=tile.floor_id
+                    object_id=0, metadata_id=0, floor_id=tile.floor_id
                 )
                 local_players[p.entity_id] = msgspec.structs.replace(
                     p,
@@ -374,6 +467,7 @@ def evaluate_tick_commands(
                     held_contained_etas_ms=tile.contained_decay_etas_ms,
                     held_decay_eta_ms=held_eta,
                     held_decay_time_stretch=tile.decay_time_stretch,
+                    held_metadata_id=tile.metadata_id,
                 )
                 tile_changes.append(
                     TileChangedDelta(
@@ -381,7 +475,7 @@ def evaluate_tick_commands(
                         msg.y,
                         0,
                         decay_eta_ms=0,
-                        metadata_id=tile.metadata_id,
+                        metadata_id=0,
                         floor_id=tile.floor_id,
                     )
                 )
@@ -393,6 +487,7 @@ def evaluate_tick_commands(
                         tile.contained_decay_etas_ms,
                         held_eta,
                         tile.decay_time_stretch,
+                        held_metadata_id=tile.metadata_id,
                     )
                 )
                 audit_events.append(
@@ -403,15 +498,15 @@ def evaluate_tick_commands(
             ):
                 picked_floor = tile.floor_id
                 held_eta = _auto_decay_eta(picked_floor, now_ms, transition_index, epoch_seconds)
-                local_tiles[coord] = TileSnapshot(
-                    object_id=0, metadata_id=tile.metadata_id, floor_id=0
-                )
+                local_tiles[coord] = TileSnapshot(object_id=0, metadata_id=0, floor_id=0)
                 local_players[p.entity_id] = msgspec.structs.replace(
                     p,
                     held_object_id=picked_floor,
                     held_contained_ids=(),
                     held_contained_etas_ms=(),
                     held_decay_eta_ms=held_eta,
+                    held_decay_time_stretch=1.0,
+                    held_metadata_id=tile.metadata_id,
                 )
                 tile_changes.append(
                     TileChangedDelta(
@@ -419,18 +514,25 @@ def evaluate_tick_commands(
                         msg.y,
                         0,
                         decay_eta_ms=0,
-                        metadata_id=tile.metadata_id,
+                        metadata_id=0,
                         floor_id=0,
                     )
                 )
                 held_changes.append(
-                    HeldChangedDelta(p.entity_id, picked_floor, new_held_decay_eta_ms=held_eta)
+                    HeldChangedDelta(
+                        p.entity_id,
+                        picked_floor,
+                        new_held_decay_eta_ms=held_eta,
+                        held_metadata_id=tile.metadata_id,
+                    )
                 )
                 audit_events.append(
                     AuditEventDelta("floor_pickup", now_ms, p.entity_id, msg.x, msg.y, picked_floor)
                 )
 
-        elif msg.action == "swap" and p.held_object_id > 0 and cur_obj > 0:
+        elif (
+            msg.action == "swap" and p.held_object_id > 0 and p.held_player_id == 0 and cur_obj > 0
+        ):
             if p.age < DEFAULT_ACTION_AGE or not can_pickup_ground_object(
                 cur_obj, p.age, world_objects
             ):
@@ -451,7 +553,7 @@ def evaluate_tick_commands(
                 contained_ids=p.held_contained_ids,
                 contained_decay_etas_ms=p.held_contained_etas_ms,
                 decay_eta_ms=old_eta,
-                metadata_id=tile.metadata_id,
+                metadata_id=p.held_metadata_id,
                 decay_time_stretch=p.held_decay_time_stretch,
                 floor_id=tile.floor_id,
             )
@@ -462,6 +564,7 @@ def evaluate_tick_commands(
                 held_contained_etas_ms=tile.contained_decay_etas_ms,
                 held_decay_eta_ms=new_held_eta,
                 held_decay_time_stretch=tile.decay_time_stretch,
+                held_metadata_id=tile.metadata_id,
             )
             tile_changes.append(
                 TileChangedDelta(
@@ -472,7 +575,7 @@ def evaluate_tick_commands(
                     decay_time_stretch=p.held_decay_time_stretch,
                     contained_ids=p.held_contained_ids,
                     contained_decay_etas_ms=p.held_contained_etas_ms,
-                    metadata_id=tile.metadata_id,
+                    metadata_id=p.held_metadata_id,
                     floor_id=tile.floor_id,
                 )
             )
@@ -484,25 +587,33 @@ def evaluate_tick_commands(
                     tile.contained_decay_etas_ms,
                     new_held_eta,
                     tile.decay_time_stretch,
+                    held_metadata_id=tile.metadata_id,
                 )
             )
+            old_held_obj = world_objects.get(old_held)
+            if old_held_obj is not None and old_held_obj.home_marker:
+                home_changes.append(HomeChangedDelta(p.entity_id, msg.x, msg.y))
             audit_events.append(
                 AuditEventDelta("tile_swap", now_ms, p.entity_id, msg.x, msg.y, cur_obj)
             )
 
         elif msg.action == "drop" and p.held_player_id > 0:
-            baby = local_players.get(p.held_player_id)
+            baby_id = p.held_player_id
+            baby = local_players.get(baby_id)
+            drop_x, drop_y = msg.x, msg.y
+            if is_tile_blocked(drop_x, drop_y, local_tiles, world_objects):
+                drop_x, drop_y = p.x, p.y
             local_players[p.entity_id] = msgspec.structs.replace(p, held_player_id=0)
             if baby is not None:
                 local_players[baby.entity_id] = msgspec.structs.replace(
-                    baby, carried_by_entity_id=0, x=msg.x, y=msg.y
+                    baby, carried_by_entity_id=0, x=drop_x, y=drop_y
                 )
-                carry_changes.append(
-                    CarryChangedDelta(p.entity_id, baby.entity_id, False, msg.x, msg.y)
-                )
-                audit_events.append(
-                    AuditEventDelta("baby_drop", now_ms, p.entity_id, msg.x, msg.y, 0)
-                )
+            carry_changes.append(
+                CarryChangedDelta(p.entity_id, baby_id, False, drop_x, drop_y, cmd_seq=cmd_seq)
+            )
+            audit_events.append(
+                AuditEventDelta("baby_drop", now_ms, p.entity_id, drop_x, drop_y, 0)
+            )
 
         elif msg.action == "drop" and p.held_object_id > 0:
             dropped_id = p.held_object_id
@@ -514,12 +625,13 @@ def evaluate_tick_commands(
                 and tile.floor_id == 0
                 and tile.object_id == 0
             ):
+                placed_meta = p.held_metadata_id if p.held_metadata_id > 0 else tile.metadata_id
                 local_tiles[coord] = TileSnapshot(
                     object_id=tile.object_id,
                     contained_ids=tile.contained_ids,
                     contained_decay_etas_ms=tile.contained_decay_etas_ms,
                     decay_eta_ms=tile.decay_eta_ms,
-                    metadata_id=tile.metadata_id,
+                    metadata_id=placed_meta,
                     decay_time_stretch=tile.decay_time_stretch,
                     floor_id=dropped_id,
                 )
@@ -529,6 +641,8 @@ def evaluate_tick_commands(
                     held_contained_ids=(),
                     held_contained_etas_ms=(),
                     held_decay_eta_ms=0,
+                    held_decay_time_stretch=1.0,
+                    held_metadata_id=0,
                 )
                 tile_changes.append(
                     TileChangedDelta(
@@ -539,22 +653,38 @@ def evaluate_tick_commands(
                         decay_time_stretch=tile.decay_time_stretch,
                         contained_ids=tile.contained_ids,
                         contained_decay_etas_ms=tile.contained_decay_etas_ms,
-                        metadata_id=tile.metadata_id,
+                        metadata_id=placed_meta,
                         floor_id=dropped_id,
                     )
                 )
-                held_changes.append(HeldChangedDelta(p.entity_id, 0))
+                held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
                 audit_events.append(
                     AuditEventDelta("floor_place", now_ms, p.entity_id, msg.x, msg.y, dropped_id)
                 )
                 continue
 
-            drop_coord: tuple[int, int] | None = coord if cur_obj == 0 else None
+            drop_coord: tuple[int, int] | None = (
+                coord
+                if cur_obj == 0
+                and not is_tile_blocked(coord[0], coord[1], local_tiles, world_objects)
+                else None
+            )
             if drop_coord is None:
                 for dy in (0, 1, -1):
                     for dx in (0, 1, -1):
                         cand = (msg.x + dx, msg.y + dy)
-                        if local_tiles.get(cand, TileSnapshot(object_id=0)).object_id == 0:
+                        cand_dist = max(abs(cand[0] - p.x), abs(cand[1] - p.y))
+                        if cand_dist > 2:
+                            continue
+                        if cand_dist > 1 and _has_wall_between(
+                            p.x, p.y, cand[0], cand[1], local_tiles, world_objects
+                        ):
+                            continue
+                        if local_tiles.get(
+                            cand, TileSnapshot(object_id=0)
+                        ).object_id == 0 and not is_tile_blocked(
+                            cand[0], cand[1], local_tiles, world_objects
+                        ):
                             drop_coord = cand
                             break
                     if drop_coord is not None:
@@ -572,7 +702,7 @@ def evaluate_tick_commands(
                 contained_ids=p.held_contained_ids,
                 contained_decay_etas_ms=p.held_contained_etas_ms,
                 decay_eta_ms=eta_ms,
-                metadata_id=drop_tile.metadata_id,
+                metadata_id=p.held_metadata_id,
                 decay_time_stretch=p.held_decay_time_stretch,
                 floor_id=drop_tile.floor_id,
             )
@@ -583,6 +713,7 @@ def evaluate_tick_commands(
                 held_contained_etas_ms=(),
                 held_decay_eta_ms=0,
                 held_decay_time_stretch=1.0,
+                held_metadata_id=0,
             )
             tile_changes.append(
                 TileChangedDelta(
@@ -593,11 +724,11 @@ def evaluate_tick_commands(
                     decay_time_stretch=p.held_decay_time_stretch,
                     contained_ids=p.held_contained_ids,
                     contained_decay_etas_ms=p.held_contained_etas_ms,
-                    metadata_id=drop_tile.metadata_id,
+                    metadata_id=p.held_metadata_id,
                     floor_id=drop_tile.floor_id,
                 )
             )
-            held_changes.append(HeldChangedDelta(p.entity_id, 0))
+            held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
             if dropped_obj is not None and dropped_obj.home_marker:
                 home_changes.append(HomeChangedDelta(p.entity_id, drop_coord[0], drop_coord[1]))
             audit_events.append(
@@ -629,6 +760,8 @@ def evaluate_tick_commands(
             )
 
         elif msg.action == "use" and transition_index is not None and world_bundle is not None:
+            if p.held_player_id > 0:
+                continue
             actor_obj = world_objects.get(p.held_object_id)
             target_obj = world_objects.get(cur_obj)
             used_floor_target = False
@@ -663,13 +796,23 @@ def evaluate_tick_commands(
                 new_floor_id = outcome.new_target if (new_t_obj and new_t_obj.floor) else 0
                 new_obj_id = 0 if (new_t_obj and new_t_obj.floor) else outcome.new_target
                 eta_ms = _auto_decay_eta(new_obj_id, now_ms, transition_index, epoch_seconds)
+                kept_ids, kept_etas, fl_overflow = transform_container_contents(
+                    world_objects,
+                    tile.floor_id,
+                    new_obj_id,
+                    tile.contained_ids,
+                    tile.contained_decay_etas_ms,
+                    now_ms,
+                )
+                new_stretch = 1.0 if new_obj_id != cur_obj else tile.decay_time_stretch
+                new_meta = 0 if (new_obj_id == 0 and new_floor_id == 0) else tile.metadata_id
                 local_tiles[coord] = TileSnapshot(
                     object_id=new_obj_id,
-                    contained_ids=tile.contained_ids,
-                    contained_decay_etas_ms=tile.contained_decay_etas_ms,
+                    contained_ids=kept_ids,
+                    contained_decay_etas_ms=kept_etas,
                     decay_eta_ms=eta_ms,
-                    metadata_id=tile.metadata_id,
-                    decay_time_stretch=tile.decay_time_stretch,
+                    metadata_id=new_meta,
+                    decay_time_stretch=new_stretch,
                     floor_id=new_floor_id,
                 )
                 tile_changes.append(
@@ -678,14 +821,18 @@ def evaluate_tick_commands(
                         msg.y,
                         new_obj_id,
                         decay_eta_ms=eta_ms,
-                        decay_time_stretch=tile.decay_time_stretch,
-                        contained_ids=tile.contained_ids,
-                        contained_decay_etas_ms=tile.contained_decay_etas_ms,
-                        metadata_id=tile.metadata_id,
+                        decay_time_stretch=new_stretch,
+                        contained_ids=kept_ids,
+                        contained_decay_etas_ms=kept_etas,
+                        metadata_id=new_meta,
+                        overflow_drops=fl_overflow,
                         floor_id=new_floor_id,
+                        move_mode=outcome.move,
+                        desired_move_dist=outcome.desired_move_dist,
                     )
                 )
             elif outcome.new_target != cur_obj or outcome.move > 0:
+                new_stretch = 1.0 if outcome.new_target != cur_obj else tile.decay_time_stretch
                 if new_t_obj is not None and new_t_obj.floor:
                     _, _, fl_overflow = transform_container_contents(
                         world_objects,
@@ -701,7 +848,7 @@ def evaluate_tick_commands(
                         contained_decay_etas_ms=(),
                         decay_eta_ms=0,
                         metadata_id=tile.metadata_id,
-                        decay_time_stretch=tile.decay_time_stretch,
+                        decay_time_stretch=new_stretch,
                         floor_id=outcome.new_target,
                     )
                     tile_changes.append(
@@ -710,15 +857,19 @@ def evaluate_tick_commands(
                             msg.y,
                             0,
                             decay_eta_ms=0,
-                            decay_time_stretch=tile.decay_time_stretch,
+                            decay_time_stretch=new_stretch,
                             metadata_id=tile.metadata_id,
                             overflow_drops=fl_overflow,
                             floor_id=outcome.new_target,
                         )
                     )
                 else:
-                    eta_ms = _auto_decay_eta(
-                        outcome.new_target, now_ms, transition_index, epoch_seconds
+                    eta_ms = (
+                        tile.decay_eta_ms
+                        if outcome.new_target == cur_obj and tile.decay_eta_ms > 0
+                        else _auto_decay_eta(
+                            outcome.new_target, now_ms, transition_index, epoch_seconds
+                        )
                     )
                     kept_ids, kept_etas, overflow = transform_container_contents(
                         world_objects,
@@ -728,13 +879,16 @@ def evaluate_tick_commands(
                         tile.contained_decay_etas_ms,
                         now_ms,
                     )
+                    new_meta = (
+                        0 if (outcome.new_target == 0 and tile.floor_id == 0) else tile.metadata_id
+                    )
                     local_tiles[coord] = TileSnapshot(
                         object_id=outcome.new_target,
                         contained_ids=kept_ids,
                         contained_decay_etas_ms=kept_etas,
                         decay_eta_ms=eta_ms,
-                        metadata_id=tile.metadata_id,
-                        decay_time_stretch=tile.decay_time_stretch,
+                        metadata_id=new_meta,
+                        decay_time_stretch=new_stretch,
                         floor_id=tile.floor_id,
                     )
                     tile_changes.append(
@@ -743,10 +897,10 @@ def evaluate_tick_commands(
                             msg.y,
                             outcome.new_target,
                             decay_eta_ms=eta_ms,
-                            decay_time_stretch=tile.decay_time_stretch,
+                            decay_time_stretch=new_stretch,
                             contained_ids=kept_ids,
                             contained_decay_etas_ms=kept_etas,
-                            metadata_id=tile.metadata_id,
+                            metadata_id=new_meta,
                             overflow_drops=overflow,
                             floor_id=tile.floor_id,
                             move_mode=outcome.move,
@@ -773,6 +927,8 @@ def evaluate_tick_commands(
                     held_contained_ids=kept_h_ids,
                     held_contained_etas_ms=kept_h_etas,
                     held_decay_eta_ms=new_actor_eta,
+                    held_decay_time_stretch=1.0,
+                    held_metadata_id=0,
                 )
                 held_changes.append(
                     HeldChangedDelta(
@@ -781,7 +937,9 @@ def evaluate_tick_commands(
                         kept_h_ids,
                         kept_h_etas,
                         new_held_decay_eta_ms=new_actor_eta,
+                        new_held_decay_time_stretch=1.0,
                         overflow_drops=h_overflow,
+                        held_metadata_id=0,
                     )
                 )
             audit_events.append(
@@ -802,8 +960,14 @@ def evaluate_tick_commands(
             )
             if not eat_res.ate:
                 continue
-            new_held = _consume_held_food_id(
-                p.held_object_id, transition_index, world_bundle, sim_rng, p.age
+            new_held, blocked_drops = _consume_held_food_id(
+                p.held_object_id,
+                transition_index,
+                world_bundle,
+                sim_rng,
+                p.age,
+                now_ms=now_ms,
+                epoch_seconds=epoch_seconds,
             )
             kept_h_ids, kept_h_etas, h_overflow = transform_container_contents(
                 world_objects,
@@ -813,16 +977,29 @@ def evaluate_tick_commands(
                 p.held_contained_etas_ms,
                 now_ms,
             )
-            new_held_eta = _auto_decay_eta(new_held, now_ms, transition_index, epoch_seconds)
+            if blocked_drops:
+                h_overflow = (*h_overflow, *blocked_drops)
+            held_changed = new_held != p.held_object_id or bool(h_overflow)
+            new_held_eta = (
+                _auto_decay_eta(new_held, now_ms, transition_index, epoch_seconds)
+                if held_changed
+                else p.held_decay_eta_ms
+            )
+            new_held_stretch = 1.0 if held_changed else p.held_decay_time_stretch
+            new_held_meta = 0 if held_changed else p.held_metadata_id
+            new_craving = 0 if eat_res.satisfied_craving else p.craving_id
             local_players[p.entity_id] = msgspec.structs.replace(
                 p,
                 held_object_id=new_held,
                 held_contained_ids=kept_h_ids,
                 held_contained_etas_ms=kept_h_etas,
                 held_decay_eta_ms=new_held_eta,
+                held_decay_time_stretch=new_held_stretch,
+                held_metadata_id=new_held_meta,
                 food=eat_res.new_food,
                 yum_bonus=eat_res.new_yum_bonus,
                 eaten_food_ids=eat_res.new_eaten_food_ids,
+                craving_id=new_craving,
             )
             if new_held != p.held_object_id or h_overflow:
                 held_changes.append(
@@ -832,7 +1009,9 @@ def evaluate_tick_commands(
                         kept_h_ids,
                         kept_h_etas,
                         new_held_decay_eta_ms=new_held_eta,
+                        new_held_decay_time_stretch=1.0,
                         overflow_drops=h_overflow,
+                        held_metadata_id=0,
                     )
                 )
             food_changes.append(
@@ -843,6 +1022,7 @@ def evaluate_tick_commands(
                     food_obj.id,
                     eat_res.new_eaten_food_ids,
                     alcohol_value=food_obj.alcohol,
+                    satisfied_craving=eat_res.satisfied_craving,
                 )
             )
             audit_events.append(
@@ -853,16 +1033,29 @@ def evaluate_tick_commands(
             food_obj = world_objects.get(p.held_object_id)
             if food_obj is None or food_obj.food_value <= 0:
                 continue
-            recipient = next(
-                (
-                    o
-                    for o in local_players.values()
-                    if o.entity_id != p.entity_id and o.x == msg.x and o.y == msg.y
-                ),
-                None,
-            )
-            if recipient is None:
+            candidates = [
+                o
+                for o in local_players.values()
+                if o.entity_id != p.entity_id
+                and o.food < o.max_food
+                and (
+                    (p.held_player_id > 0 and o.entity_id == p.held_player_id)
+                    or (o.x == msg.x and o.y == msg.y)
+                )
+            ]
+            if not candidates:
                 continue
+            held_pid = p.held_player_id
+            candidates.sort(
+                key=lambda o: (
+                    0
+                    if (held_pid > 0 and o.entity_id == held_pid)
+                    else (1 if o.age < DEFAULT_ACTION_AGE else 2),
+                    o.food / max(1, o.max_food),
+                    o.entity_id,
+                )
+            )
+            recipient = candidates[0]
             eat_res = evaluate_eat(
                 food_obj,
                 current_food=recipient.food,
@@ -873,8 +1066,14 @@ def evaluate_tick_commands(
             )
             if not eat_res.ate:
                 continue
-            new_held = _consume_held_food_id(
-                p.held_object_id, transition_index, world_bundle, sim_rng, p.age
+            new_held, blocked_drops = _consume_held_food_id(
+                p.held_object_id,
+                transition_index,
+                world_bundle,
+                sim_rng,
+                p.age,
+                now_ms=now_ms,
+                epoch_seconds=epoch_seconds,
             )
             kept_h_ids, kept_h_etas, h_overflow = transform_container_contents(
                 world_objects,
@@ -884,19 +1083,31 @@ def evaluate_tick_commands(
                 p.held_contained_etas_ms,
                 now_ms,
             )
-            new_held_eta = _auto_decay_eta(new_held, now_ms, transition_index, epoch_seconds)
+            if blocked_drops:
+                h_overflow = (*h_overflow, *blocked_drops)
+            held_changed = new_held != p.held_object_id or bool(h_overflow)
+            new_held_eta = (
+                _auto_decay_eta(new_held, now_ms, transition_index, epoch_seconds)
+                if held_changed
+                else p.held_decay_eta_ms
+            )
+            new_held_stretch = 1.0 if held_changed else p.held_decay_time_stretch
+            new_held_meta = 0 if held_changed else p.held_metadata_id
             local_players[p.entity_id] = msgspec.structs.replace(
                 p,
                 held_object_id=new_held,
                 held_contained_ids=kept_h_ids,
                 held_contained_etas_ms=kept_h_etas,
                 held_decay_eta_ms=new_held_eta,
+                held_decay_time_stretch=new_held_stretch,
+                held_metadata_id=new_held_meta,
             )
             local_players[recipient.entity_id] = msgspec.structs.replace(
                 recipient,
                 food=eat_res.new_food,
                 yum_bonus=eat_res.new_yum_bonus,
                 eaten_food_ids=eat_res.new_eaten_food_ids,
+                craving_id=(0 if eat_res.satisfied_craving else recipient.craving_id),
             )
             if new_held != p.held_object_id or h_overflow:
                 held_changes.append(
@@ -906,7 +1117,9 @@ def evaluate_tick_commands(
                         kept_h_ids,
                         kept_h_etas,
                         new_held_decay_eta_ms=new_held_eta,
+                        new_held_decay_time_stretch=1.0,
                         overflow_drops=h_overflow,
+                        held_metadata_id=0,
                     )
                 )
             food_changes.append(
@@ -917,13 +1130,14 @@ def evaluate_tick_commands(
                     food_obj.id,
                     eat_res.new_eaten_food_ids,
                     alcohol_value=food_obj.alcohol,
+                    satisfied_craving=eat_res.satisfied_craving,
                 )
             )
             audit_events.append(
                 AuditEventDelta(
                     "player_feed",
                     now_ms,
-                    recipient.entity_id,
+                    p.entity_id,
                     recipient.x,
                     recipient.y,
                     food_obj.id,

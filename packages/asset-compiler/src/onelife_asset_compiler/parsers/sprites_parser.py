@@ -28,26 +28,19 @@ def parse_sprite_txt(sprite_id: int, text: str, has_hd_png: bool) -> SpriteMeta:
 
     if len(tokens) >= 2:
         tag = tokens[0]
-        try:
-            multiplicative_blend = int(tokens[1]) == 1
-        except ValueError:
-            multiplicative_blend = False
+        multiplicative_blend = int(tokens[1]) == 1
         no_flip = "NoFlip" in tag
 
     if len(tokens) >= 4:
-        try:
-            center_anchor_x = int(tokens[2])
-        except ValueError:
-            center_anchor_x = 0
-        try:
-            center_anchor_y = int(tokens[3])
-        except ValueError:
-            center_anchor_y = 0
+        center_anchor_x = int(tokens[2])
+        center_anchor_y = int(tokens[3])
 
-    if len(tokens) >= 5 and tokens[4].startswith("author="):
-        author_val = tokens[4][len("author=") :]
-        if author_val:
-            author_tag = author_val
+    for tok in tokens[4:]:
+        if tok.startswith("author="):
+            author_val = tok[len("author=") :]
+            if author_val:
+                author_tag = author_val
+            break
 
     remappable, remap_target = _compute_remappable(tag)
     return SpriteMeta(
@@ -71,6 +64,10 @@ def load_all_sprites(data_dir: Path) -> tuple[dict[int, SpriteMeta], list[str]]:
     sprites: dict[int, SpriteMeta] = {}
     errors: list[str] = []
 
+    if not sprites_dir.is_dir():
+        errors.append(f"Missing sprites directory: {sprites_dir}")
+        return sprites, errors
+
     for txt_path in sorted(sprites_dir.glob("*.txt")):
         if txt_path.name == "nextSpriteNumber.txt":
             continue
@@ -84,7 +81,15 @@ def load_all_sprites(data_dir: Path) -> tuple[dict[int, SpriteMeta], list[str]]:
         has_tga = (sprites_dir / f"{sprite_id}.tga").is_file()
         if not has_hd and not has_tga:
             errors.append(f"Sprite {sprite_id} has {txt_path.name} but neither .png nor .tga")
-        text = txt_path.read_text(encoding="utf-8")
-        sprites[sprite_id] = parse_sprite_txt(sprite_id, text, has_hd)
+            continue
+        if sprite_id in sprites:
+            errors.append(f"Duplicate sprite id {sprite_id} in {txt_path.name}")
+            continue
+        try:
+            text = txt_path.read_text(encoding="utf-8")
+            sprites[sprite_id] = parse_sprite_txt(sprite_id, text, has_hd)
+        except (ValueError, UnicodeDecodeError, OSError) as exc:
+            errors.append(f"Failed to parse sprite {txt_path.name}: {exc}")
+            continue
 
     return sprites, errors

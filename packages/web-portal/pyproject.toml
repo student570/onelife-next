@@ -1,6 +1,6 @@
 [project]
 name = "onelife-portal"
-version = "0.1.0"
+version = "0.4.0"
 description = "Read-only SQLite web portal and loopback admin proxy for onelife-next"
 requires-python = ">=3.12"
 dependencies = [

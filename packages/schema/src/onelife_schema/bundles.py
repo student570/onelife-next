@@ -13,7 +13,9 @@ Split design guarantees strict separation of concerns:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from typing import Literal
 
 import msgspec
 
@@ -29,7 +31,15 @@ from onelife_schema.assets import (
     SpriteLayer,
     SpriteMeta,
     TransitionRule,
+    validate_safe_rel_path,
+    validate_sha256_hex,
 )
+
+# Named tuple indices for ClientCatalogBundle.transitions 4-tuple hints.
+TRANSITION_HINT_ACTOR: int = 0
+TRANSITION_HINT_TARGET: int = 1
+TRANSITION_HINT_NEW_ACTOR: int = 2
+TRANSITION_HINT_NEW_TARGET: int = 3
 
 # Canonical 23-float64 track tuple layout for CompactAnimationDef.sprite_tracks / slot_tracks.
 # Evolution rule: appending new elements or changing semantics MUST increment
@@ -62,63 +72,82 @@ ANIM_TRACK_FIELD_ORDER: tuple[str, ...] = (
 ANIM_TRACK_FIELD_COUNT: int = len(ANIM_TRACK_FIELD_ORDER)
 
 
+def _validate_track_floats(values: Sequence[float]) -> tuple[float, ...]:
+    if len(values) != ANIM_TRACK_FIELD_COUNT:
+        raise ValueError(f"Expected {ANIM_TRACK_FIELD_COUNT} floats per track, got {len(values)}")
+    out: list[float] = []
+    for idx, val in enumerate(values):
+        if (
+            isinstance(val, bool)
+            or not isinstance(val, (int, float))  # pyright: ignore[reportUnnecessaryIsInstance]
+            or not math.isfinite(val)
+        ):
+            field_name = ANIM_TRACK_FIELD_ORDER[idx]
+            raise ValueError(
+                f"AnimationTrack field {field_name}={val!r} is not a finite IEEE-754 float64"
+            )
+        out.append(float(val))
+    return tuple(out)
+
+
 def pack_animation_track(track: AnimationTrack) -> tuple[float, ...]:
-    """Pack an AnimationTrack into the canonical 23-element IEEE-754 float64 tuple."""
-    return (
-        track.offset_x,
-        track.offset_y,
-        track.start_pause_sec,
-        track.x_osc_per_sec,
-        track.x_amp,
-        track.x_phase,
-        track.y_osc_per_sec,
-        track.y_amp,
-        track.y_phase,
-        track.rot_center_x,
-        track.rot_center_y,
-        track.rot_per_sec,
-        track.rot_phase,
-        track.rock_osc_per_sec,
-        track.rock_amp,
-        track.rock_phase,
-        track.duration_sec,
-        track.pause_sec,
-        track.fade_osc_per_sec,
-        track.fade_hardness,
-        track.fade_min,
-        track.fade_max,
-        track.fade_phase,
+    """Pack an AnimationTrack into the canonical 23-element finite IEEE-754 float64 tuple."""
+    return _validate_track_floats(
+        (
+            track.offset_x,
+            track.offset_y,
+            track.start_pause_sec,
+            track.x_osc_per_sec,
+            track.x_amp,
+            track.x_phase,
+            track.y_osc_per_sec,
+            track.y_amp,
+            track.y_phase,
+            track.rot_center_x,
+            track.rot_center_y,
+            track.rot_per_sec,
+            track.rot_phase,
+            track.rock_osc_per_sec,
+            track.rock_amp,
+            track.rock_phase,
+            track.duration_sec,
+            track.pause_sec,
+            track.fade_osc_per_sec,
+            track.fade_hardness,
+            track.fade_min,
+            track.fade_max,
+            track.fade_phase,
+        )
     )
 
 
 def unpack_animation_track(values: Sequence[float]) -> AnimationTrack:
-    """Unpack a 23-element float64 sequence into an AnimationTrack."""
-    if len(values) != ANIM_TRACK_FIELD_COUNT:
-        raise ValueError(f"Expected {ANIM_TRACK_FIELD_COUNT} floats per track, got {len(values)}")
+    """Unpack a 23-element finite float64 sequence into an AnimationTrack."""
+    clean = _validate_track_floats(values)
     return AnimationTrack(
-        offset_x=values[0],
-        offset_y=values[1],
-        start_pause_sec=values[2],
-        x_osc_per_sec=values[3],
-        x_amp=values[4],
-        x_phase=values[5],
-        y_osc_per_sec=values[6],
-        y_amp=values[7],
-        y_phase=values[8],
-        rot_center_x=values[9],
-        rot_center_y=values[10],
-        rot_per_sec=values[11],
-        rot_phase=values[12],
-        rock_osc_per_sec=values[13],
-        rock_amp=values[14],
-        rock_phase=values[15],
-        duration_sec=values[16],
-        pause_sec=values[17],
-        fade_osc_per_sec=values[18],
-        fade_hardness=values[19],
-        fade_min=values[20],
-        fade_max=values[21],
-        fade_phase=values[22],
+        offset_x=clean[0],
+        offset_y=clean[1],
+        start_pause_sec=clean[2],
+        x_osc_per_sec=clean[3],
+        x_amp=clean[4],
+        x_phase=clean[5],
+        y_osc_per_sec=clean[6],
+        y_amp=clean[7],
+        y_phase=clean[8],
+        rot_center_x=clean[9],
+        rot_center_y=clean[10],
+        rot_per_sec=clean[11],
+        rot_phase=clean[12],
+        rock_osc_per_sec=clean[13],
+        rock_amp=clean[14],
+        rock_phase=clean[15],
+        duration_sec=clean[16],
+        pause_sec=clean[17],
+        fade_osc_per_sec=clean[18],
+        fade_hardness=clean[19],
+        fade_min=clean[20],
+        fade_max=clean[21],
+        fade_phase=clean[22],
     )
 
 
@@ -208,7 +237,14 @@ class ServerWorldBundle(msgspec.Struct, frozen=True):
 
 
 class ClientBaseObjectDef(msgspec.Struct, frozen=True):
-    """Base object visual/presentation metadata (excludes synthetic dummies)."""
+    """Base object visual/presentation metadata (excludes synthetic dummies).
+
+    Consistency invariant (schema_version=1 compatible):
+    - Top-level `blocks_walking` and `side_access` are flat projections of
+      `tags.blocks_walking` and `tags.side_access` for fast thin-client lookup.
+      Producers MUST keep them consistent with `tags` (check via
+      `validate_client_base_object_consistency`).
+    """
 
     id: int
     tags: ObjectTags
@@ -238,6 +274,24 @@ class ClientBaseObjectDef(msgspec.Struct, frozen=True):
     r_value: float = 0.0
     blocks_walking: bool = False
     side_access: bool = False
+    head_indices: tuple[int, ...] = ()
+    body_indices: tuple[int, ...] = ()
+    back_foot_indices: tuple[int, ...] = ()
+    front_foot_indices: tuple[int, ...] = ()
+
+
+def validate_client_base_object_consistency(obj: ClientBaseObjectDef) -> None:
+    """Verify flat blocks_walking/side_access flags match embedded ObjectTags."""
+    if obj.blocks_walking != obj.tags.blocks_walking:
+        raise ValueError(
+            f"ClientBaseObjectDef(id={obj.id}): blocks_walking ({obj.blocks_walking}) "
+            f"diverges from tags.blocks_walking ({obj.tags.blocks_walking})"
+        )
+    if obj.side_access != obj.tags.side_access:
+        raise ValueError(
+            f"ClientBaseObjectDef(id={obj.id}): side_access ({obj.side_access}) "
+            f"diverges from tags.side_access ({obj.tags.side_access})"
+        )
 
 
 class ClientDummyOverride(msgspec.Struct, frozen=True):
@@ -251,7 +305,7 @@ class ClientDummyOverride(msgspec.Struct, frozen=True):
 
     id: int
     parent_id: int
-    dummy_kind: str  # "use" | "variable"
+    dummy_kind: Literal["use", "variable"]
     dummy_index: int
     raw_description: str
     base_name: str
@@ -317,6 +371,12 @@ class ArtifactEntry(msgspec.Struct, frozen=True):
     schema_version: int
     data_version: int
     depends_on: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        validate_safe_rel_path(self.rel_path, "ArtifactEntry.rel_path")
+        validate_sha256_hex(self.sha256, "ArtifactEntry.sha256")
+        if isinstance(self.size_bytes, bool) or self.size_bytes < 0:
+            raise ValueError(f"ArtifactEntry.size_bytes={self.size_bytes!r} must be >= 0")
 
 
 class SplitAssetManifest(msgspec.Struct, frozen=True):

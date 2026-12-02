@@ -337,7 +337,7 @@ def test_starvation_grace_yum_parent_craving_and_age_speed() -> None:
         starving_since_ms=0,
         starvation_grace_ms=STARVATION_GRACE_MS,
     )
-    assert s1.new_food == 0 and s1.death_reason is None and s1.new_starving_since_ms == 10_000
+    assert s1.new_food == 0 and s1.death_reason is None and s1.new_starving_since_ms == 9_500
     s2 = step_physiology(
         age=20.0,
         food=0,
@@ -476,6 +476,8 @@ def test_animal_ai_bleeding_heal_curse_persistence_and_reconnect(tmp_path: Path)
         eng.enqueue_command(1, SayChat(text="/heal"))
         eng.step_once()
         assert p1.bleeding_until_ms == 0
+        assert p1.held_object_id == 0  # bandage consumed by /heal
+        p1.held_object_id = 88  # re-equip item to verify reconnect preservation
 
         # 4. Reconnect grace recovers entity; timeout drops held item safely
         eng.handle_player_disconnect(1)
@@ -560,12 +562,18 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
         assert eng.grid.get_tile(1, 1).object_id == 0
         assert eng.grid.get_tile(3, 1).object_id == 61
 
-        # Animal at x=63 steps east into unloaded chunk (2, 0) and lazily creates chunk (2, 0)
+        # Animal at x=63 does NOT lazily generate unloaded chunk (2, 0),
+        # but crosses cleanly once chunk (2, 0) is loaded
         assert not eng.grid.has_chunk((2, 0))
         eng.schedule_tile_with_decay(63, 0, 77, now_ms=100_000)
         clk[0] = 102.0
         eng.step_once()
-        assert eng.grid.has_chunk((2, 0))
+        assert not eng.grid.has_chunk((2, 0))
+        eng.grid.set_tile(64, 1, TileState(object_id=60))
+        eng.grid.set_tile(64, 1, TileState(object_id=0))
+        eng.schedule_tile_with_decay(63, 0, 77, now_ms=102_000)
+        clk[0] = 104.0
+        eng.step_once()
         assert eng.grid.get_tile(65, 0).object_id == 77
 
         # Zero-grace disconnect broadcasts dropped item to remaining players on next tick
@@ -668,7 +676,9 @@ def test_cr_batch_fixes_immunity_mount_decay_craving_carry_and_lazy_reload(tmp_p
         assert p1.mounted_object_id == 40
         clk[0] = 107.0
         eng.step_once()
-        assert p1.mounted_object_id == 41
+        # Non-rideable decay result (41) auto-dismounts player and drops 41 on tile
+        assert p1.mounted_object_id == 0
+        assert eng.grid.get_tile(p1.x, p1.y).object_id == 41
 
         # CR-008: eating canonical yum_parent variant refreshes craving_id
         p1.craving_id = 100

@@ -29,7 +29,7 @@ from packages.server.tests.golden_cases_2c3_layer1 import GOLDEN_2C3_LAYER1_CASE
 from packages.server.tests.golden_cases_2c3_layer2 import GOLDEN_2C3_LAYER2_CASES
 from tests.golden.schema import GoldenCase
 
-DATA7_DIR = Path(__file__).resolve().parents[4] / "OneLifeData7"
+DATA7_DIR = Path(__file__).resolve().parents[3] / "OneLifeData7"
 
 
 def _as_int(v: object) -> int:

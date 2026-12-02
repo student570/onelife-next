@@ -2,9 +2,16 @@
 class_name ChunkHydrationQueue
 extends RefCounted
 ## Deduplicated per-tile hydration queue for time-budgeted chunk instantiation.
+## Supports O(1) cursor-based popping, near-priority lanes, capacity capping, and single-pass far culling.
+
+const MAX_QUEUE_CAPACITY: int = 16384
+const COMPACT_THRESHOLD: int = 1024
 
 var _jobs: Dictionary = {}
-var _order: Array[Vector2i] = []
+var _near_order: Array[Vector2i] = []
+var _near_head: int = 0
+var _far_order: Array[Vector2i] = []
+var _far_head: int = 0
 
 
 func enqueue(
@@ -13,31 +20,99 @@ func enqueue(
 	biome_id: int,
 	has_biome: bool,
 	is_hydrated: bool,
+	floor_id: int = 0,
+	priority_near: bool = false,
 ) -> void:
-	if not _jobs.has(coord):
-		_order.append(coord)
+	var existed: bool = _jobs.has(coord)
+	if not existed:
+		if _jobs.size() >= MAX_QUEUE_CAPACITY:
+			if priority_near:
+				if not _evict_one_far():
+					return
+			else:
+				return
+		if priority_near:
+			_near_order.append(coord)
+		else:
+			_far_order.append(coord)
+	elif priority_near:
+		var prev_job: Dictionary = _jobs[coord]
+		if not bool(prev_job.get("priority_near", false)):
+			_near_order.append(coord)
+
 	_jobs[coord] = {
 		"coord": coord,
 		"oid": oid,
 		"biome_id": biome_id,
 		"has_biome": has_biome,
 		"is_hydrated": is_hydrated,
+		"floor_id": floor_id,
+		"priority_near": priority_near,
 	}
 
 
+func _evict_one_far() -> bool:
+	while _far_head < _far_order.size():
+		var coord: Vector2i = _far_order[_far_head]
+		_far_head += 1
+		if _jobs.has(coord):
+			var j: Dictionary = _jobs[coord]
+			if not bool(j.get("priority_near", false)):
+				var _er: bool = _jobs.erase(coord)
+				_maybe_compact_far()
+				return true
+	_maybe_compact_far()
+	return false
+
+
 func remove_coord(coord: Vector2i) -> void:
-	_jobs.erase(coord)
+	var _er: bool = _jobs.erase(coord)
+	if _jobs.is_empty():
+		clear()
 
 
 func pop_batch(max_count: int) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	while not _order.is_empty() and out.size() < max_count:
-		var coord: Vector2i = _order.pop_front()
+	if max_count <= 0 or _jobs.is_empty():
+		return out
+	while _near_head < _near_order.size() and out.size() < max_count:
+		var coord: Vector2i = _near_order[_near_head]
+		_near_head += 1
 		if _jobs.has(coord):
 			var job: Dictionary = _jobs[coord]
-			_jobs.erase(coord)
+			var _er: bool = _jobs.erase(coord)
 			out.append(job)
+	_maybe_compact_near()
+
+	while _far_head < _far_order.size() and out.size() < max_count:
+		var coord: Vector2i = _far_order[_far_head]
+		_far_head += 1
+		if _jobs.has(coord):
+			var job: Dictionary = _jobs[coord]
+			var _er: bool = _jobs.erase(coord)
+			out.append(job)
+	_maybe_compact_far()
+	if _jobs.is_empty():
+		clear()
 	return out
+
+
+func _maybe_compact_near() -> void:
+	if _near_head >= _near_order.size():
+		_near_order.clear()
+		_near_head = 0
+	elif _near_head >= COMPACT_THRESHOLD and _near_head * 2 >= _near_order.size():
+		_near_order = _near_order.slice(_near_head)
+		_near_head = 0
+
+
+func _maybe_compact_far() -> void:
+	if _far_head >= _far_order.size():
+		_far_order.clear()
+		_far_head = 0
+	elif _far_head >= COMPACT_THRESHOLD and _far_head * 2 >= _far_order.size():
+		_far_order = _far_order.slice(_far_head)
+		_far_head = 0
 
 
 func purge_chunk(chunk_key: Vector2i, chunk_size: int) -> void:
@@ -46,17 +121,34 @@ func purge_chunk(chunk_key: Vector2i, chunk_size: int) -> void:
 	var to_remove: Array[Vector2i] = []
 	for coord_v: Variant in _jobs.keys():
 		var coord: Vector2i = coord_v
-		var cx: int = floori(float(coord.x) / float(chunk_size))
-		var cy: int = floori(float(coord.y) / float(chunk_size))
-		if cx == chunk_key.x and cy == chunk_key.y:
+		if tile_to_chunk(coord, chunk_size) == chunk_key:
 			to_remove.append(coord)
 	for c: Vector2i in to_remove:
-		_jobs.erase(c)
+		var _er: bool = _jobs.erase(c)
+	if _jobs.is_empty():
+		clear()
+
+
+func _purge_chunks_set(unload_set: Dictionary, chunk_size: int) -> void:
+	if _jobs.is_empty() or unload_set.is_empty():
+		return
+	var to_remove: Array[Vector2i] = []
+	for coord_v: Variant in _jobs.keys():
+		var coord: Vector2i = coord_v
+		if unload_set.has(tile_to_chunk(coord, chunk_size)):
+			to_remove.append(coord)
+	for c: Vector2i in to_remove:
+		var _er: bool = _jobs.erase(c)
+	if _jobs.is_empty():
+		clear()
 
 
 func clear() -> void:
 	_jobs.clear()
-	_order.clear()
+	_near_order.clear()
+	_near_head = 0
+	_far_order.clear()
+	_far_head = 0
 
 
 func pending_count() -> int:
@@ -79,45 +171,55 @@ func cull_far_chunks(
 	ground_nodes: Dictionary,
 	ground_biomes: Dictionary,
 	floor_nodes: Dictionary = {},
+	tile_contained_cache: Dictionary = {},
 ) -> void:
-	var to_unload: Array[Vector2i] = []
+	var unload_set: Dictionary = {}
 	for ck_v: Variant in hydrated_chunks.keys():
 		var ck: Vector2i = ck_v
 		var dist: int = maxi(absi(ck.x - center_chunk.x), absi(ck.y - center_chunk.y))
 		if dist > cull_radius:
-			to_unload.append(ck)
-	for ck: Vector2i in to_unload:
-		purge_chunk(ck, chunk_size)
-		hydrated_chunks.erase(ck)
+			unload_set[ck] = true
+	if unload_set.is_empty():
+		return
+
+	_purge_chunks_set(unload_set, chunk_size)
+	for ck_v: Variant in unload_set.keys():
+		var ck: Vector2i = ck_v
+		var _eh: bool = hydrated_chunks.erase(ck)
 		for qi: int in range(4):
-			var qk: Vector2i = Vector2i(ck.x * 2 + (qi % 2), ck.y * 2 + int(qi / 2))
-			quad_biomes.erase(qk)
+			var qk: Vector2i = Vector2i(ck.x * 2 + (qi & 1), ck.y * 2 + (qi >> 1))
+			var _eqb: bool = quad_biomes.erase(qk)
 			if quad_nodes.has(qk):
 				var qn_v: Variant = quad_nodes[qk]
 				if qn_v is Node:
 					var qn: Node = qn_v
-					qn.queue_free()
-				quad_nodes.erase(qk)
-		_erase_chunk_coords(tile_nodes, ck, chunk_size, true)
-		_erase_chunk_coords(tiles, ck, chunk_size, false)
-		_erase_chunk_coords(ground_nodes, ck, chunk_size, true)
-		_erase_chunk_coords(ground_biomes, ck, chunk_size, false)
-		if not floor_nodes.is_empty():
-			_erase_chunk_coords(floor_nodes, ck, chunk_size, true)
+					if is_instance_valid(qn):
+						qn.queue_free()
+				var _eqn: bool = quad_nodes.erase(qk)
+
+	_erase_chunks_coords(tile_nodes, unload_set, chunk_size, true)
+	_erase_chunks_coords(tiles, unload_set, chunk_size, false)
+	_erase_chunks_coords(ground_nodes, unload_set, chunk_size, true)
+	_erase_chunks_coords(ground_biomes, unload_set, chunk_size, false)
+	if not floor_nodes.is_empty():
+		_erase_chunks_coords(floor_nodes, unload_set, chunk_size, true)
+	if not tile_contained_cache.is_empty():
+		_erase_chunks_coords(tile_contained_cache, unload_set, chunk_size, false)
 
 
-static func _erase_chunk_coords(
-	store: Dictionary, chunk_key: Vector2i, chunk_size: int, free_nodes: bool
+static func _erase_chunks_coords(
+	store: Dictionary, unload_set: Dictionary, chunk_size: int, free_nodes: bool
 ) -> void:
 	var keys_to_erase: Array[Vector2i] = []
 	for c_v: Variant in store.keys():
 		var c: Vector2i = c_v
-		if tile_to_chunk(c, chunk_size) == chunk_key:
+		if unload_set.has(tile_to_chunk(c, chunk_size)):
 			keys_to_erase.append(c)
 	for c: Vector2i in keys_to_erase:
 		if free_nodes:
 			var n_v: Variant = store[c]
 			if n_v is Node:
 				var n: Node = n_v
-				n.queue_free()
-		store.erase(c)
+				if is_instance_valid(n):
+					n.queue_free()
+		var _es: bool = store.erase(c)

@@ -13,10 +13,38 @@ from typing import Annotated, TypeAlias
 
 import msgspec
 
+from onelife_schema.version import DEFAULT_DATA_VERSION
+
+# Canonical client-message bounds shared with GDScript codegen.
+MAX_IDENTIFIER_LEN: int = 128
+MAX_KEY_LEN: int = 128
+MAX_CLIENT_TAG_LEN: int = 64
+MAX_LANGUAGE_LEN: int = 32
+MAX_ACTION_LEN: int = 32
+MAX_CHAT_LEN: int = 512
+MAX_ADMIN_CMD_LEN: int = 512
+MAX_SOCIAL_OP_LEN: int = 32
+MAX_BOND_TYPE_LEN: int = 32
+MAX_SOCIAL_TARGET_LEN: int = 128
+MAX_COORD_ABS: int = 10_000_000
+MIN_SLOT_INDEX: int = -1
+MAX_SLOT_INDEX: int = 64
+
 
 class RoleLevel(StrEnum):
     PLAYER = "player"
     ADMIN = "admin"
+
+
+class AuthErrorCode(StrEnum):
+    """Canonical authentication / handshake error codes returned in AuthResult.error_code."""
+
+    NONE = ""
+    AUTH_FAILED = "auth_failed"
+    ACCOUNT_BANNED = "account_banned"
+    ACCOUNT_INACTIVE = "account_inactive"
+    VERSION_MISMATCH = "version_mismatch"
+    SERVER_BUSY = "server_busy"
 
 
 class TileDelta(msgspec.Struct, frozen=True):
@@ -51,8 +79,8 @@ class EntityDelta(msgspec.Struct, frozen=True):
 class SocialBondInfo(msgspec.Struct, frozen=True):
     partner_entity_id: int
     partner_name: str
-    partner_soul_id: str | None
     bond_type: str
+    partner_soul_id: str | None = None
     is_golden_couple: bool = False
 
 
@@ -65,7 +93,7 @@ class AuthLogin(msgspec.Struct, tag_field="t", tag="auth_login", frozen=True):
     key: str
     client_tag: str = "godot4_thin"
     language: str = "Chinese"
-    data_version: int = 441
+    data_version: int = DEFAULT_DATA_VERSION
 
 
 class PlayerMove(msgspec.Struct, tag_field="t", tag="player_move", frozen=True):
@@ -199,11 +227,11 @@ class VogStateUpdate(msgspec.Struct, tag_field="t", tag="vog_state", frozen=True
 class DeathSummary(msgspec.Struct, tag_field="t", tag="death_summary", frozen=True):
     age_years: int
     character_name: str
-    soul_id: str | None
     lineage_eve_id: int
     death_reason: str
     yum_bonus: int
     active_bond_count: int
+    soul_id: str | None = None
 
 
 class Pong(msgspec.Struct, tag_field="t", tag="pong", frozen=True):
@@ -237,9 +265,12 @@ def encode_msg(msg: ClientMsg | ServerMsg) -> bytes:
     return msgspec.msgpack.encode(msg)
 
 
-def decode_client_msg(payload: bytes) -> ClientMsg:
+def decode_client_msg(payload: bytes, *, validate: bool = True) -> ClientMsg:
     """Decode Map-based Tagged MessagePack bytes into a ClientMsg."""
-    return _CLIENT_DECODER.decode(payload)
+    msg = _CLIENT_DECODER.decode(payload)
+    if validate:
+        validate_client_msg_bounds(msg)
+    return msg
 
 
 def decode_server_msg(payload: bytes) -> ServerMsg:
@@ -247,25 +278,81 @@ def decode_server_msg(payload: bytes) -> ServerMsg:
     return _SERVER_DECODER.decode(payload)
 
 
+def _has_forbidden_ctl(text: str) -> bool:
+    return "\x00" in text or "\r" in text or "\n" in text
+
+
+def _exceeds_max_len(text: str, max_len: int) -> bool:
+    return len(text) > max_len or len(text.encode("utf-8")) > max_len
+
+
 def validate_client_msg_bounds(msg: ClientMsg) -> None:
-    """Enforce strict numeric, coordinate, and string length bounds on ClientMsg."""
+    """Enforce strict numeric, coordinate, control-char, and string length bounds on ClientMsg."""
     from onelife_schema.version import assert_int64_recursive
 
     assert_int64_recursive(msg, "client_msg")
     if isinstance(msg, AuthLogin):
-        if len(msg.identifier) > 128 or len(msg.key) > 128 or len(msg.client_tag) > 64:
+        if msg.protocol_version <= 0:
+            raise ValueError("AuthLogin.protocol_version must be positive")
+        if msg.data_version < 0:
+            raise ValueError("AuthLogin.data_version must be non-negative")
+        if not msg.identifier.strip():
+            raise ValueError("AuthLogin identifier must be non-empty")
+        if (
+            _exceeds_max_len(msg.identifier, MAX_IDENTIFIER_LEN)
+            or _exceeds_max_len(msg.key, MAX_KEY_LEN)
+            or _exceeds_max_len(msg.client_tag, MAX_CLIENT_TAG_LEN)
+            or _exceeds_max_len(msg.language, MAX_LANGUAGE_LEN)
+        ):
             raise ValueError("AuthLogin field exceeds maximum length")
+        if (
+            _has_forbidden_ctl(msg.identifier)
+            or _has_forbidden_ctl(msg.key)
+            or _has_forbidden_ctl(msg.client_tag)
+            or _has_forbidden_ctl(msg.language)
+        ):
+            raise ValueError("AuthLogin field must not contain NUL or CR/LF control characters")
     elif isinstance(msg, PlayerMove):
-        if abs(msg.target_x) > 10_000_000 or abs(msg.target_y) > 10_000_000:
+        if msg.seq < 0:
+            raise ValueError("PlayerMove.seq must be non-negative")
+        if abs(msg.target_x) > MAX_COORD_ABS or abs(msg.target_y) > MAX_COORD_ABS:
             raise ValueError("PlayerMove target coordinates out of bounds")
     elif isinstance(msg, TileAction):
-        if len(msg.action) > 32 or abs(msg.x) > 10_000_000 or abs(msg.y) > 10_000_000:
+        if msg.seq < 0:
+            raise ValueError("TileAction.seq must be non-negative")
+        if (
+            not msg.action.strip()
+            or _exceeds_max_len(msg.action, MAX_ACTION_LEN)
+            or _has_forbidden_ctl(msg.action)
+            or abs(msg.x) > MAX_COORD_ABS
+            or abs(msg.y) > MAX_COORD_ABS
+            or not (MIN_SLOT_INDEX <= msg.slot_index <= MAX_SLOT_INDEX)
+        ):
             raise ValueError("TileAction field out of bounds")
     elif isinstance(msg, SayChat):
-        if len(msg.text) > 512:
-            raise ValueError("SayChat text exceeds 512 characters")
+        if _has_forbidden_ctl(msg.text):
+            raise ValueError("SayChat text must not contain NUL or CR/LF control characters")
+        if _exceeds_max_len(msg.text, MAX_CHAT_LEN):
+            raise ValueError(f"SayChat text exceeds {MAX_CHAT_LEN} bytes/characters")
     elif isinstance(msg, SocialCommand):
-        if len(msg.op) > 32 or len(msg.bond_type) > 32 or len(msg.target) > 128:
+        if not msg.op.strip():
+            raise ValueError("SocialCommand.op must be non-empty")
+        if (
+            _has_forbidden_ctl(msg.op)
+            or _has_forbidden_ctl(msg.bond_type)
+            or _has_forbidden_ctl(msg.target)
+        ):
+            raise ValueError("SocialCommand field must not contain NUL or CR/LF control characters")
+        if (
+            _exceeds_max_len(msg.op, MAX_SOCIAL_OP_LEN)
+            or _exceeds_max_len(msg.bond_type, MAX_BOND_TYPE_LEN)
+            or _exceeds_max_len(msg.target, MAX_SOCIAL_TARGET_LEN)
+        ):
             raise ValueError("SocialCommand field exceeds maximum length")
-    elif isinstance(msg, AdminCommand) and len(msg.raw_command) > 512:
-        raise ValueError("AdminCommand exceeds 512 characters")
+    elif isinstance(msg, AdminCommand):
+        if _has_forbidden_ctl(msg.raw_command):
+            raise ValueError("AdminCommand must not contain NUL or CR/LF control characters")
+        if _exceeds_max_len(msg.raw_command, MAX_ADMIN_CMD_LEN):
+            raise ValueError(f"AdminCommand exceeds {MAX_ADMIN_CMD_LEN} bytes/characters")
+    elif msg.client_ts_ms < 0:
+        raise ValueError("Ping.client_ts_ms must be non-negative")

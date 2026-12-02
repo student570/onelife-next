@@ -6,10 +6,13 @@ Strictly zero ``os.environ`` usage; all configuration is passed via CLI flags.
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,6 +20,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import msgspec
 from onelife_schema import ASSET_SCHEMA_VERSION, PROTOCOL_VERSION
@@ -34,10 +38,15 @@ from release_verify import (
 CLIENT_STAGE_ITEMS: tuple[str, ...] = (
     "client_catalog.msgpack",
     "client_animations.msgpack",
+    "manifest.json",
     "atlases",
     "audio",
     "ground",
     "ui",
+)
+REQUIRED_STAGE_ITEMS: tuple[str, ...] = (
+    "client_catalog.msgpack",
+    "client_animations.msgpack",
 )
 PLATFORM_SLUGS: dict[str, str] = {
     "Linux/X11": "linux-x86_64",
@@ -45,6 +54,41 @@ PLATFORM_SLUGS: dict[str, str] = {
 }
 _KEEP_IMPORT_EXTS: frozenset[str] = frozenset({".png", ".wav", ".ogg"})
 _KEEP_IMPORT_SIDECAR: str = '[remap]\n\nimporter="keep"\n'
+_REPRODUCIBLE_ZIP_DATE: tuple[int, int, int, int, int, int] = (1980, 1, 1, 0, 0, 0)
+_SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _default_templates_dir() -> Path:
+    if sys.platform == "win32":
+        return Path.home() / "AppData" / "Roaming" / "Godot" / "export_templates"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Godot" / "export_templates"
+    return Path.home() / ".local" / "share" / "godot" / "export_templates"
+
+
+def _validate_version(version: str) -> str:
+    cleaned = version.strip()
+    if not cleaned or cleaned == "." or ".." in cleaned or not _SAFE_VERSION_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid --version {version!r}: must match ^[A-Za-z0-9._-]+$ without '..'"
+        )
+    return cleaned
+
+
+def _validate_ws_url(url: str) -> str:
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"ws", "wss"} or not parsed.netloc:
+        raise ValueError(
+            f"Invalid --default-ws-url {url!r}: must be a ws:// or wss:// URL with host"
+        )
+    return cleaned
+
+
+def _paths_overlap(path_a: Path, path_b: Path) -> bool:
+    a = path_a.resolve()
+    b = path_b.resolve()
+    return a == b or a in b.parents or b in a.parents
 
 
 def _sha256_file(path: Path) -> str:
@@ -61,10 +105,14 @@ def stage_client_assets(source_dir: Path, staging_dir: Path) -> Path:
     dst_res = staging_dir.resolve()
     if not src_res.is_dir():
         raise FileNotFoundError(f"Source bundle dir not found: {src_res}")
-    if src_res == dst_res or src_res in dst_res.parents or dst_res in src_res.parents:
+    if _paths_overlap(src_res, dst_res):
         raise ValueError(
             f"Refusing to stage: source_dir ({src_res}) and staging_dir ({dst_res}) overlap"
         )
+    for req in REQUIRED_STAGE_ITEMS:
+        if not (src_res / req).is_file():
+            raise FileNotFoundError(f"Required client asset missing in {src_res}: {req}")
+
     if dst_res.exists():
         shutil.rmtree(dst_res)
     dst_res.mkdir(parents=True, exist_ok=True)
@@ -91,6 +139,11 @@ def prepare_export_workspace(
     src_client = client_dir.resolve()
     src_assets = assets_dir.resolve()
     ws = workspace_dir.resolve()
+    if _paths_overlap(src_client, ws) or _paths_overlap(src_assets, ws):
+        raise ValueError(
+            f"Refusing to prepare workspace: workspace_dir ({ws}) overlaps client or assets dir"
+        )
+    validated_ws_url = _validate_ws_url(default_ws_url) if default_ws_url is not None else None
     if ws.exists():
         shutil.rmtree(ws)
 
@@ -105,9 +158,9 @@ def prepare_export_workspace(
 
     shutil.copytree(src_client, ws, ignore=_ignore_dev)
     shutil.copytree(src_assets, ws / "assets")
-    if default_ws_url is not None and default_ws_url.strip():
+    if validated_ws_url is not None:
         endpoint_file = ws / "assets" / "client_endpoint.txt"
-        endpoint_file.write_text(default_ws_url.strip() + "\n", encoding="utf-8")
+        endpoint_file.write_text(validated_ws_url + "\n", encoding="utf-8")
     leaks = scan_forbidden_files(ws, label="export_workspace")
     if leaks:
         raise ValueError("; ".join(leaks))
@@ -125,22 +178,41 @@ def _find_godot_bin(explicit: Path | None) -> Path:
         if not resolved.is_file():
             raise FileNotFoundError(f"Godot binary not found: {resolved}")
         return resolved
-    found = shutil.which("godot") or shutil.which("godot4")
-    if found:
-        return Path(found).resolve()
-    local = (Path.home() / ".local" / "bin" / "godot").resolve()
-    if local.is_file():
-        return local
-    raise FileNotFoundError("Godot 4 binary not found in PATH or ~/.local/bin/godot")
+
+    candidates = (
+        ("godot.exe", "godot4.exe", "godot", "godot4")
+        if sys.platform == "win32"
+        else ("godot", "godot4")
+    )
+    for name in candidates:
+        found = shutil.which(name)
+        if found:
+            return Path(found).resolve()
+
+    extra_paths: list[Path] = [Path.home() / ".local" / "bin" / "godot"]
+    if sys.platform == "darwin":
+        extra_paths.insert(0, Path("/Applications/Godot.app/Contents/MacOS/Godot"))
+    elif sys.platform == "win32":
+        extra_paths.append(Path.home() / "scoop" / "shims" / "godot.exe")
+
+    for candidate in extra_paths:
+        resolved = candidate.resolve()
+        if resolved.is_file():
+            return resolved
+    raise FileNotFoundError("Godot 4 binary not found in PATH or standard install locations")
 
 
 def _godot_template_tag(godot_bin: Path) -> str:
     proc = subprocess.run(  # noqa: S603
         [str(godot_bin), "--version"], capture_output=True, text=True, timeout=15
     )
-    raw = proc.stdout.strip() or "4.3.stable"
+    if proc.returncode != 0:
+        raise RuntimeError(f"Godot --version failed (rc={proc.returncode}): {proc.stderr.strip()}")
+    raw = proc.stdout.strip()
     m = re.match(r"^(\d+\.\d+(?:\.\d+)?\.(?:stable|rc\d*|beta\d*|alpha\d*))", raw)
-    return m.group(1) if m else "4.3.stable"
+    if m is None:
+        raise ValueError(f"Unrecognized Godot version string: {raw!r}")
+    return m.group(1)
 
 
 def check_export_template(preset: str, godot_bin: Path, templates_root: Path) -> Path:
@@ -158,18 +230,41 @@ def check_export_template(preset: str, godot_bin: Path, templates_root: Path) ->
     return tpl
 
 
+def _normalize_tarinfo(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    info.mtime = 0
+    if info.isfile():
+        info.mode = 0o755 if (info.mode & 0o111) else 0o644
+    elif info.isdir():
+        info.mode = 0o755
+    return info
+
+
 def _archive_paths(
     files_with_arcnames: list[tuple[Path, str]], archive_path: Path, preset: str
 ) -> Path:
+    """Write a deterministic .zip or .tar.gz archive (sorted entries, zeroed metadata)."""
     archive_path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = sorted(files_with_arcnames, key=lambda item: item[1])
     if preset == "Windows Desktop" or archive_path.suffix == ".zip":
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for src, arcname in files_with_arcnames:
-                zf.write(src, arcname)
+            for src, arcname in ordered:
+                mode = 0o755 if os.access(src, os.X_OK) else 0o644
+                zi = zipfile.ZipInfo(filename=arcname, date_time=_REPRODUCIBLE_ZIP_DATE)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.external_attr = (stat.S_IFREG | mode) << 16
+                zf.writestr(zi, src.read_bytes())
     else:
-        with tarfile.open(archive_path, "w:gz") as tf:
-            for src, arcname in files_with_arcnames:
-                tf.add(src, arcname=arcname)
+        with (
+            archive_path.open("wb") as raw_fh,
+            gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=0) as gz_fh,
+            tarfile.open(fileobj=gz_fh, mode="w") as tf,
+        ):
+            for src, arcname in ordered:
+                tf.add(src, arcname=arcname, filter=_normalize_tarinfo)
     return archive_path
 
 
@@ -234,7 +329,7 @@ def _run_export(
     try:
         godot_bin = _find_godot_bin(args.godot_bin)
         check_export_template(args.preset, godot_bin, args.templates_dir)
-    except FileNotFoundError as exc:
+    except (FileNotFoundError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"[EXPORT TEMPLATE ERROR] {exc}")
         return 2, []
 
@@ -261,22 +356,30 @@ def _run_export(
             print(f"[SECURITY ERROR] {exc}")
             return 1, []
 
-        imp_proc = subprocess.run(  # noqa: S603
-            [str(godot_bin), "--headless", "--path", str(ws), "--import"],
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
+        try:
+            imp_proc = subprocess.run(  # noqa: S603
+                [str(godot_bin), "--headless", "--path", str(ws), "--import"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired:
+            print("[EXPORT ERROR] Godot --import timed out after 180s")
+            return 1, []
         if imp_proc.returncode != 0:
             print(f"[EXPORT ERROR] --import failed ({imp_proc.returncode}):\n{imp_proc.stderr}")
             return 1, []
 
-        proc = subprocess.run(  # noqa: S603
-            [str(godot_bin), "--headless", "--path", str(ws), flag, args.preset, str(out_file)],
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [str(godot_bin), "--headless", "--path", str(ws), flag, args.preset, str(out_file)],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"[EXPORT ERROR] Godot {flag} timed out after 180s")
+            return 1, []
         if proc.returncode != 0 or not out_file.is_file():
             err_msg = f"[EXPORT ERROR] Godot export failed ({proc.returncode}):"
             print(f"{err_msg}\n{proc.stdout}\n{proc.stderr}")
@@ -318,7 +421,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--templates-dir",
         type=Path,
-        default=Path.home() / ".local" / "share" / "godot" / "export_templates",
+        default=_default_templates_dir(),
     )
     p.add_argument("--check-only", action="store_true", help="Preflight & manifest only")
     p.add_argument("--export", action="store_true", help="Run Godot headless release export")
@@ -338,9 +441,29 @@ def main(argv: list[str] | None = None) -> int:
         print("[ARG ERROR] --check-only cannot be combined with --export or --export-pack-only")
         return 1
 
+    try:
+        args.version = _validate_version(args.version)
+    except ValueError as exc:
+        print(f"[ARG ERROR] {exc}")
+        return 1
+
+    if args.default_ws_url is not None:
+        try:
+            _validate_ws_url(args.default_ws_url)
+        except ValueError as exc:
+            print(f"[ARG ERROR] {exc}")
+            return 1
+
     client_dir = args.client_dir.resolve()
     assets_dir = args.assets_dir.resolve()
     output_dir = args.output_dir.resolve()
+
+    if _paths_overlap(assets_dir, output_dir):
+        print(
+            f"[ASSET ERROR] --assets-dir ({assets_dir}) and --output-dir ({output_dir}) "
+            "must not overlap or nest inside each other"
+        )
+        return 1
 
     if args.stage_from is not None:
         try:
@@ -391,9 +514,6 @@ def main(argv: list[str] | None = None) -> int:
             ]
             artifact_paths.append(_archive_paths(pairs, arch, args.preset))
         else:
-            if assets_dir == output_dir:
-                print("[ASSET ERROR] --assets-dir and --output-dir must be distinct")
-                return 1
             output_dir.mkdir(parents=True, exist_ok=True)
             for rel in ("client_catalog.msgpack", "client_animations.msgpack"):
                 dst = output_dir / rel

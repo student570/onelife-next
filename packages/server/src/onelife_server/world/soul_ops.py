@@ -8,6 +8,11 @@ from onelife_schema import ChatEvent, SoulAwaken
 from onelife_server.core.social import can_reveal_soul, can_self_name
 from onelife_server.world.entities import EntityTable, PlayerEntity
 
+CHAT_HEARING_RADIUS: int = 16
+RESERVED_NAMES: frozenset[str] = frozenset(
+    {"SYSTEM", "ADMIN", "MODERATOR", "MOD", "SERVER", "UNNAMED", "GM", "OWNER", "ROOT"}
+)
+
 
 class LifeHistoryRecord(msgspec.Struct, frozen=True):
     entity_id: int
@@ -20,6 +25,11 @@ class LifeHistoryRecord(msgspec.Struct, frozen=True):
     death_y: int
     lineage_eve_id: int
     ts_ms: int
+
+
+def _enqueue_pkt(per_session: dict[int, list[bytes]], session_id: int, raw: bytes) -> None:
+    if session_id > 0:
+        per_session.setdefault(session_id, []).append(raw)
 
 
 def max_speech_length_for_age(age: float) -> int:
@@ -43,19 +53,28 @@ def check_soul_awakening(
     entities: EntityTable,
     per_session: dict[int, list[bytes]],
 ) -> bool:
-    """Broadcast `SoulAwaken` when a player crosses `age >= 18.0`; returns True if any awakened."""
+    """Send `SoulAwaken` to awakened player and visible observers; returns True if any awakened."""
     awakened_any = False
-    newly: list[SoulAwaken] = []
-    for ent in entities.all_entities():
+    newly: list[tuple[PlayerEntity, bytes]] = []
+    all_ents = entities.all_entities()
+    for ent in all_ents:
         if not ent.soul_awakened and ent.soul_id is not None and can_reveal_soul(ent.age):
             ent.soul_awakened = True
             awakened_any = True
-            newly.append(SoulAwaken(entity_id=ent.entity_id, soul_id=ent.soul_id))
+            raw = msgspec.msgpack.encode(SoulAwaken(entity_id=ent.entity_id, soul_id=ent.soul_id))
+            newly.append((ent, raw))
     if not newly:
         return False
-    encoded = [msgspec.msgpack.encode(pkt) for pkt in newly]
-    for sid in entities.session_ids():
-        per_session.setdefault(sid, []).extend(encoded)
+    for ent, raw in newly:
+        for observer in all_ents:
+            if observer.session_id <= 0:
+                continue
+            if (
+                observer.entity_id == ent.entity_id
+                or observer.vog_enabled
+                or ent.entity_id in observer.visible_entity_ids
+            ):
+                _enqueue_pkt(per_session, observer.session_id, raw)
     return awakened_any
 
 
@@ -107,7 +126,16 @@ def handle_say_or_self_name(
                 text="未满18岁无法自命名 (Must be 18+ to self-name)",
                 is_system=True,
             )
-            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(warn))
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
+            return False
+        if speaker.character_name:
+            dup_warn = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="你已经有名字了，无法重复自命名",
+                is_system=True,
+            )
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(dup_warn))
             return False
         new_name = cleaned[4:].strip()[:32]
         if not new_name:
@@ -117,7 +145,16 @@ def handle_say_or_self_name(
                 text="用法: I AM <名字>",
                 is_system=True,
             )
-            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(hint))
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
+            return False
+        if new_name.upper() in RESERVED_NAMES:
+            res_warn = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="该名称为系统保留名，请更换其他名字",
+                is_system=True,
+            )
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
             return False
         speaker.character_name = new_name.upper()[:32]
         ok_msg = ChatEvent(
@@ -126,7 +163,7 @@ def handle_say_or_self_name(
             text=f"已自命名为: {speaker.character_name}",
             is_system=True,
         )
-        per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(ok_msg))
+        _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(ok_msg))
         return True
 
     dirty = False
@@ -139,7 +176,16 @@ def handle_say_or_self_name(
                 text="用法: YOU ARE <名字>",
                 is_system=True,
             )
-            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(hint))
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
+            return False
+        if given_name.upper() in RESERVED_NAMES:
+            res_warn = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="该名称为系统保留名，请更换其他名字",
+                is_system=True,
+            )
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
             return False
         dirty = _apply_mother_naming(speaker, given_name, entities)
         if not dirty:
@@ -149,7 +195,7 @@ def handle_say_or_self_name(
                 text="附近 8 格内没有可命名的无名子女",
                 is_system=True,
             )
-            per_session.setdefault(speaker.session_id, []).append(msgspec.msgpack.encode(warn))
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
             return False
 
     spoken = cleaned[: max_speech_length_for_age(speaker.age)]
@@ -159,8 +205,15 @@ def handle_say_or_self_name(
         text=spoken,
     )
     raw = msgspec.msgpack.encode(evt)
-    for sid in entities.session_ids():
-        per_session.setdefault(sid, []).append(raw)
+    for listener in entities.all_entities():
+        if listener.session_id <= 0:
+            continue
+        if (
+            listener.entity_id == speaker.entity_id
+            or listener.vog_enabled
+            or max(abs(listener.x - speaker.x), abs(listener.y - speaker.y)) <= CHAT_HEARING_RADIUS
+        ):
+            _enqueue_pkt(per_session, listener.session_id, raw)
     return dirty
 
 

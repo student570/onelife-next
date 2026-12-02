@@ -1,6 +1,6 @@
 [project]
 name = "onelife-server"
-version = "0.1.0"
+version = "0.4.0"
 description = "Authoritative AnyIO + SQLite WAL game server for onelife-next"
 requires-python = ">=3.12"
 dependencies = [

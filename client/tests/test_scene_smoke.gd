@@ -30,7 +30,7 @@ func _run_smoke() -> bool:
 		push_error("main.world_view not initialized")
 		return false
 	var wv: WorldView = wv_v
-	if not (wv._ground_layer.z_index == -10 and wv._tile_layer.z_index == 0 and wv._entity_layer.z_index == 10):
+	if not (wv._ground_layer.z_index == -10 and wv._tile_layer.z_index == 0 and wv._entity_layer.z_index == 0):
 		push_error("WorldView 3-layer z_index order invalid")
 		return false
 	if not wv._tile_layer.y_sort_enabled or not wv._entity_layer.y_sort_enabled:
@@ -59,8 +59,8 @@ func _run_smoke() -> bool:
 		push_error("main.hud not initialized")
 		return false
 	var hud: HudPanel = hud_v
-	inst.call("_on_death_received", {"age_years": 60, "death_reason": "old_age", "character_name": "Eve", "lineage_eve_id": 1})
-	inst.call("_on_disconnected", "1000:session_ended")
+	var _r: Variant = inst.call("_on_death_received", {"age_years": 60, "death_reason": "old_age", "character_name": "Eve", "lineage_eve_id": 1})
+	_r = inst.call("_on_disconnected", "1000:session_ended")
 	if not hud.death_modal.is_modal_open() or hud._login_box.visible:
 		push_error("DeathModal should remain open and login box hidden on session_ended")
 		return false
@@ -68,15 +68,16 @@ func _run_smoke() -> bool:
 	if not death_txt.contains("60") or (not death_txt.contains("old_age") and not death_txt.contains("寿终正寝")):
 		push_error("DeathModal missing summary fields")
 		return false
-	hud.death_modal.call("_on_confirm_pressed")
+	_r = hud.death_modal.call("_on_confirm_pressed")
 	if hud.death_modal.is_modal_open() or not hud._login_box.visible:
 		push_error("Confirming DeathModal should return to login box")
 		return false
 
-	inst.call("_on_disconnected", "1000:normal")
+	_r = inst.call("_on_disconnected", "1000:normal")
 	if hud._status_label.text != "已断开: 1000:normal":
 		push_error("Expected normal disconnect message after reset, got: " + hud._status_label.text)
 		return false
 
+	inst.free()
 	print("MAIN_SCENE_SMOKE_OK")
 	return true

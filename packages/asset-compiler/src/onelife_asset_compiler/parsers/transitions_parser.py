@@ -24,13 +24,16 @@ def parse_transition_file(filename: str, text: str) -> TransitionRule:
     last_use_actor = match.group(3) is not None
     last_use_target = match.group(4) is not None
 
-    parts = text.split("\n")
+    parts = text.splitlines()
     if not parts or not parts[0].strip():
         raise ValueError(f"Empty transition payload: {filename}")
 
     fields = parts[0].split()
-    new_actor = int(fields[0]) if len(fields) > 0 else 0
-    new_target = int(fields[1]) if len(fields) > 1 else 0
+    if len(fields) < 2:
+        raise ValueError(f"Transition payload has fewer than 2 fields ({len(fields)}): {filename}")
+
+    new_actor = int(fields[0])
+    new_target = int(fields[1])
     auto_decay_seconds = int(fields[2]) if len(fields) > 2 else 0
     actor_min_use_fraction = float(fields[3]) if len(fields) > 3 else 0.0
     target_min_use_fraction = float(fields[4]) if len(fields) > 4 else 0.0
@@ -43,21 +46,19 @@ def parse_transition_file(filename: str, text: str) -> TransitionRule:
 
     epoch_auto_decay = -auto_decay_seconds if auto_decay_seconds < 0 else 0
 
-    comment = ""
+    comment_lines: list[str] = []
     author_tag: str | None = None
-    author_in_comment = False
-    if len(parts) > 1:
-        if parts[1].startswith("author="):
-            author_in_comment = True
+    for extra_line in parts[1:]:
+        stripped = extra_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("author="):
+            raw_author = stripped[len("author=") :].strip()
+            if raw_author:
+                author_tag = raw_author.split()[0]
         else:
-            comment = parts[1].strip()
-
-    if len(parts) > 2 or (author_in_comment and len(parts) > 1):
-        scan_line = parts[1] if author_in_comment else parts[2]
-        if scan_line.startswith("author="):
-            val = scan_line[len("author=") :].strip().split()[0] if scan_line[7:].strip() else ""
-            if val:
-                author_tag = val
+            comment_lines.append(stripped)
+    comment = "\n".join(comment_lines)
 
     return TransitionRule(
         actor=actor,
@@ -88,12 +89,23 @@ def load_all_transitions(data_dir: Path) -> tuple[list[TransitionRule], list[str
     rules: list[TransitionRule] = []
     errors: list[str] = []
 
+    if not trans_dir.is_dir():
+        errors.append(f"Missing transitions directory: {trans_dir}")
+        return rules, errors
+
+    seen_keys: dict[tuple[int, int, bool, bool], str] = {}
     for txt_path in sorted(trans_dir.glob("*.txt")):
         try:
             rule = parse_transition_file(txt_path.name, txt_path.read_text(encoding="utf-8"))
-        except (ValueError, IndexError) as exc:
+        except (ValueError, IndexError, UnicodeDecodeError, OSError) as exc:
             errors.append(f"Failed to parse transition {txt_path.name}: {exc}")
             continue
+        key = (rule.actor, rule.target, rule.last_use_actor, rule.last_use_target)
+        prev = seen_keys.get(key)
+        if prev is not None:
+            errors.append(f"Conflicting transition key {key} between {prev} and {txt_path.name}")
+            continue
+        seen_keys[key] = txt_path.name
         rules.append(rule)
 
     return rules, errors

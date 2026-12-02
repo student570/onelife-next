@@ -6,7 +6,7 @@ import math
 import re
 
 import msgspec
-from onelife_schema.assets import ObjectDef, ObjectTags
+from onelife_schema.assets import ObjectDef
 
 _VAR_NUM_RE = re.compile(r"\$(\d+)")
 
@@ -15,7 +15,8 @@ def compute_use_dummy_hidden_layers(parent: ObjectDef, uses_remaining: int) -> t
     """Compute hidden layer indices matching objectBank.cpp setupSpriteUseVis() lines 2978-3123."""
     num_layers = len(parent.layers)
     skip = [False] * num_layers
-    num_uses = parent.num_uses
+    num_uses = max(0, parent.num_uses)
+    uses_remaining = max(0, min(uses_remaining, num_uses))
 
     if num_uses == uses_remaining:
         for s, lay in enumerate(parent.layers):
@@ -64,6 +65,8 @@ def compute_use_dummy_hidden_layers(parent: ObjectDef, uses_remaining: int) -> t
 
 def _var_alpha_label(number: int) -> str:
     """Match objectBank.cpp getVarObjectLabel(1 -> '- A', 27 -> '- AA')."""
+    if number < 1:
+        raise ValueError(f"Variable dummy number must be >= 1, got {number}")
     n = number - 1
     if n == 0:
         return "- A"
@@ -151,47 +154,18 @@ def expand_objects(authored: dict[int, ObjectDef]) -> dict[int, ObjectDef]:
 
             sub = _var_numeral_label(d, num_var) if numeric_label else _var_alpha_label(d)
             new_desc = raw_desc.replace(token, sub, 1)
-            new_tags = ObjectTags(
+            new_tags = msgspec.structs.replace(
+                parent.tags,
                 raw_description=new_desc,
                 base_name=new_desc.split("#", 1)[0].strip(),
-                inline_tags=parent.tags.inline_tags,
-                biomes=parent.tags.biomes,
-                permanent=parent.tags.permanent,
-                min_pickup_age=parent.tags.min_pickup_age,
-                max_pickup_age=parent.tags.max_pickup_age,
-                no_flip=parent.tags.no_flip,
-                side_access=parent.tags.side_access,
-                containable=parent.tags.containable,
-                contain_size=parent.tags.contain_size,
-                vert_slot_rot=parent.tags.vert_slot_rot,
-                held_in_hand=parent.tags.held_in_hand,
-                rideable=parent.tags.rideable,
-                blocks_walking=parent.tags.blocks_walking,
-                left_blocking_radius=parent.tags.left_blocking_radius,
-                right_blocking_radius=parent.tags.right_blocking_radius,
-                draw_behind_player=parent.tags.draw_behind_player,
-                wall_layer=parent.tags.wall_layer,
-                floor=parent.tags.floor,
-                floor_hugging=parent.tags.floor_hugging,
-                home_marker=parent.tags.home_marker,
-                death_marker=parent.tags.death_marker,
-                is_person=parent.tags.is_person,
-                race=parent.tags.race,
-                person_no_spawn=parent.tags.person_no_spawn,
-                male=parent.tags.male,
-                apocalypse_trigger=parent.tags.apocalypse_trigger,
-                monument_step=parent.tags.monument_step,
-                monument_done=parent.tags.monument_done,
-                monument_call=parent.tags.monument_call,
-                become_use_target=parent.tags.become_use_target,
-                var_is_numeral=parent.tags.var_is_numeral,
-                use_var_serial_numbers=parent.tags.use_var_serial_numbers,
                 is_variable_hidden=var_hidden,
             )
             expanded[dummy_id] = msgspec.structs.replace(
                 parent,
                 id=dummy_id,
                 tags=new_tags,
+                map_chance=0.0,
+                use_dummy_ids=(),
                 is_variable_dummy=True,
                 variable_dummy_parent=main_id,
                 variable_dummy_index=d - 1,

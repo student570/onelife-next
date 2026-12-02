@@ -3,16 +3,22 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import cast
+from urllib.parse import quote
 
 import msgspec
 
 MAX_LEADERBOARD_LIMIT: int = 100
 MAX_HISTORY_PAGE_SIZE: int = 100
 MAX_AUDIT_LIMIT: int = 200
+
+logger = logging.getLogger(__name__)
 
 
 def _as_int(val: object, default: int = 0) -> int:
@@ -21,7 +27,7 @@ def _as_int(val: object, default: int = 0) -> int:
     if isinstance(val, int):
         return val
     if isinstance(val, float):
-        return int(val)
+        return int(val) if math.isfinite(val) else default
     if isinstance(val, str):
         try:
             return int(val)
@@ -36,27 +42,50 @@ class ReadOnlyPortalDB:
     def __init__(self, db_path: Path, *, backup_status_path: Path | None = None) -> None:
         self._db_path = db_path
         self._backup_status_path = backup_status_path
-        self._lb_cache: dict[int, tuple[float, dict[str, object]]] = {}
+        self._lb_lock = threading.Lock()
+        self._lb_snapshot: tuple[float, dict[str, object]] | None = None
 
     def connect_ro(self) -> sqlite3.Connection | None:
         if not self._db_path.is_file():
             return None
-        uri = f"file:{self._db_path.resolve().as_posix()}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
-        conn.execute("PRAGMA query_only = ON;")
-        return conn
+        encoded_path = quote(self._db_path.resolve().as_posix(), safe="/:")
+        uri = f"file:{encoded_path}?mode=ro"
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(uri, uri=True, timeout=2.0)
+            conn.execute("PRAGMA query_only = ON;")
+            conn.execute("PRAGMA busy_timeout = 2000;")
+            return conn
+        except sqlite3.Error as exc:
+            logger.warning("Failed to open read-only SQLite DB %s: %s", self._db_path, exc)
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+            return None
 
-    def _read_events(self, event_type: str) -> list[tuple[int, int, dict[str, object]]]:
+    def _read_events(
+        self, event_type: str, *, limit: int | None = None
+    ) -> list[tuple[int, int, dict[str, object]]]:
         conn = self.connect_ro()
         if conn is None:
             return []
         try:
-            rows = conn.execute(
-                "SELECT seq, ts_ms, payload FROM append_events "
-                "WHERE event_type = ? ORDER BY seq DESC",
-                (event_type,),
-            ).fetchall()
-        except sqlite3.OperationalError:
+            if limit is not None:
+                rows = conn.execute(
+                    "SELECT seq, ts_ms, payload FROM append_events "
+                    "WHERE event_type = ? ORDER BY seq DESC LIMIT ?",
+                    (event_type, max(0, limit)),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT seq, ts_ms, payload FROM append_events "
+                    "WHERE event_type = ? ORDER BY seq DESC",
+                    (event_type,),
+                ).fetchall()
+        except sqlite3.Error as exc:
+            logger.warning("Failed to query append_events (%s): %s", event_type, exc)
             return []
         finally:
             conn.close()
@@ -65,19 +94,55 @@ class ReadOnlyPortalDB:
         for seq, ts_ms, payload in rows:
             try:
                 decoded: object = msgspec.msgpack.decode(bytes(payload))
-            except msgspec.DecodeError:
+            except msgspec.DecodeError as exc:
+                logger.warning("Skipping corrupt %s event payload seq=%s: %s", event_type, seq, exc)
                 continue
             if isinstance(decoded, dict):
                 raw_map = cast(dict[object, object], decoded)
                 out.append((int(seq), int(ts_ms), {str(k): v for k, v in raw_map.items()}))
         return out
 
+    def _count_events(self, event_type: str) -> int:
+        conn = self.connect_ro()
+        if conn is None:
+            return 0
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM append_events WHERE event_type = ?",
+                (event_type,),
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
+        except sqlite3.Error as exc:
+            logger.warning("Failed to count append_events (%s): %s", event_type, exc)
+            return 0
+        finally:
+            conn.close()
+
+    def _slice_leaderboard_snapshot(
+        self, snapshot: dict[str, object], capped: int
+    ) -> dict[str, object]:
+        longevity = cast(list[dict[str, object]], snapshot["longevity"])
+        evergreen = cast(list[dict[str, object]], snapshot["evergreen"])
+        bonds = cast(list[dict[str, object]], snapshot["bonds"])
+        summary = cast(dict[str, object], snapshot["summary"])
+        return {
+            "longevity": longevity[:capped],
+            "evergreen": evergreen[:capped],
+            "bonds": bonds[:capped],
+            "summary": dict(summary),
+        }
+
     def get_leaderboards(self, *, limit: int = 20, cache_ttl_sec: float = 5.0) -> dict[str, object]:
         capped = max(1, min(limit, MAX_LEADERBOARD_LIMIT))
         now_m = time.monotonic()
-        cached = self._lb_cache.get(capped)
-        if cache_ttl_sec > 0.0 and cached is not None and (now_m - cached[0]) < cache_ttl_sec:
-            return cached[1]
+        with self._lb_lock:
+            if (
+                cache_ttl_sec > 0.0
+                and self._lb_snapshot is not None
+                and (now_m - self._lb_snapshot[0]) < cache_ttl_sec
+            ):
+                return self._slice_leaderboard_snapshot(self._lb_snapshot[1], capped)
+
         life_rows = self._read_events("life_history")
         rel_rows = self._read_events("relation_history")
 
@@ -118,7 +183,7 @@ class ReadOnlyPortalDB:
         longevity = sorted(
             soul_life.values(),
             key=lambda x: (-_as_int(x["bestAge"]), -_as_int(x["totalLives"]), str(x["soulId"])),
-        )[:capped]
+        )[:MAX_LEADERBOARD_LIMIT]
         evergreen = sorted(
             soul_life.values(),
             key=lambda x: (
@@ -126,13 +191,18 @@ class ReadOnlyPortalDB:
                 -_as_int(x["totalLives"]),
                 str(x["soulId"]),
             ),
-        )[:capped]
+        )[:MAX_LEADERBOARD_LIMIT]
 
         bond_stats: dict[str, dict[str, object]] = {}
         partners_by_soul: dict[str, set[str]] = {}
         for _seq, _ts_ms, rec in rel_rows:
             soul_a = rec.get("soul_a")
             soul_b = rec.get("soul_b")
+            a_norm = soul_a.strip().lower() if isinstance(soul_a, str) and soul_a.strip() else ""
+            b_norm = soul_b.strip().lower() if isinstance(soul_b, str) and soul_b.strip() else ""
+            # Skip self-referential relation records to prevent double-counting.
+            if a_norm and a_norm == b_norm:
+                continue
             btype = str(rec.get("bond_type", ""))
             event = str(rec.get("event", ""))
             for me, other in ((soul_a, soul_b), (soul_b, soul_a)):
@@ -166,7 +236,9 @@ class ReadOnlyPortalDB:
                 elif event == "golden_couple":
                     entry["goldenCoupleCount"] = _as_int(entry["goldenCoupleCount"]) + 1
                 if isinstance(other, str) and other.strip():
-                    partners_by_soul.setdefault(me_key, set()).add(other.strip().lower())
+                    other_key = other.strip().lower()
+                    if other_key != me_key:
+                        partners_by_soul.setdefault(me_key, set()).add(other_key)
         for sid, pset in partners_by_soul.items():
             if sid in bond_stats:
                 bond_stats[sid]["uniquePartners"] = len(pset)
@@ -178,9 +250,9 @@ class ReadOnlyPortalDB:
                 -_as_int(x["goldenCoupleCount"]),
                 str(x["soulId"]),
             ),
-        )[:capped]
+        )[:MAX_LEADERBOARD_LIMIT]
 
-        return {
+        snapshot: dict[str, object] = {
             "longevity": longevity,
             "evergreen": evergreen,
             "bonds": bonds,
@@ -190,11 +262,32 @@ class ReadOnlyPortalDB:
                 "totalRelations": len(rel_rows),
             },
         }
+        with self._lb_lock:
+            self._lb_snapshot = (time.monotonic(), snapshot)
+        return self._slice_leaderboard_snapshot(snapshot, capped)
+
+    def are_souls_bonded(self, soul_a: str, soul_b: str) -> bool:
+        """Return True if soul_a and soul_b share any recorded relation_history event."""
+        a_low = soul_a.strip().lower()
+        b_low = soul_b.strip().lower()
+        if not a_low or not b_low:
+            return False
+        if a_low == b_low:
+            return True
+        for _seq, _ts_ms, rec in self._read_events("relation_history"):
+            sa = rec.get("soul_a")
+            sb = rec.get("soul_b")
+            sa_low = sa.strip().lower() if isinstance(sa, str) else ""
+            sb_low = sb.strip().lower() if isinstance(sb, str) else ""
+            if (sa_low == a_low and sb_low == b_low) or (sa_low == b_low and sb_low == a_low):
+                return True
+        return False
 
     def query_history(
         self,
         *,
         soul_id: str | None = None,
+        relations_soul_id: str | None = None,
         q: str = "",
         min_age: int = 0,
         eve_only: bool = False,
@@ -209,7 +302,7 @@ class ReadOnlyPortalDB:
         filtered_items: list[dict[str, object]] = []
         for seq, _ts_ms, rec in self._read_events("life_history"):
             rec_soul = rec.get("soul_id")
-            rec_soul_str = rec_soul if isinstance(rec_soul, str) else ""
+            rec_soul_str = rec_soul.strip() if isinstance(rec_soul, str) else ""
             char_name = str(rec.get("character_name", ""))
             age = _as_int(rec.get("age_years"))
             is_eve = bool(rec.get("is_eve", False))
@@ -240,13 +333,16 @@ class ReadOnlyPortalDB:
         start = (safe_page - 1) * safe_size
         page_items = filtered_items[start : start + safe_size]
 
+        rel_soul_low = relations_soul_id.strip().lower() if relations_soul_id else ""
         filtered_rels: list[dict[str, object]] = []
         for _seq, _ts_ms, rec in self._read_events("relation_history"):
             sa = rec.get("soul_a")
             sb = rec.get("soul_b")
-            sa_low = sa.lower() if isinstance(sa, str) else ""
-            sb_low = sb.lower() if isinstance(sb, str) else ""
+            sa_low = sa.strip().lower() if isinstance(sa, str) else ""
+            sb_low = sb.strip().lower() if isinstance(sb, str) else ""
             if soul_low and soul_low not in (sa_low, sb_low):
+                continue
+            if rel_soul_low and rel_soul_low not in (sa_low, sb_low):
                 continue
             if q_low and q_low not in sa_low and q_low not in sb_low:
                 continue
@@ -262,6 +358,7 @@ class ReadOnlyPortalDB:
 
         return {
             "total": total,
+            "relationsTotal": len(filtered_rels),
             "page": safe_page,
             "pageSize": safe_size,
             "items": page_items,
@@ -269,7 +366,7 @@ class ReadOnlyPortalDB:
         }
 
     def get_player_stats(self, soul_id: str | None) -> dict[str, object]:
-        if not soul_id:
+        if not soul_id or not soul_id.strip():
             return {"lifeCount": 0, "maxAgeYears": 0, "totalYears": 0, "eveCount": 0}
         low = soul_id.strip().lower()
         lives = 0
@@ -278,7 +375,7 @@ class ReadOnlyPortalDB:
         eves = 0
         for _seq, _ts_ms, rec in self._read_events("life_history"):
             rs = rec.get("soul_id")
-            if not isinstance(rs, str) or rs.lower() != low:
+            if not isinstance(rs, str) or rs.strip().lower() != low:
                 continue
             age = _as_int(rec.get("age_years"))
             lives += 1
@@ -300,26 +397,26 @@ class ReadOnlyPortalDB:
             try:
                 row = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
                 chunks_count = int(row[0]) if row is not None else 0
-            except sqlite3.OperationalError:
+            except sqlite3.Error as exc:
+                logger.warning("Failed to count chunks in overview: %s", exc)
                 chunks_count = 0
             finally:
                 conn.close()
         lb = self.get_leaderboards(limit=1)
-        audit = self._read_events("admin_audit")
-        summary = lb["summary"]
-        assert isinstance(summary, dict)
+        audit_count = self._count_events("admin_audit")
+        summary = cast(dict[str, object], lb["summary"])
         return {
             "totalChunks": chunks_count,
             "totalLives": summary["totalLives"],
             "totalSouls": summary["totalSouls"],
             "totalRelations": summary["totalRelations"],
-            "totalAuditEvents": len(audit),
+            "totalAuditEvents": audit_count,
         }
 
     def get_audit_log(self, *, limit: int = 50) -> list[dict[str, object]]:
         capped = max(1, min(limit, MAX_AUDIT_LIMIT))
-        rows = self._read_events("admin_audit")[:capped]
-        return [{"seq": seq, "tsMs": ts_ms, **rec} for seq, ts_ms, rec in rows]
+        rows = self._read_events("admin_audit", limit=capped)
+        return [{**rec, "seq": seq, "tsMs": ts_ms} for seq, ts_ms, rec in rows]
 
     def get_backup_status(self) -> dict[str, object]:
         if self._backup_status_path is not None and self._backup_status_path.is_file():
@@ -328,6 +425,8 @@ class ReadOnlyPortalDB:
                 if isinstance(data, dict):
                     raw_map = cast(dict[object, object], data)
                     return {str(k): v for k, v in raw_map.items()}
-            except (OSError, json.JSONDecodeError):
-                pass
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                logger.warning(
+                    "Failed to read backup status file %s: %s", self._backup_status_path, exc
+                )
         return {"status": "not_configured", "backups": []}

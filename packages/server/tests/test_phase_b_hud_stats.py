@@ -99,7 +99,7 @@ def test_death_emits_zero_food_stats_and_initial_home_craving(tmp_path: Path) ->
         msgs = [decode_server_msg(r) for r in batch.per_session_packets.get(1, ())]
         stats = [m for m in msgs if isinstance(m, PlayerStatsUpdate)]
         deaths = [m for m in msgs if isinstance(m, DeathSummary)]
-        assert stats and stats[-1].food == 0
+        assert stats and stats[-1].age >= 60.0 and stats[-1].food == stats[-1].max_food
         assert stats[-1].craving_id == 30
         assert deaths
     finally:

@@ -6,6 +6,7 @@ Strictly zero ``os.environ`` usage.
 from __future__ import annotations
 
 import configparser
+import fnmatch
 import re
 import struct
 from dataclasses import dataclass
@@ -13,8 +14,8 @@ from pathlib import Path
 
 import msgspec
 from onelife_schema import (
-    ASSET_SCHEMA_VERSION,
     CLIENT_ANIMATIONS_SCHEMA_VERSION,
+    CLIENT_CATALOG_SCHEMA_VERSION,
     ClientAnimationsBundle,
     ClientCatalogBundle,
 )
@@ -42,6 +43,7 @@ _PCK_V2_FIXED_HEADER_FMT = "<IIIIIIQ16II"
 _PCK_V2_FIXED_HEADER_SIZE = struct.calcsize(_PCK_V2_FIXED_HEADER_FMT)
 _PCK_ENTRY_META_FMT = "<QQ16sI"
 _PCK_ENTRY_META_SIZE = struct.calcsize(_PCK_ENTRY_META_FMT)
+_SECRET_EXTS: tuple[str, ...] = (".pem", ".key", ".token", ".p12", ".pfx")
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,37 @@ class AssetSummary:
 def _parse_filter_tokens(raw: str) -> set[str]:
     cleaned = raw.strip().strip('"')
     return {tok.strip() for tok in cleaned.split(",") if tok.strip()}
+
+
+def _match_forbidden_entry(
+    rel: str,
+    name_lower: str,
+    parts: list[str],
+    *,
+    allow_onelife_tools: bool = False,
+    forbid_tests: bool = False,
+) -> str | None:
+    if not allow_onelife_tools and "onelife_tools" in parts:
+        return f"forbidden dev plugin path '{rel}'"
+    if forbid_tests and (rel.startswith("tests/") or "tests" in parts):
+        return f"forbidden test entry '{rel}'"
+    if "server_world" in name_lower:
+        return f"forbidden server world file '{rel}'"
+    if (
+        name_lower == "accounts.tsv"
+        or name_lower.startswith("accounts.tsv.")
+        or name_lower.endswith(".tsv")
+    ):
+        return f"forbidden TSV/accounts file '{rel}'"
+    if ".sqlite" in name_lower or name_lower.endswith(".db"):
+        return f"forbidden database file '{rel}'"
+    if name_lower == ".env" or name_lower.startswith(".env."):
+        return f"forbidden env file '{rel}'"
+    if name_lower == "admin.token" or name_lower.endswith(_SECRET_EXTS):
+        return f"forbidden secret/token/key file '{rel}'"
+    if fnmatch.fnmatch(name_lower, "r2_backup*.json"):
+        return f"forbidden R2 backup config/status file '{rel}'"
+    return None
 
 
 def validate_export_presets(presets_path: Path, project_godot_path: Path) -> list[str]:
@@ -82,8 +115,12 @@ def validate_export_presets(presets_path: Path, project_godot_path: Path) -> lis
         if _ABS_PATH_RE.search(text):
             errors.append(f"{label} must not contain local absolute paths")
 
-    cp = configparser.ConfigParser()
-    cp.read_string(presets_text)
+    cp = configparser.ConfigParser(interpolation=None)
+    try:
+        cp.read_string(presets_text)
+    except configparser.Error as exc:
+        errors.append(f"Malformed export_presets.cfg: {exc}")
+        return errors
     found: dict[str, dict[str, str]] = {}
     for sec in cp.sections():
         if sec.startswith("preset.") and not sec.endswith(".options"):
@@ -129,26 +166,32 @@ def scan_forbidden_files(root: Path, *, label: str, allow_onelife_tools: bool = 
         rel = path.relative_to(root).as_posix()
         parts = rel.split("/")
         name_lower = path.name.lower()
-        if not allow_onelife_tools and "onelife_tools" in parts:
-            hits.append(f"{label}: forbidden dev plugin path '{rel}'")
-        elif "server_world" in name_lower:
-            hits.append(f"{label}: forbidden server world file '{rel}'")
-        elif name_lower == "accounts.tsv" or name_lower.endswith(".tsv"):
-            hits.append(f"{label}: forbidden TSV/accounts file '{rel}'")
-        elif ".sqlite" in name_lower or name_lower.endswith(".db"):
-            hits.append(f"{label}: forbidden database file '{rel}'")
-        elif name_lower == ".env" or name_lower.startswith(".env."):
-            hits.append(f"{label}: forbidden env file '{rel}'")
+        reason = _match_forbidden_entry(
+            rel, name_lower, parts, allow_onelife_tools=allow_onelife_tools
+        )
+        if reason is not None:
+            hits.append(f"{label}: {reason}")
     return hits
+
+
+def _resolve_safe_asset_path(assets_root: Path, rel: str, kind: str) -> Path:
+    rel_path = Path(rel)
+    if rel_path.is_absolute() or ".." in rel_path.parts:
+        raise ValueError(f"Unsafe {kind} path traversal: {rel!r}")
+    candidate = (assets_root / rel_path).resolve()
+    if not candidate.is_relative_to(assets_root):
+        raise ValueError(f"Asset {kind} path escapes assets_dir: {rel!r}")
+    return candidate
 
 
 def validate_client_assets(assets_dir: Path) -> AssetSummary:
     """Verify required client msgpack bundles and referenced PNG/audio assets exist."""
-    if not assets_dir.is_dir():
-        raise FileNotFoundError(f"Client assets directory not found: {assets_dir}")
+    assets_root = assets_dir.resolve()
+    if not assets_root.is_dir():
+        raise FileNotFoundError(f"Client assets directory not found: {assets_root}")
 
-    cat_path = assets_dir / "client_catalog.msgpack"
-    anim_path = assets_dir / "client_animations.msgpack"
+    cat_path = assets_root / "client_catalog.msgpack"
+    anim_path = assets_root / "client_animations.msgpack"
     if not cat_path.is_file():
         raise FileNotFoundError(f"Missing required bundle: {cat_path}")
     if not anim_path.is_file():
@@ -163,8 +206,10 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
 
     cat = msgspec.msgpack.decode(cat_bytes, type=ClientCatalogBundle)
     anim = msgspec.msgpack.decode(anim_bytes, type=ClientAnimationsBundle)
-    if cat.schema_version != ASSET_SCHEMA_VERSION:
-        raise ValueError(f"Catalog schema_version {cat.schema_version} != {ASSET_SCHEMA_VERSION}")
+    if cat.schema_version != CLIENT_CATALOG_SCHEMA_VERSION:
+        raise ValueError(
+            f"Catalog schema_version {cat.schema_version} != {CLIENT_CATALOG_SCHEMA_VERSION}"
+        )
     if anim.schema_version != CLIENT_ANIMATIONS_SCHEMA_VERSION:
         raise ValueError(
             f"Animations schema_version {anim.schema_version} != {CLIENT_ANIMATIONS_SCHEMA_VERSION}"
@@ -177,16 +222,37 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
         raise ValueError("client_catalog.msgpack has no atlas_pages")
 
     for page in cat.atlas_pages:
-        page_path = assets_dir / page
+        page_path = _resolve_safe_asset_path(assets_root, page, "atlas_page")
         if not page_path.is_file():
             raise FileNotFoundError(f"Missing atlas page PNG: {page_path}")
     for rel in cat.ground_textures.values():
-        g_path = assets_dir / rel
+        g_path = _resolve_safe_asset_path(assets_root, rel, "ground_texture")
         if not g_path.is_file():
             raise FileNotFoundError(f"Missing ground texture PNG: {g_path}")
     for meta in cat.sounds.values():
-        if meta.rel_path and not (assets_dir / meta.rel_path).is_file():
-            raise FileNotFoundError(f"Missing sound file: {assets_dir / meta.rel_path}")
+        if meta.rel_path:
+            s_path = _resolve_safe_asset_path(assets_root, meta.rel_path, "sound")
+            if not s_path.is_file():
+                raise FileNotFoundError(f"Missing sound file: {s_path}")
+
+    ui_dir = assets_root / "ui"
+    if ui_dir.exists():
+        resolved_ui = _resolve_safe_asset_path(assets_root, "ui", "ui_dir")
+        if not resolved_ui.is_dir():
+            raise ValueError(f"UI asset entry is not a directory: {resolved_ui}")
+        for ui_item in sorted(resolved_ui.rglob("*")):
+            if ui_item.is_file():
+                _resolve_safe_asset_path(
+                    assets_root, ui_item.relative_to(assets_root).as_posix(), "ui_asset"
+                )
+        fonts_dir = _resolve_safe_asset_path(assets_root, "ui/fonts", "ui_fonts")
+        if not fonts_dir.is_dir():
+            raise FileNotFoundError(f"Missing UI fonts directory: {fonts_dir}")
+        font_exts = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
+        if not any(
+            p.is_file() and p.suffix.lower() in font_exts for p in sorted(fonts_dir.iterdir())
+        ):
+            raise ValueError(f"UI fonts directory has no font files: {fonts_dir}")
 
     return AssetSummary(
         data_version=cat.data_version,
@@ -207,27 +273,38 @@ def _normalize_pck_path(raw: bytes) -> str:
 
 
 def parse_pck_v2_paths(pck_path: Path) -> list[str]:
-    """Parse Godot 4 PCK v2 binary directory table and return normalized file paths."""
-    data = pck_path.read_bytes()
-    if len(data) < _PCK_V2_FIXED_HEADER_SIZE or data[:4] != _PCK_MAGIC:
-        raise ValueError(f"Invalid PCK magic header in {pck_path}: {data[:4]!r}")
-    unpacked = struct.unpack_from(_PCK_V2_FIXED_HEADER_FMT, data, 0)
-    fmt_ver = int(unpacked[1])
-    if fmt_ver != 2:
-        raise ValueError(f"Unsupported PCK format_version={fmt_ver} in {pck_path} (expected 2)")
-    file_count = int(unpacked[-1])
-    pos = _PCK_V2_FIXED_HEADER_SIZE
-    paths: list[str] = []
-    for idx in range(file_count):
-        if pos + 4 > len(data):
-            raise ValueError(f"Truncated PCK directory at entry {idx} in {pck_path}")
-        (path_len,) = struct.unpack_from("<I", data, pos)
-        pos += 4
-        if pos + path_len + _PCK_ENTRY_META_SIZE > len(data):
-            raise ValueError(f"Truncated PCK entry payload at entry {idx} in {pck_path}")
-        raw_path = data[pos : pos + path_len]
-        pos += path_len + _PCK_ENTRY_META_SIZE
-        paths.append(_normalize_pck_path(raw_path))
+    """Stream-parse Godot 4 PCK v2 binary directory table and return normalized file paths."""
+    with pck_path.open("rb") as fh:
+        header = fh.read(_PCK_V2_FIXED_HEADER_SIZE)
+        if len(header) < _PCK_V2_FIXED_HEADER_SIZE or header[:4] != _PCK_MAGIC:
+            raise ValueError(f"Invalid PCK magic header in {pck_path}: {header[:4]!r}")
+        unpacked = struct.unpack(_PCK_V2_FIXED_HEADER_FMT, header)
+        fmt_ver = int(unpacked[1])
+        if fmt_ver != 2:
+            raise ValueError(f"Unsupported PCK format_version={fmt_ver} in {pck_path} (expected 2)")
+        pack_flags = int(unpacked[5])
+        if (pack_flags & 1) != 0:
+            raise ValueError(
+                f"Encrypted PCK directory is not supported (flags={pack_flags}) in {pck_path}"
+            )
+        file_count = int(unpacked[-1])
+        paths: list[str] = []
+        for idx in range(file_count):
+            len_buf = fh.read(4)
+            if len(len_buf) < 4:
+                raise ValueError(f"Truncated PCK directory at entry {idx} in {pck_path}")
+            (path_len,) = struct.unpack("<I", len_buf)
+            if path_len > 65536:
+                raise ValueError(
+                    f"PCK entry {idx} path_len={path_len} exceeds safety limit in {pck_path}"
+                )
+            raw_path = fh.read(path_len)
+            if len(raw_path) < path_len:
+                raise ValueError(f"Truncated PCK entry path at entry {idx} in {pck_path}")
+            meta_buf = fh.read(_PCK_ENTRY_META_SIZE)
+            if len(meta_buf) < _PCK_ENTRY_META_SIZE:
+                raise ValueError(f"Truncated PCK entry metadata at entry {idx} in {pck_path}")
+            paths.append(_normalize_pck_path(raw_path))
     return paths
 
 
@@ -240,20 +317,22 @@ def verify_pck_contents(pck_path: Path) -> list[str]:
             raise ValueError(f"PCK {pck_path} missing required entry: {req}")
     if not any(p.startswith("assets/") and p.endswith(".png") for p in paths):
         raise ValueError(f"PCK {pck_path} missing raw .png texture under assets/ (stripped?)")
+    if any(p.startswith("assets/ui/") for p in paths):
+        font_exts = (".ttf", ".otf", ".ttc", ".woff", ".woff2")
+        if not any(
+            p.startswith("assets/ui/fonts/") and p.lower().endswith(font_exts) for p in paths
+        ):
+            raise ValueError(
+                f"PCK {pck_path} includes assets/ui/ but is missing font files "
+                "under assets/ui/fonts/"
+            )
 
     for p in paths:
         parts = p.split("/")
         name_lower = parts[-1].lower()
-        if "onelife_tools" in parts:
-            raise ValueError(f"PCK {pck_path} leaked forbidden plugin entry: {p}")
-        if p.startswith("tests/") or "tests" in parts:
-            raise ValueError(f"PCK {pck_path} leaked forbidden test entry: {p}")
-        if "server_world" in name_lower:
-            raise ValueError(f"PCK {pck_path} leaked forbidden server world entry: {p}")
-        if name_lower == "accounts.tsv" or name_lower.endswith(".tsv"):
-            raise ValueError(f"PCK {pck_path} leaked forbidden TSV entry: {p}")
-        if ".sqlite" in name_lower or name_lower.endswith(".db"):
-            raise ValueError(f"PCK {pck_path} leaked forbidden database entry: {p}")
-        if name_lower == ".env" or name_lower.startswith(".env."):
-            raise ValueError(f"PCK {pck_path} leaked forbidden env entry: {p}")
+        reason = _match_forbidden_entry(
+            p, name_lower, parts, allow_onelife_tools=False, forbid_tests=True
+        )
+        if reason is not None:
+            raise ValueError(f"PCK {pck_path} leaked {reason}")
     return paths

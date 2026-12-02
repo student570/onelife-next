@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import threading
 import time
 from collections.abc import Callable
 
@@ -21,7 +22,11 @@ from onelife_schema import (
 )
 
 from onelife_server.auth.account_store import AccountStore, AuthDecision
-from onelife_server.core.physiology import BASE_HUNGER_INTERVAL_SEC, SECONDS_PER_YEAR
+from onelife_server.core.physiology import (
+    BASE_HUNGER_INTERVAL_SEC,
+    SECONDS_PER_YEAR,
+    canonical_yum_food_id,
+)
 from onelife_server.core.step_kernel import (
     AuditEventDelta,
     SimInputCommand,
@@ -31,10 +36,20 @@ from onelife_server.core.transition_engine import build_transition_index, lookup
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import AppendEvent, PersistenceWorker, WriterHealth
 from onelife_server.world.advanced_ops import AdvancedWorldState
-from onelife_server.world.biome_gen import generate_chunk_if_absent
+from onelife_server.world.biome_gen import generate_chunk_if_absent, get_chunk_biome_quads
 from onelife_server.world.broadcaster import TickBroadcast, build_tick_broadcast
-from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState
-from onelife_server.world.decay_ops import process_due_decays, process_player_item_decays
+from onelife_server.world.chunk_grid import (
+    CHUNK_SIZE,
+    ChunkCoord,
+    ChunkCorruptError,
+    ChunkGrid,
+    TileState,
+)
+from onelife_server.world.decay_ops import (
+    find_nearest_empty_tile,
+    process_due_decays,
+    process_player_item_decays,
+)
 from onelife_server.world.delta_applier import apply_step_deltas, build_step_snapshots
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.lifecycle_ops import drop_player_belongings, step_all_physiology
@@ -105,6 +120,15 @@ class TickEngine:
         )
         self._social = SocialManager()
         self._advanced = AdvancedWorldState()
+        self._edible_canonical_ids: tuple[int, ...] = tuple(
+            sorted(
+                {
+                    canonical_yum_food_id(obj)
+                    for obj in world_bundle.objects.values()
+                    if obj.food_value > 0 and not obj.is_use_dummy and not obj.is_variable_dummy
+                }
+            )
+        )
         init_meta, init_curses = persistence.load_advanced_state()
         self._advanced.load_persisted(init_meta, init_curses)
         self._advanced.bind_persistence(
@@ -117,23 +141,50 @@ class TickEngine:
         self._pending_removed_eids: list[int] = []
         self._pending_tile_changes: dict[ChunkCoord, list[TileDelta]] = {}
         self._pending_account_kicks: list[tuple[str, str | None]] = []
+        self._pending_replaced_sids: list[int] = []
+        self._pending_kicks_lock: threading.Lock = threading.Lock()
         self._pending_entity_dirty: bool = False
         self._tick_count: int = 0
         self._last_tick_ms: int | None = None
 
+        init_now_ms = int(self._clock_fn() * 1000.0)
         if persisted_chunks:
-            init_now_ms = int(self._clock_fn() * 1000.0)
             for coord, raw in persisted_chunks.items():
-                self._grid.restore_chunk_snapshot(coord, raw)
+                try:
+                    self._grid.restore_chunk_snapshot(coord, raw)
+                except ChunkCorruptError as exc:
+                    self._log.warning(
+                        "corrupt_persisted_chunk_skipped", coord=coord, error=str(exc)
+                    )
+                    continue
+                if not self._grid.get_chunk_biome_quads(coord):
+                    self._grid.set_chunk_biome_quads(
+                        coord,
+                        get_chunk_biome_quads(coord, self._world_bundle, self._rng_seed),
+                    )
                 self._grid.touch_chunk(coord, init_now_ms)
             self._timing_wheel.rebuild_from_grid(self._grid)
         else:
-            self._grid.ensure_chunk((0, 0))
+            generate_chunk_if_absent(self._grid, (0, 0), self._world_bundle, self._rng_seed)
+            self._grid.touch_chunk((0, 0), init_now_ms)
             for sx, sy, oid in DEFAULT_STARTER_ITEMS:
                 if oid in self._world_bundle.objects:
                     self._grid.set_tile(sx, sy, TileState(object_id=oid))
-            for coord, raw in self._grid.pop_dirty_snapshots():
-                self._persistence.enqueue_chunk_snapshot(coord, raw)
+            self._flush_dirty_chunks()
+
+    def _flush_dirty_chunks(self) -> None:
+        """Persist dirty chunk snapshots while retaining dirty flags if enqueue fails."""
+        snapshots = self._grid.peek_dirty_snapshots()
+        if not snapshots:
+            return
+        flushed: list[ChunkCoord] = []
+        try:
+            for coord, raw_snap in snapshots:
+                self._persistence.enqueue_chunk_snapshot(coord, raw_snap)
+                flushed.append(coord)
+        finally:
+            if flushed:
+                self._grid.clear_dirty(flushed)
 
     @property
     def tick_count(self) -> int:
@@ -180,17 +231,21 @@ class TickEngine:
             if dur_ms > 0:
                 eta_ms = base_ms + dur_ms
         existing_tile = self._grid.get_tile(x, y)
+        next_meta = (
+            0 if (object_id == 0 and existing_tile.floor_id == 0) else existing_tile.metadata_id
+        )
         self._grid.set_tile(
             x,
             y,
             TileState(
                 object_id=object_id,
-                metadata_id=existing_tile.metadata_id,
+                metadata_id=next_meta,
                 decay_eta_ms=eta_ms,
                 decay_time_stretch=time_stretch,
                 floor_id=existing_tile.floor_id,
             ),
         )
+        self._timing_wheel.cancel_all_slots(x, y)
         if eta_ms > 0:
             self._timing_wheel.schedule_tile(
                 x, y, object_id, eta_ms, slot_index=-1, time_stretch=time_stretch
@@ -221,6 +276,32 @@ class TickEngine:
     ) -> tuple[PlayerEntity, list[ChunkDeltaBatch]]:
         """Spawn player into WorldState; commit mother cooldown only after persistence accepts."""
         now_ms = int(self._clock_fn() * 1000.0)
+        if self._last_tick_ms is not None and now_ms < self._last_tick_ms:
+            now_ms = self._last_tick_ms
+        # Prevent duplicate simultaneous logins for the same authenticated account
+        if soul_id or account_email:
+            for existing in self._entities.all_entities():
+                if existing.session_id <= 0 or existing.session_id == session_id:
+                    continue
+                same_soul = bool(
+                    soul_id and existing.soul_id and existing.soul_id.lower() == soul_id.lower()
+                )
+                same_email = bool(
+                    account_email
+                    and existing.account_email
+                    and existing.account_email.lower() == account_email.lower()
+                )
+                if same_soul or same_email:
+                    old_sid = existing.session_id
+                    self._entities.reattach_session(existing.entity_id, session_id)
+                    self._pending_replaced_sids.append(old_sid)
+                    aoi = set(ChunkGrid.iter_aoi_coords(existing.x, existing.y))
+                    for coord in sorted(aoi):
+                        self._ensure_chunk_loaded(coord, now_ms)
+                    existing.aoi_chunks = aoi
+                    self._pending_entity_dirty = True
+                    batches = [self._grid.build_chunk_delta_batch(c) for c in sorted(aoi)]
+                    return existing, batches
         # Reconnect grace period recovery: restore detached entity if same account reconnects
         if self._reconnect_grace_ms > 0:
             detached = self._entities.find_disconnected_by_account(
@@ -289,16 +370,29 @@ class TickEngine:
         if prior_curse > 0:
             ent.curse_score = prior_curse
             ent.cursed = prior_curse >= 3
-        edible = sorted(
-            oid
-            for oid, obj in self._world_bundle.objects.items()
-            if obj.food_value > 0 and not obj.is_use_dummy and not obj.is_variable_dummy
-        )
-        if edible:
-            ent.craving_id = edible[(self._rng_seed + next_eid) % len(edible)]
+        if self._edible_canonical_ids:
+            ent.craving_id = self._edible_canonical_ids[
+                (self._rng_seed + next_eid) % len(self._edible_canonical_ids)
+            ]
         aoi = set(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
         for coord in sorted(aoi):
             self._ensure_chunk_loaded(coord, now_ms)
+        # Ensure Eve does not spawn embedded inside a generated obstacle
+        if birth.is_eve and self._grid.get_tile(ent.x, ent.y).object_id != 0:
+            clear_spot = find_nearest_empty_tile(
+                self._grid,
+                ent.x,
+                ent.y,
+                max_radius=8,
+                ensure_chunk_fn=lambda cc: self._ensure_chunk_loaded(cc, now_ms),
+            )
+            if clear_spot is not None:
+                ent.x, ent.y = clear_spot
+                ent.home_x, ent.home_y = clear_spot
+                new_aoi = set(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
+                for coord in sorted(new_aoi - aoi):
+                    self._ensure_chunk_loaded(coord, now_ms)
+                aoi = new_aoi
         ent.aoi_chunks = aoi
         self._pending_entity_dirty = True
         batches = [self._grid.build_chunk_delta_batch(c) for c in sorted(aoi)]
@@ -308,23 +402,42 @@ class TickEngine:
         if not self._grid.has_chunk(coord):
             raw = self._persistence.load_chunk_on_demand(coord)
             if raw is not None:
-                self._grid.restore_chunk_snapshot(coord, raw)
-                self._grid.touch_chunk(coord, now_ms)
-                cx, cy = coord
-                base_x, base_y = cx * 32, cy * 32
-                for lx in range(32):
-                    for ly in range(32):
-                        st = self._grid.get_tile(base_x + lx, base_y + ly)
-                        if st.object_id > 0 and st.decay_eta_ms > 0:
-                            self._timing_wheel.schedule_tile(
-                                base_x + lx,
-                                base_y + ly,
-                                st.object_id,
-                                st.decay_eta_ms,
-                                slot_index=-1,
-                                time_stretch=st.decay_time_stretch,
-                            )
-                return
+                try:
+                    self._grid.restore_chunk_snapshot(coord, raw)
+                except ChunkCorruptError as exc:
+                    self._log.warning(
+                        "corrupt_on_demand_chunk_regenerated", coord=coord, error=str(exc)
+                    )
+                else:
+                    if not self._grid.get_chunk_biome_quads(coord):
+                        self._grid.set_chunk_biome_quads(
+                            coord,
+                            get_chunk_biome_quads(coord, self._world_bundle, self._rng_seed),
+                        )
+                    self._grid.touch_chunk(coord, now_ms)
+                    cx, cy = coord
+                    base_x, base_y = cx * CHUNK_SIZE, cy * CHUNK_SIZE
+                    for lx in range(CHUNK_SIZE):
+                        for ly in range(CHUNK_SIZE):
+                            wx, wy = base_x + lx, base_y + ly
+                            st = self._grid.get_tile(wx, wy)
+                            if st.object_id > 0 and st.decay_eta_ms > 0:
+                                self._timing_wheel.schedule_tile(
+                                    wx,
+                                    wy,
+                                    st.object_id,
+                                    st.decay_eta_ms,
+                                    slot_index=-1,
+                                    time_stretch=st.decay_time_stretch,
+                                )
+                            for idx, (cid, ceta) in enumerate(
+                                zip(st.contained_ids, st.contained_decay_etas_ms, strict=False)
+                            ):
+                                if cid > 0 and ceta > 0:
+                                    self._timing_wheel.schedule_tile(
+                                        wx, wy, cid, ceta, slot_index=idx
+                                    )
+                    return
         generate_chunk_if_absent(self._grid, coord, self._world_bundle, self._rng_seed)
         self._grid.touch_chunk(coord, now_ms)
 
@@ -345,6 +458,9 @@ class TickEngine:
         active_chunks: set[ChunkCoord] = set()
         for ent in self._entities.all_entities():
             active_chunks.update(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
+        for coord in active_chunks:
+            if self._grid.has_chunk(coord):
+                self._grid.touch_chunk(coord, now_ms)
         evicted = 0
         for coord in self._grid.loaded_chunk_coords():
             if coord in active_chunks:
@@ -352,10 +468,15 @@ class TickEngine:
             if self._timing_wheel.has_timers_in_chunk(coord):
                 continue
             last_ms = self._grid.chunk_last_access_ms(coord)
-            if last_ms > 0 and (now_ms - last_ms) >= self._chunk_idle_unload_ms:
-                raw = self._grid.unload_chunk(coord)
-                if raw is not None:
+            if last_ms <= 0:
+                self._grid.touch_chunk(coord, now_ms)
+                continue
+            if (now_ms - last_ms) >= self._chunk_idle_unload_ms:
+                if self._grid.is_dirty(coord):
+                    raw = self._grid.encode_chunk(coord)
                     self._persistence.enqueue_chunk_snapshot(coord, raw)
+                    self._grid.clear_dirty((coord,))
+                self._grid.unload_chunk(coord)
                 evicted += 1
         return evicted
 
@@ -366,7 +487,9 @@ class TickEngine:
             return
         now_ms = int(self._clock_fn() * 1000.0)
         if self._reconnect_grace_ms > 0:
+            self._release_carry_links(ent)
             self._entities.detach_session(session_id, now_ms)
+            self._pending_entity_dirty = True
             return
         drop_player_belongings(
             ent,
@@ -376,12 +499,14 @@ class TickEngine:
             epoch_seconds=self._epoch_seconds,
             now_ms=now_ms,
             changed_tiles_by_chunk=self._pending_tile_changes,
+            ensure_chunk_fn=lambda cc: self._ensure_chunk_loaded(cc, now_ms),
         )
         self.remove_player_session(session_id)
 
     def queue_kick_account(self, email: str, soul_id: str | None = None) -> None:
         """Queue an immediate disconnect/removal for all sessions of a banned/deleted account."""
-        self._pending_account_kicks.append((email.strip().lower(), soul_id))
+        with self._pending_kicks_lock:
+            self._pending_account_kicks.append((email.strip().lower(), soul_id))
 
     def remove_player_session(self, session_id: int) -> None:
         ent = self._entities.get_by_session(session_id)
@@ -390,6 +515,7 @@ class TickEngine:
             ent.aoi_chunks.clear()
             self._lineage.clear_entity(ent.entity_id)
             self._social.clear_entity(ent.entity_id, self._entities, self._pending_social_packets)
+            self._advanced.clear_entity(ent.entity_id)
         removed_eid = self._entities.remove_session(session_id)
         if removed_eid is not None:
             self._pending_removed_eids.append(removed_eid)
@@ -412,14 +538,22 @@ class TickEngine:
             raise RuntimeError("PersistenceWorker is FAILED") from self._persistence.fatal_error
 
         self._tick_count += 1
-        now_ms = int(self._clock_fn() * 1000.0)
+        raw_now_ms = int(self._clock_fn() * 1000.0)
+        now_ms = (
+            max(self._last_tick_ms, raw_now_ms) if self._last_tick_ms is not None else raw_now_ms
+        )
         dt_sec = (
             0.05
             if self._last_tick_ms is None
             else min(MAX_TICK_DT_SEC, max(0.0, (now_ms - self._last_tick_ms) / 1000.0))
         )
         self._last_tick_ms = now_ms
-        tick_rng = random.Random(self._rng_seed ^ self._tick_count)  # noqa: S311
+        tick_rng = random.Random(  # noqa: S311
+            self._rng_seed ^ (self._tick_count * 0x9E3779B9) ^ (now_ms & 0xFFFFFFFF)
+        )
+
+        def _ensure_chunk(cc: ChunkCoord) -> None:
+            self._ensure_chunk_loaded(cc, now_ms)
 
         raw_commands = tuple(self._pending_commands)
         self._pending_commands.clear()
@@ -448,7 +582,7 @@ class TickEngine:
             decay_events=extra_events,
             entities=self._entities,
             world_seed=self._rng_seed,
-            ensure_chunk_fn=lambda cc: self._ensure_chunk_loaded(cc, now_ms),
+            ensure_chunk_fn=_ensure_chunk,
         )
         held_decay_dirty = process_player_item_decays(
             entities=self._entities,
@@ -461,6 +595,7 @@ class TickEngine:
             rng=tick_rng,
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             decay_events=extra_events,
+            ensure_chunk_fn=_ensure_chunk,
         )
 
         players_snap, tiles_snap = build_step_snapshots(
@@ -507,7 +642,8 @@ class TickEngine:
             epoch_seconds=self._epoch_seconds,
             now_ms=now_ms,
             changed_tiles_by_chunk=changed_tiles_by_chunk,
-            ensure_chunk_fn=lambda cc: self._ensure_chunk_loaded(cc, now_ms),
+            ensure_chunk_fn=_ensure_chunk,
+            tick_rng=tick_rng,
         )
 
         per_session: dict[int, list[bytes]] = self._pending_social_packets
@@ -528,10 +664,12 @@ class TickEngine:
                         epoch_seconds=self._epoch_seconds,
                         now_ms=now_ms,
                         changed_tiles_by_chunk=changed_tiles_by_chunk,
+                        ensure_chunk_fn=_ensure_chunk,
                     )
                     self._release_carry_links(ent)
                     self._lineage.clear_entity(ent.entity_id)
                     self._social.clear_entity(ent.entity_id, self._entities, per_session)
+                    self._advanced.clear_entity(ent.entity_id)
                     self._entities.remove_entity(ent.entity_id)
                     self._pending_removed_eids.append(ent.entity_id)
                     entity_dirty = True
@@ -562,7 +700,8 @@ class TickEngine:
                         ChatEvent(
                             0,
                             "SYSTEM",
-                            "你被危险生物咬伤流血！请在 30 秒内用绷带/针线输入 /heal 止血！",
+                            "你被危险生物咬伤流血！请在 30 秒内用绷带/针线输入 "
+                            "/bandage 或 /heal 止血！",
                             is_system=True,
                         )
                     )
@@ -570,6 +709,7 @@ class TickEngine:
         social_append_events: list[AppendEvent] = []
         pending_sa = self._pending_social_cmds
         self._pending_social_cmds = []
+        kicked_offline_eids: list[int] = []
         sa_dirty, kicked_sids = dispatch_chat_social_admin(
             pending_sa,
             entities=self._entities,
@@ -585,12 +725,17 @@ class TickEngine:
             now_ms=now_ms,
             per_session=per_session,
             append_events=social_append_events,
-            changed_tiles_by_chunk=changed_tiles_by_chunk,  # type: ignore[arg-type]
+            changed_tiles_by_chunk=changed_tiles_by_chunk,
             advanced=self._advanced,
+            ensure_chunk_fn=_ensure_chunk,
+            kicked_eids_out=kicked_offline_eids,
         )
-        if self._pending_account_kicks:
+        dropped_kicked_eids: set[int] = set()
+        with self._pending_kicks_lock:
             kicks = self._pending_account_kicks
-            self._pending_account_kicks = []
+            if kicks:
+                self._pending_account_kicks = []
+        if kicks:
             for k_email, k_soul in kicks:
                 for ent in list(self._entities.all_entities()):
                     email_match = bool(k_email) and ent.account_email.lower() == k_email
@@ -600,23 +745,67 @@ class TickEngine:
                         and ent.soul_id.lower() == k_soul.lower()
                     )
                     if email_match or soul_match:
-                        drop_player_belongings(
-                            ent,
-                            grid=self._grid,
-                            timing_wheel=self._timing_wheel,
-                            transition_index=self._transition_index,
-                            epoch_seconds=self._epoch_seconds,
-                            now_ms=now_ms,
-                            changed_tiles_by_chunk=changed_tiles_by_chunk,
-                        )
+                        if ent.entity_id not in dropped_kicked_eids:
+                            drop_player_belongings(
+                                ent,
+                                grid=self._grid,
+                                timing_wheel=self._timing_wheel,
+                                transition_index=self._transition_index,
+                                epoch_seconds=self._epoch_seconds,
+                                now_ms=now_ms,
+                                changed_tiles_by_chunk=changed_tiles_by_chunk,
+                                ensure_chunk_fn=_ensure_chunk,
+                            )
+                            dropped_kicked_eids.add(ent.entity_id)
                         if ent.session_id > 0:
                             kicked_sids.append(ent.session_id)
                         else:
                             self._release_carry_links(ent)
+                            self._lineage.clear_entity(ent.entity_id)
+                            self._social.clear_entity(ent.entity_id, self._entities, per_session)
+                            self._advanced.clear_entity(ent.entity_id)
                             self._entities.remove_entity(ent.entity_id)
                             self._pending_removed_eids.append(ent.entity_id)
                             entity_dirty = True
+        for keid in kicked_offline_eids:
+            ent = self._entities.get_by_entity_id(keid)
+            if ent is None:
+                continue
+            if ent.entity_id not in dropped_kicked_eids:
+                drop_player_belongings(
+                    ent,
+                    grid=self._grid,
+                    timing_wheel=self._timing_wheel,
+                    transition_index=self._transition_index,
+                    epoch_seconds=self._epoch_seconds,
+                    now_ms=now_ms,
+                    changed_tiles_by_chunk=changed_tiles_by_chunk,
+                    ensure_chunk_fn=_ensure_chunk,
+                )
+                dropped_kicked_eids.add(ent.entity_id)
+            self._release_carry_links(ent)
+            self._lineage.clear_entity(ent.entity_id)
+            self._social.clear_entity(ent.entity_id, self._entities, per_session)
+            self._advanced.clear_entity(ent.entity_id)
+            self._entities.remove_entity(ent.entity_id)
+            self._pending_removed_eids.append(ent.entity_id)
+            entity_dirty = True
         for ksid in kicked_sids:
+            if ksid <= 0:
+                continue
+            ent = self._entities.get_by_session(ksid)
+            if ent is not None and ent.entity_id not in dropped_kicked_eids:
+                drop_player_belongings(
+                    ent,
+                    grid=self._grid,
+                    timing_wheel=self._timing_wheel,
+                    transition_index=self._transition_index,
+                    epoch_seconds=self._epoch_seconds,
+                    now_ms=now_ms,
+                    changed_tiles_by_chunk=changed_tiles_by_chunk,
+                    ensure_chunk_fn=_ensure_chunk,
+                )
+                dropped_kicked_eids.add(ent.entity_id)
             self.remove_player_session(ksid)
             entity_dirty = True
         if self._pending_social_packets:
@@ -632,7 +821,11 @@ class TickEngine:
             social_append_events.append(
                 AppendEvent("life_history", ts_ms, encode_life_history(dead, cause, ts_ms))
             )
+            self._lineage.clear_entity(dead.entity_id)
             self._social.clear_entity(dead.entity_id, self._entities, per_session)
+            self._advanced.clear_entity(dead.entity_id)
+            if dead.session_id <= 0:
+                self._pending_removed_eids.append(dead.entity_id)
 
         phys_dirty, disconnect_sids = step_all_physiology(
             entities=self._entities,
@@ -657,19 +850,25 @@ class TickEngine:
             social_mods=social_mods,
             bond_count_fn=self._social.bond_count,
             on_death_fn=_on_death,
+            edible_canonical_ids=self._edible_canonical_ids,
+            ensure_chunk_fn=_ensure_chunk,
+            write_grave_metadata_fn=lambda gx, gy, text: self._advanced.write_metadata(
+                self._grid, gx, gy, text, world_objects=self._world_bundle.objects
+            ),
         )
         awaken_dirty = check_soul_awakening(self._entities, per_session)
         if sa_dirty or phys_dirty or awaken_dirty:
             entity_dirty = True
-        all_disconnects = (*disconnect_sids, *kicked_sids)
+        replaced_sids = tuple(self._pending_replaced_sids)
+        self._pending_replaced_sids.clear()
+        all_disconnects = (*disconnect_sids, *(s for s in kicked_sids if s > 0), *replaced_sids)
 
         removed_ids = tuple(self._pending_removed_eids)
         self._pending_removed_eids.clear()
 
         if self._tick_count % CHUNK_UNLOAD_CHECK_INTERVAL_TICKS == 0:
             self._evict_cold_chunks(now_ms)
-        for coord, raw_snap in self._grid.pop_dirty_snapshots():
-            self._persistence.enqueue_chunk_snapshot(coord, raw_snap)
+        self._flush_dirty_chunks()
         for cev in social_append_events:
             if not self._persistence.enqueue_critical_event(cev):
                 self._log.error("critical_append_enqueue_failed", event_type=cev.event_type)
@@ -689,4 +888,5 @@ class TickEngine:
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             per_session=per_session,
             disconnect_session_ids=all_disconnects,
+            now_ms=now_ms,
         )

@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import math
 
 import msgspec
 from onelife_schema import TransitionRule
 
-from onelife_server.world.chunk_grid import ChunkGrid
+from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkGrid
 
 DEFAULT_EPOCH_SECONDS: int = 3600
 TimerKey = tuple[int, int, int]  # (x, y, slot_index)
@@ -28,6 +29,16 @@ class DecayTimerEntry(msgspec.Struct, frozen=True):
     eta_ms: int
     time_stretch: float = 1.0
     slot_index: int = -1
+
+
+def _safe_time_stretch(val: float) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return 1.0
+    if not math.isfinite(f) or f <= 0.0:
+        return 1.0
+    return max(0.01, f)
 
 
 def compute_decay_duration_ms(
@@ -48,7 +59,7 @@ def compute_decay_duration_ms(
         base_sec = rule.auto_decay_seconds
     if base_sec <= 0:
         return 0
-    stretch = max(0.01, float(time_stretch))
+    stretch = _safe_time_stretch(time_stretch)
     return max(1, round((float(base_sec) / stretch) * 1000.0))
 
 
@@ -64,6 +75,7 @@ class DecayTimingWheel:
         self._heap: list[tuple[int, int, int, int, int, int, float]] = []
         self._active: dict[TimerKey, tuple[int, int, int, float]] = {}
         self._slots_by_coord: dict[tuple[int, int], set[int]] = {}
+        self._chunk_timer_counts: dict[tuple[int, int], int] = {}
         self._seq = itertools.count(1)
         self._compaction_factor = max(2, compaction_factor)
         self._min_compaction_heap_size = max(1, min_compaction_heap_size)
@@ -74,6 +86,18 @@ class DecayTimingWheel:
     @property
     def heap_size(self) -> int:
         return len(self._heap)
+
+    def _inc_chunk_count(self, x: int, y: int) -> None:
+        cc = (x // CHUNK_SIZE, y // CHUNK_SIZE)
+        self._chunk_timer_counts[cc] = self._chunk_timer_counts.get(cc, 0) + 1
+
+    def _dec_chunk_count(self, x: int, y: int) -> None:
+        cc = (x // CHUNK_SIZE, y // CHUNK_SIZE)
+        cur = self._chunk_timer_counts.get(cc, 0)
+        if cur <= 1:
+            self._chunk_timer_counts.pop(cc, None)
+        else:
+            self._chunk_timer_counts[cc] = cur - 1
 
     def _maybe_compact(self) -> None:
         threshold = self._compaction_factor * max(self._min_compaction_heap_size, len(self._active))
@@ -99,9 +123,12 @@ class DecayTimingWheel:
             self.cancel_tile(x, y, slot_index=slot_index)
             return
         seq = next(self._seq)
-        stretch = max(0.01, float(time_stretch))
+        stretch = _safe_time_stretch(time_stretch)
         key: TimerKey = (x, y, slot_index)
+        is_new = key not in self._active
         self._active[key] = (eta_ms, seq, object_id, stretch)
+        if is_new:
+            self._inc_chunk_count(x, y)
         if slot_index >= 0:
             self._slots_by_coord.setdefault((x, y), set()).add(slot_index)
         heapq.heappush(self._heap, (eta_ms, seq, x, y, slot_index, object_id, stretch))
@@ -109,7 +136,9 @@ class DecayTimingWheel:
 
     def cancel_tile(self, x: int, y: int, *, slot_index: int = -1) -> None:
         """Cancel any pending decay timer at `(x, y, slot_index)` via lazy invalidation."""
-        self._active.pop((x, y, slot_index), None)
+        removed = self._active.pop((x, y, slot_index), None)
+        if removed is not None:
+            self._dec_chunk_count(x, y)
         if slot_index >= 0:
             slots = self._slots_by_coord.get((x, y))
             if slots is not None:
@@ -124,19 +153,23 @@ class DecayTimingWheel:
         if not slots:
             return
         for s_idx in slots:
-            self._active.pop((x, y, s_idx), None)
+            if self._active.pop((x, y, s_idx), None) is not None:
+                self._dec_chunk_count(x, y)
         self._maybe_compact()
 
-    def pop_due(self, now_ms: int) -> list[DecayTimerEntry]:
-        """Pop all non-stale timers with `eta_ms <= now_ms` in deterministic order."""
+    def pop_due(self, now_ms: int, *, max_items: int = 0) -> list[DecayTimerEntry]:
+        """Pop non-stale timers with `eta_ms <= now_ms` in deterministic order."""
         due: list[DecayTimerEntry] = []
         while self._heap and self._heap[0][0] <= now_ms:
+            if max_items > 0 and len(due) >= max_items:
+                break
             eta_ms, seq, x, y, slot_idx, oid, stretch = heapq.heappop(self._heap)
             key: TimerKey = (x, y, slot_idx)
             cur = self._active.get(key)
             if cur is None or cur[1] != seq:
                 continue
             self._active.pop(key, None)
+            self._dec_chunk_count(x, y)
             if slot_idx >= 0:
                 slots = self._slots_by_coord.get((x, y))
                 if slots is not None:
@@ -153,43 +186,40 @@ class DecayTimingWheel:
                     slot_index=slot_idx,
                 )
             )
+        self._maybe_compact()
         return due
 
     def rebuild_from_grid(self, grid: ChunkGrid) -> int:
-        """Rebuild active main-tile and contained-slot timers from persisted ChunkGrid."""
+        """Rebuild active main-tile and contained-slot timers from persisted ChunkGrid in O(N)."""
         self._heap.clear()
         self._active.clear()
         self._slots_by_coord.clear()
+        self._chunk_timer_counts.clear()
         restored = 0
         for x, y, state in grid.iter_non_empty_tiles():
+            cc = (x // CHUNK_SIZE, y // CHUNK_SIZE)
             if state.object_id > 0 and state.decay_eta_ms > 0:
-                self.schedule_tile(
-                    x,
-                    y,
-                    state.object_id,
-                    state.decay_eta_ms,
-                    slot_index=-1,
-                    time_stretch=state.decay_time_stretch,
-                )
+                seq = next(self._seq)
+                stretch = _safe_time_stretch(state.decay_time_stretch)
+                key: TimerKey = (x, y, -1)
+                self._active[key] = (state.decay_eta_ms, seq, state.object_id, stretch)
+                self._heap.append((state.decay_eta_ms, seq, x, y, -1, state.object_id, stretch))
+                self._chunk_timer_counts[cc] = self._chunk_timer_counts.get(cc, 0) + 1
                 restored += 1
             for idx, (c_oid, c_eta) in enumerate(
                 zip(state.contained_ids, state.contained_decay_etas_ms, strict=False)
             ):
                 if c_oid > 0 and c_eta > 0:
-                    self.schedule_tile(
-                        x,
-                        y,
-                        c_oid,
-                        c_eta,
-                        slot_index=idx,
-                        time_stretch=1.0,
-                    )
+                    seq = next(self._seq)
+                    key = (x, y, idx)
+                    self._active[key] = (c_eta, seq, c_oid, 1.0)
+                    self._slots_by_coord.setdefault((x, y), set()).add(idx)
+                    self._heap.append((c_eta, seq, x, y, idx, c_oid, 1.0))
+                    self._chunk_timer_counts[cc] = self._chunk_timer_counts.get(cc, 0) + 1
                     restored += 1
+        heapq.heapify(self._heap)
         return restored
 
     def has_timers_in_chunk(self, coord: tuple[int, int]) -> bool:
-        """Return True if any active timer resides within 32x32 chunk `coord`."""
-        cx, cy = coord
-        x0, x1 = cx * 32, cx * 32 + 32
-        y0, y1 = cy * 32, cy * 32 + 32
-        return any(x0 <= x < x1 and y0 <= y < y1 for (x, y, _slot) in self._active)
+        """Return True if any active timer resides within 32x32 chunk `coord` in O(1)."""
+        return self._chunk_timer_counts.get(coord, 0) > 0

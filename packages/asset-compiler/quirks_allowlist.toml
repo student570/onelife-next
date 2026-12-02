@@ -30,3 +30,42 @@ ids = [
     1521, 1522, 1567, 1568, 1569, 1571, 1572, 1573, 1588, 1589, 1590,
     1591, 3785, 3794,
 ]
+
+[legacy_last_use_single_use_transitions]
+# Upstream transitions/*_LA.txt / *_LT.txt rules whose target or actor object
+# has numUses <= 1 (no use_dummy variants). Matching transitionBank.cpp, these
+# rules are ignored during used-object expansion and downgraded to DEBUG logs.
+reason = "Upstream OneLifeData7 legacy last_use transitions on numUses <= 1 objects"
+pairs = [
+    [152, 0],
+    [209, 412],
+    [235, 412],
+    [235, 4116],
+    [235, 4119],
+    [235, 4182],
+    [253, 4182],
+    [254, 4182],
+    [256, 4182],
+    [441, 4462],
+    [524, -1],
+    [560, 0],
+    [662, 3030],
+    [852, 227],
+    [852, 903],
+    [852, 1136],
+    [853, 227],
+    [1624, 0],
+    [2306, 2285],
+    [2407, 0],
+    [3047, 0],
+    [3169, 659],
+    [3282, 0],
+    [3283, 0],
+    [3284, 0],
+    [3285, 0],
+    [3286, 0],
+    [3287, 0],
+    [3680, 235],
+    [3684, 235],
+    [4741, 0],
+]

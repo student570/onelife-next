@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import math
 from pathlib import Path
 
 import msgspec
@@ -12,12 +14,28 @@ MAX_WS_MESSAGE_CAP_BYTES: int = 65536
 
 
 def validate_loopback_host(host: str) -> str:
-    """Enforce that internal admin server binds ONLY to loopback (127.0.0.1 or ::1)."""
-    if host not in LOOPBACK_HOSTS:
+    """Enforce that internal admin server binds ONLY to a loopback IP address."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError as exc:
         raise ValueError(
-            f"Internal admin host {host!r} rejected: must be loopback ('127.0.0.1' or '::1')"
+            f"Internal admin host {host!r} rejected: must be a loopback IP ('127.0.0.1' or '::1')"
+        ) from exc
+    is_loopback = addr.is_loopback or (
+        isinstance(addr, ipaddress.IPv6Address)
+        and addr.ipv4_mapped is not None
+        and addr.ipv4_mapped.is_loopback
+    )
+    if not is_loopback:
+        raise ValueError(
+            f"Internal admin host {host!r} rejected: must be a loopback IP ('127.0.0.1' or '::1')"
         )
     return host
+
+
+def _validate_finite_positive(name: str, value: float) -> None:
+    if not (math.isfinite(value) and value > 0.0):
+        raise ValueError(f"{name}={value!r} must be a finite positive number")
 
 
 class ServerConfig(msgspec.Struct, frozen=True):
@@ -45,21 +63,55 @@ class ServerConfig(msgspec.Struct, frozen=True):
     base_hunger_interval_sec: float = 15.0
     accounts_tsv_path: Path | None = None
     require_local_auth: bool = False
+    eager_load_chunks: bool = False
+    reconnect_grace_ms: int = 30_000
+    idle_timeout_sec: float = 60.0
+    allowed_origins: tuple[str, ...] = ()
+    allowed_paths: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if not self.ws_host or not self.ws_host.strip():
+            raise ValueError("ws_host must be non-empty")
         validate_loopback_host(self.admin_host)
+        if not (0 <= self.ws_port <= 65535):
+            raise ValueError(f"ws_port={self.ws_port} must be in 0..65535")
+        if not (0 <= self.admin_port <= 65535):
+            raise ValueError(f"admin_port={self.admin_port} must be in 0..65535")
+        if self.ws_port != 0 and self.ws_port == self.admin_port:
+            raise ValueError(f"ws_port and admin_port cannot be identical ({self.ws_port})")
         if not (1 <= self.max_ws_message_bytes <= MAX_WS_MESSAGE_CAP_BYTES):
             raise ValueError(
                 f"max_ws_message_bytes={self.max_ws_message_bytes} must be in 1..65536"
             )
-        if self.tick_hz <= 0.0:
-            raise ValueError("tick_hz must be > 0")
+        _validate_finite_positive("tick_hz", self.tick_hz)
+        _validate_finite_positive("handshake_timeout_sec", self.handshake_timeout_sec)
+        _validate_finite_positive("writer_flush_interval_sec", self.writer_flush_interval_sec)
+        _validate_finite_positive("seconds_per_year", self.seconds_per_year)
+        _validate_finite_positive("base_hunger_interval_sec", self.base_hunger_interval_sec)
+        _validate_finite_positive("idle_timeout_sec", self.idle_timeout_sec)
         if self.max_connections <= 0:
             raise ValueError("max_connections must be > 0")
         if self.outbound_queue_size <= 0:
             raise ValueError("outbound_queue_size must be > 0")
         if not (1 <= self.append_high_watermark <= self.append_queue_capacity):
             raise ValueError("append_high_watermark must be in 1..append_queue_capacity")
+        if self.checkpoint_every_batches < 1:
+            raise ValueError("checkpoint_every_batches must be >= 1")
+        if self.reconnect_grace_ms < 0:
+            raise ValueError("reconnect_grace_ms must be >= 0")
+        if self.require_local_auth and self.accounts_tsv_path is None:
+            raise ValueError("require_local_auth=True requires accounts_tsv_path to be configured")
+
+    def __repr__(self) -> str:
+        parts: list[str] = []
+        for field_name in self.__struct_fields__:
+            val = getattr(self, field_name)
+            if field_name == "admin_token":
+                rendered = "'***'" if val else "''"
+            else:
+                rendered = repr(val)
+            parts.append(f"{field_name}={rendered}")
+        return f"ServerConfig({', '.join(parts)})"
 
 
 def load_server_world_bundle(config: ServerConfig) -> ServerWorldBundle:

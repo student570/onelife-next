@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import msgspec
 from onelife_schema import (
+    AdminCommand,
     ChatEvent,
+    SayChat,
     SocialBondInfo,
     SocialCommand,
     SocialInviteEvent,
@@ -16,6 +19,7 @@ from onelife_schema import (
 
 from onelife_server.core.social import (
     INVITE_EXPIRE_MS,
+    SOCIAL_RADIUS,
     BondPeerSnapshot,
     SocialModifiers,
     can_form_bond,
@@ -24,6 +28,14 @@ from onelife_server.core.social import (
 )
 from onelife_server.persistence.sqlite_writer import AppendEvent
 from onelife_server.world.entities import EntityTable, PlayerEntity
+
+if TYPE_CHECKING:
+    from onelife_schema import ServerWorldBundle, TileDelta
+
+    from onelife_server.auth.account_store import AccountStore
+    from onelife_server.world.advanced_ops import AdvancedWorldState
+    from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
+    from onelife_server.world.timing_wheel import DecayTimingWheel
 
 
 @dataclass(frozen=True)
@@ -44,12 +56,23 @@ class RelationHistoryRecord(msgspec.Struct, frozen=True):
     soul_b: str | None
 
 
+def _public_label(ent: PlayerEntity) -> str:
+    """Return safe public player label without ever exposing private `identifier`."""
+    return ent.character_name.upper()[:32] if ent.character_name else f"#{ent.entity_id}"
+
+
+def _enqueue_pkt(ent: PlayerEntity, raw: bytes, per_session: dict[int, list[bytes]]) -> None:
+    if ent.session_id > 0:
+        per_session.setdefault(ent.session_id, []).append(raw)
+
+
 class SocialManager:
     """Manages strictly session-scoped social bonds & invites inside TickEngine."""
 
     def __init__(self) -> None:
         self._bonds: dict[int, dict[int, str]] = {}
         self._golden: dict[int, set[int]] = {}
+        self._golden_awarded: set[tuple[int, int]] = set()
         self._invites_by_target: dict[int, PendingInvite] = {}
 
     def bond_count(self, entity_id: int) -> int:
@@ -62,17 +85,21 @@ class SocialManager:
         return dict(self._bonds.get(entity_id, {}))
 
     def compute_speed_bonuses(self, entities: EntityTable) -> dict[int, float]:
-        """Return per-entity bro +8% speed bonus when a bonded bro is within 8 tiles."""
+        """Return per-entity bro +8% speed bonus when an online bonded bro is within 8 tiles."""
         bonuses: dict[int, float] = {}
         for eid, bonds in self._bonds.items():
             me = entities.get_by_entity_id(eid)
-            if me is None:
+            if me is None or me.session_id <= 0:
                 continue
             for pid, btype in bonds.items():
                 if btype != "bro":
                     continue
                 peer = entities.get_by_entity_id(pid)
-                if peer is not None and max(abs(peer.x - me.x), abs(peer.y - me.y)) <= 8:
+                if (
+                    peer is not None
+                    and peer.session_id > 0
+                    and max(abs(peer.x - me.x), abs(peer.y - me.y)) <= SOCIAL_RADIUS
+                ):
                     bonuses[eid] = 0.08
                     break
         return bonuses
@@ -87,11 +114,7 @@ class SocialManager:
             bonds_out.append(
                 SocialBondInfo(
                     partner_entity_id=pid,
-                    partner_name=(
-                        peer.character_name.upper()[:32]
-                        if peer.character_name
-                        else f"#{peer.entity_id}"
-                    ),
+                    partner_name=_public_label(peer),
                     partner_soul_id=peer.soul_id if can_reveal_soul(peer.age) else None,
                     bond_type=btype,
                     is_golden_couple=pid in golden_set,
@@ -111,6 +134,7 @@ class SocialManager:
             if inv.from_entity_id == entity_id:
                 self._invites_by_target.pop(tid, None)
         self._golden.pop(entity_id, None)
+        self._golden_awarded = {pair for pair in self._golden_awarded if entity_id not in pair}
         partners = self._bonds.pop(entity_id, {})
         for pid in partners:
             p_bonds = self._bonds.get(pid)
@@ -121,8 +145,10 @@ class SocialManager:
                 p_gold.discard(entity_id)
             peer = entities.get_by_entity_id(pid)
             if peer is not None:
-                per_session.setdefault(peer.session_id, []).append(
-                    self._build_social_update(pid, entities, "关系已解除")
+                _enqueue_pkt(
+                    peer,
+                    self._build_social_update(pid, entities, "关系已解除"),
+                    per_session,
                 )
 
     def _find_target(
@@ -140,17 +166,15 @@ class SocialManager:
                     continue
                 if ent.character_name and ent.character_name.lower() == low:
                     return ent
-                if ent.identifier.lower() == low:
-                    return ent
-                # Never expose <18 soul_id for target lookup
+                # Never expose <18 soul_id or private identifier for target lookup
                 if can_reveal_soul(ent.age) and ent.soul_id and ent.soul_id.lower() == low:
                     return ent
             return None
-        # Nearest player within 8 tiles
+        # Nearest online player within SOCIAL_RADIUS tiles
         best: PlayerEntity | None = None
-        best_dist = 9
+        best_dist = SOCIAL_RADIUS + 1
         for ent in entities.all_entities():
-            if ent.entity_id == actor.entity_id:
+            if ent.entity_id == actor.entity_id or ent.session_id <= 0:
                 continue
             d = max(abs(ent.x - actor.x), abs(ent.y - actor.y))
             if d < best_dist:
@@ -174,15 +198,31 @@ class SocialManager:
             if target is None:
                 self._sys(actor, "未找到可邀约目标", per_session)
                 return
+            if target.session_id <= 0:
+                self._sys(actor, "目标玩家已离线，无法发起邀约", per_session)
+                return
+            if max(abs(target.x - actor.x), abs(target.y - actor.y)) > SOCIAL_RADIUS:
+                self._sys(actor, "距离过远，无法发起邀约", per_session)
+                return
             ok, reason = can_form_bond(
                 self._bonds.get(actor.entity_id, {}),
                 self._bonds.get(target.entity_id, {}),
                 btype,
                 actor.entity_id,
                 target.entity_id,
+                age_a=actor.age,
+                age_b=target.age,
             )
             if not ok:
                 self._sys(actor, f"无法发起邀约: {reason}", per_session)
+                return
+            existing_inv = self._invites_by_target.get(target.entity_id)
+            if (
+                existing_inv is not None
+                and existing_inv.expires_at_ms >= now_ms
+                and existing_inv.from_entity_id != actor.entity_id
+            ):
+                self._sys(actor, "对方已有待处理的邀约，请稍后再试", per_session)
                 return
             self._invites_by_target[target.entity_id] = PendingInvite(
                 from_entity_id=actor.entity_id,
@@ -192,28 +232,19 @@ class SocialManager:
             )
             inv_evt = SocialInviteEvent(
                 from_entity_id=actor.entity_id,
-                from_label=(
-                    actor.character_name.upper()[:32]
-                    if actor.character_name
-                    else f"#{actor.entity_id}"
-                ),
+                from_label=_public_label(actor),
                 bond_type=btype,
                 expires_in_sec=INVITE_EXPIRE_MS / 1000.0,
             )
-            per_session.setdefault(target.session_id, []).append(msgspec.msgpack.encode(inv_evt))
-            target_label = (
-                target.character_name.upper()[:32]
-                if target.character_name
-                else f"#{target.entity_id}"
-            )
-            self._sys(actor, f"已向 {target_label} 发送 {btype} 邀约", per_session)
+            _enqueue_pkt(target, msgspec.msgpack.encode(inv_evt), per_session)
+            self._sys(actor, f"已向 {_public_label(target)} 发送 {btype} 邀约", per_session)
         elif op == "accept":
             inv = self._invites_by_target.pop(actor.entity_id, None)
             if inv is None or inv.expires_at_ms < now_ms:
                 self._sys(actor, "没有有效邀约或已过期", per_session)
                 return
             sender = entities.get_by_entity_id(inv.from_entity_id)
-            if sender is None:
+            if sender is None or sender.session_id <= 0:
                 self._sys(actor, "邀约方已离线", per_session)
                 return
             ok, reason = can_form_bond(
@@ -222,17 +253,23 @@ class SocialManager:
                 inv.bond_type,
                 sender.entity_id,
                 actor.entity_id,
+                age_a=sender.age,
+                age_b=actor.age,
             )
             if not ok:
                 self._sys(actor, f"无法结缘: {reason}", per_session)
                 return
             self._bonds.setdefault(sender.entity_id, {})[actor.entity_id] = inv.bond_type
             self._bonds.setdefault(actor.entity_id, {})[sender.entity_id] = inv.bond_type
-            per_session.setdefault(sender.session_id, []).append(
-                self._build_social_update(sender.entity_id, entities, "结缘成功")
+            _enqueue_pkt(
+                sender,
+                self._build_social_update(sender.entity_id, entities, "结缘成功"),
+                per_session,
             )
-            per_session.setdefault(actor.session_id, []).append(
-                self._build_social_update(actor.entity_id, entities, "结缘成功")
+            _enqueue_pkt(
+                actor,
+                self._build_social_update(actor.entity_id, entities, "结缘成功"),
+                per_session,
             )
             rec = RelationHistoryRecord(
                 ts_ms=now_ms,
@@ -251,14 +288,14 @@ class SocialManager:
             if inv is None:
                 self._sys(actor, "当前没有待处理的邀约", per_session)
                 return
-            actor_label = (
-                actor.character_name.upper()[:32] if actor.character_name else actor.identifier
-            )
+            actor_label = _public_label(actor)
             if (sender := entities.get_by_entity_id(inv.from_entity_id)) is not None:
                 self._sys(sender, f"{actor_label} 拒绝了邀约", per_session)
             self._sys(actor, "已拒绝邀约", per_session)
-            per_session.setdefault(actor.session_id, []).append(
-                self._build_social_update(actor.entity_id, entities, "已拒绝邀约")
+            _enqueue_pkt(
+                actor,
+                self._build_social_update(actor.entity_id, entities, "已拒绝邀约"),
+                per_session,
             )
         elif op == "unrel":
             my_bonds = self._bonds.get(actor.entity_id, {})
@@ -291,15 +328,21 @@ class SocialManager:
                 self._golden[actor.entity_id].discard(target.entity_id)
             if target.entity_id in self._golden:
                 self._golden[target.entity_id].discard(actor.entity_id)
-            per_session.setdefault(actor.session_id, []).append(
-                self._build_social_update(actor.entity_id, entities, "已解除关系")
+            _enqueue_pkt(
+                actor,
+                self._build_social_update(actor.entity_id, entities, "已解除关系"),
+                per_session,
             )
-            per_session.setdefault(target.session_id, []).append(
-                self._build_social_update(target.entity_id, entities, "关系已解除")
+            _enqueue_pkt(
+                target,
+                self._build_social_update(target.entity_id, entities, "关系已解除"),
+                per_session,
             )
         elif op == "rel":
-            per_session.setdefault(actor.session_id, []).append(
-                self._build_social_update(actor.entity_id, entities)
+            _enqueue_pkt(
+                actor,
+                self._build_social_update(actor.entity_id, entities),
+                per_session,
             )
         elif op == "soul":
             msg = (
@@ -312,7 +355,7 @@ class SocialManager:
             lines: list[str] = []
             for pid, bt in self._bonds.get(actor.entity_id, {}).items():
                 if (p := entities.get_by_entity_id(pid)) is not None:
-                    label = p.character_name.upper()[:32] if p.character_name else p.identifier
+                    label = _public_label(p)
                     lines.append(f"{bt}:{label}({p.x - actor.x:+d},{p.y - actor.y:+d})")
             self._sys(actor, ", ".join(lines) if lines else "暂无伙伴", per_session)
 
@@ -323,13 +366,14 @@ class SocialManager:
         per_session: dict[int, list[bytes]],
         append_events: list[AppendEvent],
     ) -> dict[int, SocialModifiers]:
-        """Expire invites, compute 8-tile modifiers, and trigger golden couple milestones."""
+        """Expire invites, compute 8-tile modifiers for online peers, and trigger golden couples."""
         for tid, inv in list(self._invites_by_target.items()):
             if inv.expires_at_ms < now_ms:
                 self._invites_by_target.pop(tid, None)
         peers = {
             e.entity_id: BondPeerSnapshot(e.entity_id, e.x, e.y, e.age, e.temperature)
             for e in entities.all_entities()
+            if e.session_id > 0
         }
         mods: dict[int, SocialModifiers] = {}
         new_golden_pairs: set[tuple[int, int]] = set()
@@ -345,6 +389,10 @@ class SocialManager:
         for a_id, b_id in sorted(new_golden_pairs):
             self._golden.setdefault(a_id, set()).add(b_id)
             self._golden.setdefault(b_id, set()).add(a_id)
+            pair = (a_id, b_id)
+            if pair in self._golden_awarded:
+                continue
+            self._golden_awarded.add(pair)
             me_ent = entities.get_by_entity_id(a_id)
             peer_ent = entities.get_by_entity_id(b_id)
             if me_ent is not None and peer_ent is not None:
@@ -362,18 +410,22 @@ class SocialManager:
                 )
                 self._sys(me_ent, "相濡以沫 (Golden Couple)!", per_session)
                 self._sys(peer_ent, "相濡以沫 (Golden Couple)!", per_session)
-                per_session.setdefault(me_ent.session_id, []).append(
-                    self._build_social_update(a_id, entities, "相濡以沫")
+                _enqueue_pkt(
+                    me_ent,
+                    self._build_social_update(a_id, entities, "相濡以沫"),
+                    per_session,
                 )
-                per_session.setdefault(peer_ent.session_id, []).append(
-                    self._build_social_update(b_id, entities, "相濡以沫")
+                _enqueue_pkt(
+                    peer_ent,
+                    self._build_social_update(b_id, entities, "相濡以沫"),
+                    per_session,
                 )
         return mods
 
     @staticmethod
     def _sys(ent: PlayerEntity, text: str, per_session: dict[int, list[bytes]]) -> None:
         evt = ChatEvent(speaker_entity_id=0, speaker_name="SYSTEM", text=text, is_system=True)
-        per_session.setdefault(ent.session_id, []).append(msgspec.msgpack.encode(evt))
+        _enqueue_pkt(ent, msgspec.msgpack.encode(evt), per_session)
 
 
 _SOCIAL_SLASH_OPS = {"/invite", "/accept", "/decline", "/unrel", "/find", "/rel", "/soul"}
@@ -383,32 +435,26 @@ def dispatch_chat_social_admin(
     pending: list[tuple[int, object]],
     *,
     entities: EntityTable,
-    grid: object,
-    timing_wheel: object,
-    world_bundle: object,
+    grid: ChunkGrid,
+    timing_wheel: DecayTimingWheel,
+    world_bundle: ServerWorldBundle,
     world_seed: int,
     schedule_tile_fn: Callable[[int, int, int, int], int],
-    account_store: object,
+    account_store: AccountStore,
     social: SocialManager,
     now_ms: int,
     per_session: dict[int, list[bytes]],
     append_events: list[AppendEvent],
-    changed_tiles_by_chunk: dict[tuple[int, int], list[object]],
-    advanced: object | None = None,
+    changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
+    advanced: AdvancedWorldState | None = None,
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+    kicked_eids_out: list[int] | None = None,
 ) -> tuple[bool, list[int]]:
     """Process queued SayChat, SocialCommand, and AdminCommand messages for this tick."""
-    from onelife_schema import AdminCommand, SayChat, ServerWorldBundle
-
-    from onelife_server.auth.account_store import AccountStore
     from onelife_server.world.admin_ops import handle_admin_command
-    from onelife_server.world.chunk_grid import ChunkGrid
+    from onelife_server.world.advanced_ops import handle_advanced_chat
     from onelife_server.world.soul_ops import handle_say_or_self_name
-    from onelife_server.world.timing_wheel import DecayTimingWheel
 
-    assert isinstance(grid, ChunkGrid)
-    assert isinstance(timing_wheel, DecayTimingWheel)
-    assert isinstance(world_bundle, ServerWorldBundle)
-    assert isinstance(account_store, AccountStore)
     entity_dirty = False
     disconnect_sids: list[int] = []
 
@@ -427,12 +473,14 @@ def dispatch_chat_social_admin(
                 timing_wheel=timing_wheel,
                 world_bundle=world_bundle,
                 world_seed=world_seed,
-                schedule_tile_fn=schedule_tile_fn,  # type: ignore[arg-type]
+                schedule_tile_fn=schedule_tile_fn,
                 account_store=account_store,
                 now_ms=now_ms,
                 per_session=per_session,
                 append_events=append_events,
-                changed_tiles_by_chunk=changed_tiles_by_chunk,  # type: ignore[arg-type]
+                changed_tiles_by_chunk=changed_tiles_by_chunk,
+                ensure_chunk_fn=ensure_chunk_fn,
+                kicked_eids_out=kicked_eids_out,
             )
             if dirty:
                 entity_dirty = True
@@ -440,12 +488,6 @@ def dispatch_chat_social_admin(
         elif isinstance(msg, SayChat):
             txt = msg.text.strip()
             if advanced is not None:
-                from onelife_server.world.advanced_ops import (
-                    AdvancedWorldState,
-                    handle_advanced_chat,
-                )
-
-                assert isinstance(advanced, AdvancedWorldState)
                 handled, adv_dirty, adv_reply = handle_advanced_chat(
                     advanced,
                     actor,
@@ -455,6 +497,8 @@ def dispatch_chat_social_admin(
                     social._find_target,  # pyright: ignore[reportPrivateUsage]
                     world_objects=world_bundle.objects,
                     now_ms=now_ms,
+                    changed_tiles_by_chunk=changed_tiles_by_chunk,
+                    per_session=per_session,
                 )
                 if handled:
                     if adv_dirty:
@@ -462,16 +506,18 @@ def dispatch_chat_social_admin(
                     if adv_reply:
                         SocialManager._sys(actor, adv_reply, per_session)  # pyright: ignore[reportPrivateUsage]
                     continue
-            parts = txt.split(maxsplit=2)
-            head = parts[0].lower() if parts else ""
+            first_split = txt.split(maxsplit=1)
+            head = first_split[0].lower() if first_split else ""
             if head in _SOCIAL_SLASH_OPS:
                 op = head[1:]
-                btype = parts[1].lower() if op == "invite" and len(parts) > 1 else ""
-                targ = (
-                    (parts[2] if len(parts) > 2 else "")
-                    if op == "invite"
-                    else (parts[1] if len(parts) > 1 else "")
-                )
+                rest = first_split[1].strip() if len(first_split) > 1 else ""
+                if op == "invite":
+                    inv_parts = rest.split(maxsplit=1) if rest else []
+                    btype = inv_parts[0].lower() if inv_parts else ""
+                    targ = inv_parts[1].strip() if len(inv_parts) > 1 else ""
+                else:
+                    btype = ""
+                    targ = rest
                 social.handle_command(
                     actor,
                     SocialCommand(op=op, bond_type=btype, target=targ),
@@ -489,12 +535,14 @@ def dispatch_chat_social_admin(
                     timing_wheel=timing_wheel,
                     world_bundle=world_bundle,
                     world_seed=world_seed,
-                    schedule_tile_fn=schedule_tile_fn,  # type: ignore[arg-type]
+                    schedule_tile_fn=schedule_tile_fn,
                     account_store=account_store,
                     now_ms=now_ms,
                     per_session=per_session,
                     append_events=append_events,
-                    changed_tiles_by_chunk=changed_tiles_by_chunk,  # type: ignore[arg-type]
+                    changed_tiles_by_chunk=changed_tiles_by_chunk,
+                    ensure_chunk_fn=ensure_chunk_fn,
+                    kicked_eids_out=kicked_eids_out,
                 )
                 if dirty:
                     entity_dirty = True

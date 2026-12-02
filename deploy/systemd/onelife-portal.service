@@ -1,7 +1,9 @@
 [Unit]
 Description=OneLife-Next Read-Only Web Portal
 After=network.target onelife-server.service
-Requires=onelife-server.service
+Wants=onelife-server.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple
@@ -14,13 +16,28 @@ ExecStart=/opt/onelife-next/.venv/bin/onelife-portal \
   --port 8009 \
   --admin-port 8008 \
   --admin-token-file /opt/onelife-next/data/admin.token \
+  --player-session-secret-file /opt/onelife-next/data/portal_player_session.secret \
+  --admin-session-secret-file /opt/onelife-next/data/portal_admin_session.secret \
   --backup-status-path /opt/onelife-next/data/r2_backup_status.json
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGTERM
+TimeoutStartSec=300
 TimeoutStopSec=15s
+UMask=0077
+LimitNOFILE=65536
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+ReadOnlyPaths=/opt/onelife-next/data
 
 [Install]
 WantedBy=multi-user.target

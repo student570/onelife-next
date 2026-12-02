@@ -27,7 +27,7 @@ class TransitionBank:
 
     @property
     def rules(self) -> tuple[TransitionRule, ...]:
-        return tuple(r for r in self._records if r is not None)  # type: ignore[misc]
+        return tuple(r for r in self._records if r.source_kind != "__deleted__")
 
     def get_trans(
         self,
@@ -79,6 +79,11 @@ class TransitionBank:
         return self._records[idx]
 
     def replace_record(self, idx: int, rule: TransitionRule) -> None:
+        old = self._records[idx]
+        old_key: TransKey = (old.actor, old.target, old.last_use_actor, old.last_use_target)
+        new_key: TransKey = (rule.actor, rule.target, rule.last_use_actor, rule.last_use_target)
+        if old_key != new_key:
+            raise ValueError(f"replace_record cannot change key from {old_key} to {new_key}")
         self._records[idx] = rule
 
 
@@ -88,67 +93,72 @@ def _expand_categories(
     categories: dict[int, CategoryDef],
     reverse_cat_map: dict[int, list[int]],
 ) -> None:
-    """Replicate transitionBank.cpp lines 388-586."""
+    """Replicate transitionBank.cpp lines 388-586 without iteration-order cross-talk."""
+    initial_uses: dict[int, list[TransitionRule]] = {}
+    for parent_id, cat in categories.items():
+        if cat.is_pattern or cat.is_probability_set:
+            continue
+        initial_uses[parent_id] = [
+            tr
+            for idx in bank.get_uses_indices(parent_id)
+            if (tr := bank.get_record(idx)).source_kind != "__deleted__"
+        ]
+
     for o_id in sorted(objects):
         for parent_id in reverse_cat_map.get(o_id, []):
-            parent_cat = categories.get(parent_id)
-            if parent_cat is None or parent_cat.is_pattern or parent_cat.is_probability_set:
+            parent_rules = initial_uses.get(parent_id)
+            if not parent_rules:
                 continue
-            parent_indices = bank.get_uses_indices(parent_id)
-            for idx in parent_indices:
-                tr = bank.get_record(idx)
-                if tr.source_kind == "__deleted__":
-                    continue
+            for tr in parent_rules:
                 if tr.actor == parent_id:
                     if (
                         bank.get_trans(o_id, tr.target, tr.last_use_actor, tr.last_use_target)
-                        is not None
+                        is None
                     ):
-                        continue
-                    new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
-                    new_target = o_id if tr.new_target == parent_id else tr.new_target
-                    bank.upsert(
-                        msgspec.structs.replace(
-                            tr,
-                            actor=o_id,
-                            new_actor=new_actor,
-                            new_target=new_target,
-                            comment="",
-                            source_kind="category",
+                        new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
+                        new_target = o_id if tr.new_target == parent_id else tr.new_target
+                        bank.upsert(
+                            msgspec.structs.replace(
+                                tr,
+                                actor=o_id,
+                                new_actor=new_actor,
+                                new_target=new_target,
+                                comment="",
+                                source_kind="category",
+                            )
                         )
-                    )
                 if tr.target == parent_id:
                     if (
                         bank.get_trans(tr.actor, o_id, tr.last_use_actor, tr.last_use_target)
-                        is not None
+                        is None
                     ):
-                        continue
-                    new_target = o_id if tr.new_target == parent_id else tr.new_target
-                    new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
-                    bank.upsert(
-                        msgspec.structs.replace(
-                            tr,
-                            target=o_id,
-                            new_actor=new_actor,
-                            new_target=new_target,
-                            comment="",
-                            source_kind="category",
+                        new_target = o_id if tr.new_target == parent_id else tr.new_target
+                        new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
+                        bank.upsert(
+                            msgspec.structs.replace(
+                                tr,
+                                target=o_id,
+                                new_actor=new_actor,
+                                new_target=new_target,
+                                comment="",
+                                source_kind="category",
+                            )
                         )
-                    )
                 if tr.actor == parent_id and tr.target == parent_id:
-                    new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
-                    new_target = o_id if tr.new_target == parent_id else tr.new_target
-                    bank.upsert(
-                        msgspec.structs.replace(
-                            tr,
-                            actor=o_id,
-                            target=o_id,
-                            new_actor=new_actor,
-                            new_target=new_target,
-                            comment="",
-                            source_kind="category",
+                    if bank.get_trans(o_id, o_id, tr.last_use_actor, tr.last_use_target) is None:
+                        new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
+                        new_target = o_id if tr.new_target == parent_id else tr.new_target
+                        bank.upsert(
+                            msgspec.structs.replace(
+                                tr,
+                                actor=o_id,
+                                target=o_id,
+                                new_actor=new_actor,
+                                new_target=new_target,
+                                comment="",
+                                source_kind="category",
+                            )
                         )
-                    )
 
 
 def _expand_patterns(
@@ -215,40 +225,57 @@ def _expand_generic_use(bank: TransitionBank, objects: dict[int, ObjectDef]) -> 
                     continue
                 for idx in bank.get_uses_indices(o_id):
                     tr = bank.get_record(idx)
-                    if tr.source_kind == "__deleted__":
+                    if tr.source_kind == "__deleted__" or tr.target == -1:
                         continue
-                    if tr.actor == o_id and tr.new_actor == o_id:
+                    if (
+                        tr.actor == o_id
+                        and tr.new_actor == o_id
+                        and not tr.last_use_actor
+                        and not tr.no_use_actor
+                    ):
                         if generic.last_use_actor:
-                            to_add.append(
-                                msgspec.structs.replace(
-                                    tr,
-                                    last_use_actor=True,
-                                    new_actor=generic.new_actor,
-                                    comment="",
-                                    source_kind="generic_use",
+                            if (
+                                bank.get_trans(tr.actor, tr.target, True, tr.last_use_target)
+                                is None
+                            ):
+                                to_add.append(
+                                    msgspec.structs.replace(
+                                        tr,
+                                        last_use_actor=True,
+                                        new_actor=generic.new_actor,
+                                        comment="",
+                                        source_kind="generic_use",
+                                    )
                                 )
-                            )
                         else:
-                            bank.replace_record(
-                                idx, msgspec.structs.replace(tr, new_actor=generic.new_actor)
-                            )
-                    elif tr.target == o_id and tr.new_target == o_id:
+                            tr = msgspec.structs.replace(tr, new_actor=generic.new_actor)
+                            bank.replace_record(idx, tr)
+                    if (
+                        tr.target == o_id
+                        and tr.new_target == o_id
+                        and not tr.last_use_target
+                        and not tr.no_use_target
+                    ):
                         if generic.last_use_actor:
-                            to_add.append(
-                                msgspec.structs.replace(
-                                    tr,
-                                    last_use_target=True,
-                                    new_target=generic.new_actor,
-                                    comment="",
-                                    source_kind="generic_use",
+                            if bank.get_trans(tr.actor, tr.target, tr.last_use_actor, True) is None:
+                                to_add.append(
+                                    msgspec.structs.replace(
+                                        tr,
+                                        last_use_target=True,
+                                        new_target=generic.new_actor,
+                                        comment="",
+                                        source_kind="generic_use",
+                                    )
                                 )
-                            )
                         else:
-                            bank.replace_record(
-                                idx, msgspec.structs.replace(tr, new_target=generic.new_actor)
-                            )
+                            tr = msgspec.structs.replace(tr, new_target=generic.new_actor)
+                            bank.replace_record(idx, tr)
         for item in to_add:
-            bank.upsert(item)
+            if (
+                bank.get_trans(item.actor, item.target, item.last_use_actor, item.last_use_target)
+                is None
+            ):
+                bank.upsert(item)
 
 
 def _expand_variables(bank: TransitionBank, objects: dict[int, ObjectDef]) -> None:
@@ -272,7 +299,10 @@ def _expand_variables(bank: TransitionBank, objects: dict[int, ObjectDef]) -> No
             follow = new_actor
 
         if lead is not None and (
-            lead != follow or lead.tags.use_var_serial_numbers or lead.tags.var_is_numeral
+            follow is None
+            or lead.id != follow.id
+            or lead.tags.use_var_serial_numbers
+            or lead.tags.var_is_numeral
         ):
             num = len(lead.variable_dummy_ids)
             for k in range(num):
@@ -333,7 +363,7 @@ def _expand_variables(bank: TransitionBank, objects: dict[int, ObjectDef]) -> No
                     source_kind="variable",
                 )
             )
-        elif lead is not None and lead == follow:
+        elif lead is not None and follow is not None and lead.id == follow.id:
             num = len(lead.variable_dummy_ids)
             for k in range(num - 1):
                 to_add.append(
@@ -367,6 +397,11 @@ def _expand_variables(bank: TransitionBank, objects: dict[int, ObjectDef]) -> No
                 )
 
     for item in to_add:
+        existing = bank.get_trans(
+            item.actor, item.target, item.last_use_actor, item.last_use_target
+        )
+        if existing is not None and existing.source_kind == "authored":
+            continue
         bank.upsert(item)
 
 
@@ -375,6 +410,7 @@ def expand_transitions(
     objects: dict[int, ObjectDef],
     categories: dict[int, CategoryDef],
     reverse_cat_map: dict[int, list[int]],
+    allowed_legacy_last_use: frozenset[tuple[int, int]] = frozenset(),
 ) -> TransitionBank:
     """Run full 5-stage transitionBank.cpp expansion pipeline."""
     bank = TransitionBank(authored)
@@ -382,7 +418,9 @@ def expand_transitions(
     _expand_patterns(bank, categories)
     _expand_generic_use(bank, objects)
 
-    to_delete, to_add = expand_used_object_transitions(bank.compact(), objects)
+    to_delete, to_add = expand_used_object_transitions(
+        bank.compact(), objects, allowed_legacy_last_use=allowed_legacy_last_use
+    )
     for key in to_delete:
         bank.delete_key(key)
     for item in to_add:

@@ -193,6 +193,8 @@ def test_admin_safety_bounds_spawn_timer_tp_aoi_and_ban_kick_cleanup(tmp_path: P
 
         # Bond user & partner, rename user via I AM at age 20, then /ban u@test.com
         user.age = 20.0
+        partner.x, partner.y = user.x + 1, user.y
+        partner.character_name = "Partner"
         engine.enqueue_command(2, SayChat(text="I AM RENAMED"))
         engine.enqueue_command(2, SocialCommand(op="invite", bond_type="bestie", target="Partner"))
         engine.step_once()

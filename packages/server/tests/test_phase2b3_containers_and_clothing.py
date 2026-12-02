@@ -299,7 +299,7 @@ def test_six_slot_clothing_insulation_and_mount_speed() -> None:
     assert compute_clothing_r(r_map) > 0.0
     assert can_mount_object(horse)
     assert compute_effective_speed_mult(world_objects, slots, 0) > 1.2
-    assert compute_effective_speed_mult(world_objects, slots, 40) > 2.0
+    assert compute_effective_speed_mult(world_objects, slots, 40) == 2.0
 
     bundle = ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,

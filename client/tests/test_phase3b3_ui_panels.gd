@@ -5,8 +5,7 @@ extends SceneTree
 ## - SocialPanel (null soul_id, decline, countdown expiry, offline unrel), DeathModal + session reset
 ## - AuthResult soul_id + birth_x/y delta, multi-age anchor rebuild, and Live WS E2E payload assertions
 
-const EntityViewScript = preload("res://scripts/world/entity_view.gd")
-const AudioManagerScript = preload("res://scripts/audio/audio_manager.gd")
+const EntityViewScript := preload("res://scripts/world/entity_view.gd")
 
 var _mode_live: bool = false
 var _ws: WSClient = null
@@ -30,31 +29,39 @@ func _init() -> void:
 	if _mode_live:
 		_ws = WSClient.new()
 		root.add_child(_ws)
-		_ws.welcome_received.connect(_on_live_welcome)
-		_ws.chat_event_received.connect(func(m: Dictionary) -> void:
+		var _ce: int = _ws.welcome_received.connect(_on_live_welcome)
+		_ce = _ws.chat_event_received.connect(func(m: Dictionary) -> void:
 			if str(m.get("text", "")) == "hello_3b3":
 				_saw_chat_ok = true
 		)
-		_ws.social_update_received.connect(func(_m: Dictionary) -> void: _saw_social = true)
-		_ws.admin_resp_received.connect(func(m: Dictionary) -> void:
+		_ce = _ws.social_update_received.connect(func(_m: Dictionary) -> void: _saw_social = true)
+		_ce = _ws.admin_resp_received.connect(func(m: Dictionary) -> void:
 			if bool(m.get("ok", false)):
 				_saw_admin_ok = true
 		)
-		_ws.vog_state_received.connect(func(m: Dictionary) -> void:
+		_ce = _ws.vog_state_received.connect(func(m: Dictionary) -> void:
 			if bool(m.get("enabled", false)):
 				_saw_vog_ok = true
 		)
-		_ws.protocol_error.connect(func(e: String) -> void: _failed = e)
+		_ce = _ws.protocol_error.connect(func(e: String) -> void: _failed = e)
 		_start_ms = Time.get_ticks_msec()
-		_ws.connect_to_server("ws://127.0.0.1:%d" % _port, "admin@test.local", "ADMIN_KEY_123", 441)
+		var _conn_ok: int = _ws.connect_to_server("ws://127.0.0.1:%d" % _port, "admin@test.local", "ADMIN_KEY_123", 441)
 
 
 func _on_live_welcome(_msg: Dictionary) -> void:
 	if not _sent_cmds:
 		_sent_cmds = true
-		_ws.send_say_chat("hello_3b3")
-		_ws.send_social_cmd("rel")
-		_ws.send_admin_cmd("/vog")
+		var _s1: bool = _ws.send_say_chat("hello_3b3")
+		var _s2: bool = _ws.send_social_cmd("rel")
+		var _s3: bool = _ws.send_admin_cmd("/vog")
+
+
+func _finish_live(code: int) -> void:
+	if _ws != null and is_instance_valid(_ws):
+		_ws.disconnect_from_server()
+		_ws.free()
+		_ws = null
+	quit(code)
 
 
 func _process(_delta: float) -> bool:
@@ -62,16 +69,15 @@ func _process(_delta: float) -> bool:
 		_ws.poll_network()
 		if _failed != "":
 			push_error("Live WS error: " + _failed)
-			quit(1)
+			_finish_live(1)
 			return true
 		if _saw_chat_ok and _saw_social and _saw_admin_ok and _saw_vog_ok:
 			print("PHASE3B3_LIVE_E2E_OK")
-			_ws.disconnect_from_server()
-			quit(0)
+			_finish_live(0)
 			return true
 		if Time.get_ticks_msec() - _start_ms > 10000:
 			push_error("Live E2E timeout")
-			quit(1)
+			_finish_live(1)
 			return true
 		return false
 
@@ -93,16 +99,14 @@ func _run_ui_tests() -> bool:
 	var main_node: Node = packed.instantiate()
 	root.add_child(main_node)
 	var hud: HudPanel = main_node.get("hud")
-	var wv: WorldView = main_node.get("world_view")
-	var audio: AudioManagerScript = main_node.get("audio_manager")
 
-	# 2. tags.base_name fallback + AuthResult soul_id + birth_x/y delta
+	# 2. tags.base_name fallback + AuthResult soul_id + birth_x/y home near & far distance
 	hud.asset_loader.base_objects[33] = {"id": 33, "tags": {"base_name": "Stone"}}
 	if hud.asset_loader.get_object_display_name(33) != "Stone":
 		push_error("tags.base_name fallback failed: " + hud.asset_loader.get_object_display_name(33))
 		return false
-	main_node.call("_on_auth_received", {"ok": true, "soul_id": "SOUL_KEEP"})
-	main_node.call("_on_welcome_received", {
+	var _r: Variant = main_node.call("_on_auth_received", {"ok": true, "soul_id": "SOUL_KEEP"})
+	_r = main_node.call("_on_welcome_received", {
 		"player_entity_id": 10,
 		"role": "admin",
 		"is_eve": false,
@@ -114,13 +118,22 @@ func _run_ui_tests() -> bool:
 		"home_x": 6,
 		"home_y": 5,
 	})
-	if not hud._lineage_label.text.contains("SOUL_KEEP") or not hud._lineage_label.text.contains("Δ(+2,+3)"):
-		push_error("Auth soul_id or birth home delta mismatch: " + hud._lineage_label.text)
+	if not hud._lineage_label.text.contains("SOUL_KEEP"):
+		push_error("Auth soul_id mismatch in _lineage_label: " + hud._lineage_label.text)
 		return false
+	if not hud._home_lbl.text.contains("附近 (6,5) [3格]"):
+		push_error("Near home label mismatch: " + hud._home_lbl.text)
+		return false
+	# Far-distance (>=10 tiles) home arrow + Δ(dx,dy) check
+	hud.set_player_tile(Vector2i(-10, -10))
+	if not hud._home_lbl.text.contains("Δ(+16,+15)"):
+		push_error("Far home delta mismatch: " + hud._home_lbl.text)
+		return false
+	hud.set_player_tile(Vector2i(4, 2))
 
 	# 3. BBCode injection safety
 	var evil: String = "[font_size=200]evil[/font_size]"
-	main_node.call("_on_chat_event", {"speaker_entity_id": 10, "speaker_name": "A", "text": evil, "is_system": false, "is_curse": false})
+	_r = main_node.call("_on_chat_event", {"speaker_entity_id": 10, "speaker_name": "A", "text": evil, "is_system": false, "is_curse": false})
 	hud.admin_panel.append_response({"ok": true, "text": evil})
 	if not hud.chat_panel.get_log_text().contains(evil) or not hud.admin_panel.get_log_text().contains(evil):
 		push_error("BBCode literal stripped or parsed instead of plain text")
@@ -128,8 +141,8 @@ func _run_ui_tests() -> bool:
 
 	# 4. True focus isolation (with _force_input_ready = true)
 	main_node.set("_force_input_ready", true)
-	var emitted: Array = []
-	hud.social_panel.social_cmd_requested.connect(func(op: String, bt: String, t: String) -> void: emitted.append([op, bt, t]))
+	var emitted: Array[PackedStringArray] = []
+	var _ce_soc: int = hud.social_panel.social_cmd_requested.connect(func(op: String, bt: String, t: String) -> void: emitted.append(PackedStringArray([op, bt, t])))
 
 	hud.chat_panel.focus_input()
 	if not hud.chat_panel.is_input_focused():
@@ -138,14 +151,14 @@ func _run_ui_tests() -> bool:
 	var r_ev: InputEventKey = InputEventKey.new()
 	r_ev.pressed = true
 	r_ev.keycode = KEY_R
-	main_node.call("_unhandled_input", r_ev)
+	_r = main_node.call("_unhandled_input", r_ev)
 	if hud.social_panel.is_panel_visible():
 		push_error("Focused chat input did not block R hotkey")
 		return false
 	var esc_ev: InputEventKey = InputEventKey.new()
 	esc_ev.pressed = true
 	esc_ev.keycode = KEY_ESCAPE
-	main_node.call("_input", esc_ev)
+	_r = main_node.call("_input", esc_ev)
 	if hud.chat_panel.is_input_focused():
 		push_error("_input(KEY_ESCAPE) did not release focus")
 		return false
@@ -153,11 +166,11 @@ func _run_ui_tests() -> bool:
 	var click_ev: InputEventMouseButton = InputEventMouseButton.new()
 	click_ev.pressed = true
 	click_ev.button_index = MOUSE_BUTTON_LEFT
-	main_node.call("_unhandled_input", click_ev)
+	_r = main_node.call("_unhandled_input", click_ev)
 	if hud.chat_panel.is_input_focused():
 		push_error("Map click did not release chat focus")
 		return false
-	main_node.call("_unhandled_input", r_ev)
+	_r = main_node.call("_unhandled_input", r_ev)
 	if not hud.social_panel.is_panel_visible() or emitted.is_empty() or emitted[0][0] != "rel":
 		push_error("Unfocused R hotkey did not open SocialPanel and emit rel")
 		return false
@@ -178,7 +191,7 @@ func _run_ui_tests() -> bool:
 		push_error("Invite banner did not expire after countdown")
 		return false
 	hud.social_panel.show_invite({"from_entity_id": 2, "from_label": "BOB", "bond_type": "lover", "expires_in_sec": 5.0})
-	hud.social_panel.call("_on_decline_pressed")
+	_r = hud.social_panel.call("_on_decline_pressed")
 	if emitted.is_empty() or emitted[0][0] != "decline":
 		push_error("Decline did not emit decline")
 		return false
@@ -203,26 +216,29 @@ func _run_ui_tests() -> bool:
 	var idx_child: int = int(ev_age._anchor_indices.get("h", -1))
 	ev_age.update_from_delta({"object_id": 900, "age": 20.0, "facing": 1}, hud.asset_loader)
 	var idx_adult: int = int(ev_age._anchor_indices.get("h", -1))
+	ev_age.free()
 	if idx_child != 0 or idx_adult != 1:
 		push_error("Multi-age anchor rebuild failed: child=%d adult=%d" % [idx_child, idx_adult])
+		main_node.free()
 		return false
 
 	# 7. DeathModal full 7 fields + session_ended + reset_session_panels
-	main_node.call("_on_death_received", {
+	_r = main_node.call("_on_death_received", {
 		"age_years": 60, "character_name": "Eve", "soul_id": "S_END",
 		"lineage_eve_id": 1, "death_reason": "old_age", "yum_bonus": 7, "active_bond_count": 2,
 	})
 	if not hud.death_modal.is_modal_open() or hud.chat_panel.visible or hud.social_panel.is_panel_visible():
 		push_error("DeathModal should open and collapse background panels")
 		return false
-	main_node.call("_on_disconnected", "1000:session_ended")
+	_r = main_node.call("_on_disconnected", "1000:session_ended")
 	if not hud.death_modal.is_modal_open() or hud._login_box.visible:
 		push_error("DeathModal must stay open across session_ended")
 		return false
-	hud.death_modal.call("_on_confirm_pressed")
+	_r = hud.death_modal.call("_on_confirm_pressed")
 	if hud.death_modal.is_modal_open() or not hud._login_box.visible or hud.social_panel.get_bond_count() != 0 or hud.chat_panel.get_message_count() != 0:
 		push_error("Confirming DeathModal did not return to login and reset session panels")
 		return false
 
+	main_node.free()
 	print("PHASE3B3_UI_PANELS_OK")
 	return true

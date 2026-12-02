@@ -27,6 +27,10 @@ from onelife_schema import (
     decode_server_msg,
     encode_msg,
 )
+from wsproto.connection import ConnectionState
+from wsproto.utilities import LocalProtocolError
+
+_MAX_BOT_MSG_BYTES: int = 4 * 1024 * 1024
 
 
 class HeadlessBot:
@@ -37,6 +41,7 @@ class HeadlessBot:
         self._port = port
         self._stream: SocketStream | None = None
         self._ws = wsproto.WSConnection(wsproto.ConnectionType.CLIENT)
+        self._send_lock = anyio.Lock()
         self._seq = 0
         self._msg_buf = bytearray()
         self.auth_result: AuthResult | None = None
@@ -46,44 +51,91 @@ class HeadlessBot:
         self.known_tiles: dict[tuple[int, int], TileDelta] = {}
         self.entities: dict[int, EntityDelta] = {}
 
-    async def connect(self) -> None:
-        self._stream = await anyio.connect_tcp(self._host, self._port)
-        wire = self._ws.send(wsproto.events.Request(host=f"{self._host}:{self._port}", target="/"))
-        await self._stream.send(wire)
-        while True:
-            data = await self._stream.receive(4096)
-            if not data:
-                raise ConnectionError("EOF during WS upgrade")
-            self._ws.receive_data(data)
-            for ev in self._ws.events():
-                if isinstance(ev, wsproto.events.AcceptConnection):
-                    return
-                if isinstance(ev, wsproto.events.RejectConnection):
-                    raise ConnectionError(f"WS rejected: {ev.status_code}")
+    def _require_stream(self) -> SocketStream:
+        if self._stream is None:
+            raise RuntimeError("HeadlessBot is not connected")
+        return self._stream
+
+    async def connect(self, timeout_sec: float = 5.0) -> None:
+        if self._stream is not None:
+            await self.close()
+        self._ws = wsproto.WSConnection(wsproto.ConnectionType.CLIENT)
+        self._msg_buf.clear()
+        self._seq = 0
+        self.auth_result = None
+        self.welcome = None
+        self.stats = None
+        self.death_summary = None
+        self.known_tiles.clear()
+        self.entities.clear()
+        stream: SocketStream | None = None
+        try:
+            with anyio.fail_after(timeout_sec):
+                stream = await anyio.connect_tcp(self._host, self._port)
+                self._stream = stream
+                wire = self._ws.send(
+                    wsproto.events.Request(host=f"{self._host}:{self._port}", target="/")
+                )
+                async with self._send_lock:
+                    await stream.send(wire)
+                while True:
+                    data = await stream.receive(4096)
+                    if not data:
+                        raise ConnectionError("EOF during WS upgrade")
+                    self._ws.receive_data(data)
+                    for ev in self._ws.events():
+                        if isinstance(ev, wsproto.events.AcceptConnection):
+                            return
+                        if isinstance(ev, wsproto.events.RejectConnection):
+                            raise ConnectionError(f"WS rejected: {ev.status_code}")
+        except BaseException:
+            self._stream = None
+            if stream is not None:
+                with anyio.CancelScope(shield=True):
+                    await stream.aclose()
+            raise
 
     async def close(self) -> None:
-        if self._stream is None:
+        stream = self._stream
+        if stream is None:
             return
-        with anyio.move_on_after(1.0):
-            wire = self._ws.send(wsproto.events.CloseConnection(code=1000))
-            await self._stream.send(wire)
-        await self._stream.aclose()
-        self._stream = None
+        try:
+            with anyio.move_on_after(1.0):
+                async with self._send_lock:
+                    if self._ws.state in (ConnectionState.OPEN, ConnectionState.REMOTE_CLOSING):
+                        wire = self._ws.send(wsproto.events.CloseConnection(code=1000))
+                        if wire:
+                            await stream.send(wire)
+        except (LocalProtocolError, anyio.ClosedResourceError, anyio.BrokenResourceError, OSError):
+            pass
+        finally:
+            self._stream = None
+            with anyio.CancelScope(shield=True):
+                try:
+                    await stream.aclose()
+                except (anyio.ClosedResourceError, anyio.BrokenResourceError, OSError):
+                    pass
 
     async def send_raw_bytes(self, payload: bytes) -> None:
-        assert self._stream is not None
-        wire = self._ws.send(wsproto.events.Message(data=payload))
-        await self._stream.send(wire)
+        stream = self._require_stream()
+        async with self._send_lock:
+            wire = self._ws.send(wsproto.events.Message(data=payload))
+            await stream.send(wire)
 
     async def send_msg(self, msg: ClientMsg) -> None:
         await self.send_raw_bytes(encode_msg(msg))
 
     async def recv_msg(self, timeout_sec: float = 3.0) -> ServerMsg:
-        assert self._stream is not None
+        stream = self._require_stream()
         with anyio.fail_after(timeout_sec):
             while True:
                 for ev in self._ws.events():
                     if isinstance(ev, wsproto.events.BytesMessage):
+                        if len(self._msg_buf) + len(ev.data) > _MAX_BOT_MSG_BYTES:
+                            self._msg_buf.clear()
+                            raise ValueError(
+                                f"Incoming WS message exceeds {_MAX_BOT_MSG_BYTES} bytes"
+                            )
                         self._msg_buf.extend(ev.data)
                         if ev.message_finished:
                             raw = bytes(self._msg_buf)
@@ -92,10 +144,26 @@ class HeadlessBot:
                             self._apply_local_state(srv)
                             return srv
                     elif isinstance(ev, wsproto.events.Ping):
-                        await self._stream.send(self._ws.send(ev.response()))
+                        async with self._send_lock:
+                            if self._ws.state == ConnectionState.OPEN:
+                                await stream.send(self._ws.send(ev.response()))
                     elif isinstance(ev, wsproto.events.CloseConnection):
+                        try:
+                            with anyio.move_on_after(1.0):
+                                async with self._send_lock:
+                                    if self._ws.state == ConnectionState.REMOTE_CLOSING:
+                                        wire = self._ws.send(ev.response())
+                                        if wire:
+                                            await stream.send(wire)
+                        except (
+                            LocalProtocolError,
+                            anyio.ClosedResourceError,
+                            anyio.BrokenResourceError,
+                            OSError,
+                        ):
+                            pass
                         raise ConnectionError(f"WS closed: {ev.code} {ev.reason}")
-                data = await self._stream.receive(8192)
+                data = await stream.receive(8192)
                 if not data:
                     raise ConnectionError("WS EOF")
                 self._ws.receive_data(data)
@@ -125,6 +193,7 @@ class HeadlessBot:
         *,
         protocol_version: int = PROTOCOL_VERSION,
         data_version: int = 441,
+        timeout_sec: float = 5.0,
     ) -> tuple[AuthResult, WelcomeSnapshot | None]:
         await self.send_msg(
             AuthLogin(
@@ -134,18 +203,39 @@ class HeadlessBot:
                 data_version=data_version,
             )
         )
-        auth = await self.recv_msg()
-        assert isinstance(auth, AuthResult)
-        if not auth.ok:
-            return auth, None
-        welcome = await self.recv_msg()
-        assert isinstance(welcome, WelcomeSnapshot)
-        # Drain initial AOI chunk batches and entity snapshot until tick delta settles
-        with anyio.move_on_after(0.5):
-            while True:
-                pkt = await self.recv_msg(timeout_sec=0.2)
-                if isinstance(pkt, EntityDeltaBatch):
-                    break
+        auth: AuthResult | None = None
+        welcome: WelcomeSnapshot | None = None
+        saw_self_entity = False
+
+        deadline = anyio.current_time() + timeout_sec
+        while True:
+            remaining = deadline - anyio.current_time()
+            if remaining <= 0.0:
+                break
+            try:
+                pkt = await self.recv_msg(timeout_sec=remaining)
+            except TimeoutError:
+                break
+            if isinstance(pkt, AuthResult):
+                auth = pkt
+                if not auth.ok:
+                    return auth, None
+            elif isinstance(pkt, WelcomeSnapshot):
+                welcome = pkt
+                if welcome.player_entity_id in self.entities:
+                    saw_self_entity = True
+            elif isinstance(pkt, EntityDeltaBatch):
+                if welcome is not None and any(
+                    ed.entity_id == welcome.player_entity_id for ed in pkt.entities
+                ):
+                    saw_self_entity = True
+            if auth is not None and welcome is not None and saw_self_entity:
+                return auth, welcome
+
+        if auth is None:
+            raise RuntimeError("Login timed out before receiving AuthResult")
+        if welcome is None:
+            raise RuntimeError("Login timed out before receiving WelcomeSnapshot")
         return auth, welcome
 
     async def move(self, x: int, y: int) -> None:

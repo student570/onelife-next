@@ -1,3 +1,7 @@
+# OneLife-Next 7-column local whitelist accounts table (tab-separated, chmod 600).
+# Columns: email<TAB>pure_key<TAB>role(admin|player)<TAB>status(active|disabled|banned)<TAB>created_at<TAB>note<TAB>soul_id
+# Generate each pure_key with: openssl rand -base64 18
+# Change status from `disabled` to `active` only after replacing placeholder keys.
 email	pure_key	role	status	created_at	note	soul_id
-admin@test.local	ADMIN_KEY_123	admin	active	0		SOUL_ADMIN_1
-player1@test.local	PLAYER_KEY_123	player	active	0		
+admin@test.local	REPLACE_WITH_OPENSSL_RAND_BASE64_18	admin	disabled	0		SOUL_ADMIN_1
+player1@test.local	REPLACE_WITH_OPENSSL_RAND_BASE64_18	player	disabled	0		

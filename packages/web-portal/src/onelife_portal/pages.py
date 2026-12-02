@@ -15,7 +15,7 @@ th,td{border-bottom:1px solid #443326;padding:6px 8px;text-align:left;font-size:
 th{color:#d99b38}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .msg{margin-top:8px;color:#ffd759}
-""".replace("color:#f1e6d2", "color:#f1e6d2")
+"""
 
 PORTAL_HTML: str = f"""<!doctype html>
 <html lang="zh-CN">
@@ -55,11 +55,28 @@ PORTAL_HTML: str = f"""<!doctype html>
   </div>
   <script>
     const BASE = location.pathname.startsWith('/admin') ? '/admin' : '';
-    window.__PORTAL_BASE__ = BASE;
     let boardsCache = null;
+    function clearNode(el) {{
+      while (el.firstChild) el.removeChild(el.firstChild);
+    }}
+    function appendRow(parent, cells, tagName) {{
+      const tr = document.createElement('tr');
+      for (const val of cells) {{
+        const cell = document.createElement(tagName || 'td');
+        cell.textContent = val == null ? '' : String(val);
+        tr.appendChild(cell);
+      }}
+      parent.appendChild(tr);
+    }}
     async function api(p, opt) {{
       const r = await fetch(BASE + p, opt);
-      return [r.status, await r.json()];
+      let data = {{}};
+      try {{
+        data = await r.json();
+      }} catch (_e) {{
+        data = {{}};
+      }}
+      return [r.status, data];
     }}
     async function loadMe() {{
       const [s, d] = await api('/api/portal/me');
@@ -89,29 +106,36 @@ PORTAL_HTML: str = f"""<!doctype html>
       const rows = boardsCache[tab] || [];
       const head = document.querySelector('#boardTbl thead');
       const body = document.querySelector('#boardTbl tbody');
+      clearNode(head);
+      clearNode(body);
       if (tab === 'bonds') {{
-        head.innerHTML = '<tr><th>灵魂ID</th><th>总羁绊</th><th>金色</th><th>伙伴</th></tr>';
-        body.innerHTML = rows.map(r =>
-          `<tr><td>${{r.soulId}}</td><td>${{r.formedCount}}</td>` +
-          `<td>${{r.goldenCoupleCount}}</td><td>${{r.uniquePartners}}</td></tr>`
-        ).join('');
+        appendRow(head, ['灵魂ID', '总羁绊', '金色', '伙伴'], 'th');
+        for (const r of rows) {{
+          appendRow(body, [r.soulId, r.formedCount, r.goldenCoupleCount, r.uniquePartners]);
+        }}
       }} else {{
-        head.innerHTML =
-          '<tr><th>灵魂ID</th><th>最高龄</th><th>角色</th><th>生命</th><th>年数</th></tr>';
-        body.innerHTML = rows.map(r =>
-          `<tr><td>${{r.soulId}}</td><td>${{r.bestAge}}</td><td>${{r.bestLifeChar}}</td>` +
-          `<td>${{r.totalLives}}</td><td>${{r.totalYears}}</td></tr>`
-        ).join('');
+        appendRow(head, ['灵魂ID', '最高龄', '角色', '生命', '年数'], 'th');
+        for (const r of rows) {{
+          appendRow(body, [r.soulId, r.bestAge, r.bestLifeChar, r.totalLives, r.totalYears]);
+        }}
       }}
     }}
     async function loadHistory(page) {{
       const q = encodeURIComponent(document.getElementById('q').value);
       const [s, d] = await api(`/api/portal/history?q=${{q}}&page=${{page}}`);
       if (s !== 200) return;
-      document.querySelector('#histTbl tbody').innerHTML = (d.items || []).map(i =>
-        `<tr><td>${{i.lifeId}}</td><td>${{i.characterName}}</td><td>${{i.soulId || ''}}</td>` +
-        `<td>${{i.age}}</td><td>${{i.cause}}</td><td>(${{i.deathX}},${{i.deathY}})</td></tr>`
-      ).join('');
+      const body = document.querySelector('#histTbl tbody');
+      clearNode(body);
+      for (const i of (d.items || [])) {{
+        appendRow(body, [
+          i.lifeId,
+          i.characterName,
+          i.soulId || '',
+          i.age,
+          i.cause,
+          `(${{i.deathX}},${{i.deathY}})`
+        ]);
+      }}
     }}
     loadMe(); loadBoards('longevity'); loadHistory(1);
   </script>
@@ -135,8 +159,15 @@ ACTIVATE_HTML: str = f"""<!doctype html>
   </div>
   <script>
     const BASE = location.pathname.startsWith('/admin') ? '/admin' : '';
-    const p = new URLSearchParams(location.search);
-    if (p.get('token')) document.getElementById('tok').value = p.get('token');
+    const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const queryParams = new URLSearchParams(location.search);
+    const urlTok = hashParams.get('token') || queryParams.get('token');
+    if (urlTok) {{
+      document.getElementById('tok').value = urlTok;
+      if (window.history && window.history.replaceState) {{
+        window.history.replaceState(null, '', location.pathname);
+      }}
+    }}
     async function activate() {{
       const r = await fetch(BASE + '/api/activate', {{
         method: 'POST', headers: {{'content-type': 'application/json'}},
@@ -146,7 +177,12 @@ ACTIVATE_HTML: str = f"""<!doctype html>
           key: document.getElementById('key').value
         }})
       }});
-      const d = await r.json();
+      let d = {{}};
+      try {{
+        d = await r.json();
+      }} catch (_e) {{
+        d = {{}};
+      }}
       document.getElementById('res').textContent =
         r.ok ? '激活成功，可返回客户端登录' : ('失败: ' + (d.error || r.status));
     }}
@@ -163,8 +199,10 @@ ADMIN_HTML: str = f"""<!doctype html>
   <div class="card">
     <h2>管理员登录</h2>
     <div class="row">
-      <input id="admToken" type="password" placeholder="管理员密钥">
+      <input id="admId" placeholder="管理员邮箱或灵魂ID">
+      <input id="admKey" type="password" placeholder="管理员密钥">
       <button onclick="admLogin()">登录</button>
+      <button onclick="admLogout()">退出</button>
       <button onclick="loadAll()">刷新状态</button>
     </div>
     <div id="ov" class="msg"></div>
@@ -185,32 +223,73 @@ ADMIN_HTML: str = f"""<!doctype html>
   </div>
   <script>
     const BASE = location.pathname.startsWith('/admin') ? '/admin' : '';
+    function clearNode(el) {{
+      while (el.firstChild) el.removeChild(el.firstChild);
+    }}
+    function appendRow(parent, cells) {{
+      const tr = document.createElement('tr');
+      for (const val of cells) {{
+        const td = document.createElement('td');
+        td.textContent = val == null ? '' : String(val);
+        tr.appendChild(td);
+      }}
+      parent.appendChild(tr);
+    }}
+    async function safeJson(r) {{
+      try {{
+        return await r.json();
+      }} catch (_e) {{
+        return {{}};
+      }}
+    }}
     async function admLogin() {{
-      const r = await fetch(BASE + '/api/login', {{
+      const r = await fetch(BASE + '/api/admin/login', {{
         method: 'POST', headers: {{'content-type': 'application/json'}},
-        body: JSON.stringify({{token: document.getElementById('admToken').value}})
+        body: JSON.stringify({{
+          identifier: document.getElementById('admId').value,
+          key: document.getElementById('admKey').value
+        }})
       }});
-      document.getElementById('ov').textContent = r.ok ? '管理员登录成功' : '登录失败';
+      const d = await safeJson(r);
+      document.getElementById('ov').textContent =
+        r.ok ? '管理员登录成功' : (d.error || '登录失败');
       if (r.ok) loadAll();
+    }}
+    async function admLogout() {{
+      await fetch(BASE + '/api/admin/logout', {{method: 'POST'}});
+      document.getElementById('ov').textContent = '已退出登录';
+      clearNode(document.querySelector('#acctTbl tbody'));
+      clearNode(document.querySelector('#audTbl tbody'));
     }}
     async function loadAll() {{
       const ov = await fetch(BASE + '/api/overview');
-      if (ov.ok) document.getElementById('ov').textContent = JSON.stringify(await ov.json());
+      if (ov.ok) document.getElementById('ov').textContent = JSON.stringify(await safeJson(ov));
       const ac = await fetch(BASE + '/api/accounts');
       if (ac.ok) {{
-        const d = await ac.json();
-        document.querySelector('#acctTbl tbody').innerHTML = (d.accounts || []).map(a =>
-          `<tr><td>${{a.email}}</td><td>${{a.role}}</td>` +
-          `<td>${{a.soul_id || ''}}</td><td>${{a.status}}</td></tr>`
-        ).join('');
+        const d = await safeJson(ac);
+        const body = document.querySelector('#acctTbl tbody');
+        clearNode(body);
+        for (const a of (d.accounts || [])) {{
+          appendRow(body, [a.email, a.role, a.soulId || '', a.status]);
+        }}
       }}
       const au = await fetch(BASE + '/api/audit');
       if (au.ok) {{
-        const d = await au.json();
-        document.querySelector('#audTbl tbody').innerHTML = (d.items || []).map(x =>
-          `<tr><td>${{x.ts_ms}}</td><td>${{x.event_type}}</td>` +
-          `<td>${{JSON.stringify(x.payload)}}</td></tr>`
-        ).join('');
+        const d = await safeJson(au);
+        const body = document.querySelector('#audTbl tbody');
+        clearNode(body);
+        for (const x of (d.items || [])) {{
+          const ts = x.tsMs || x.ts_ms || '';
+          const act = x.action || x.event_type || '';
+          const detail = {{}};
+          const skip = new Set(['seq', 'tsMs', 'ts_ms', 'action', 'event_type']);
+          for (const [k, v] of Object.entries(x)) {{
+            if (!skip.has(k)) {{
+              detail[k] = v;
+            }}
+          }}
+          appendRow(body, [ts, act, JSON.stringify(detail)]);
+        }}
       }}
     }}
     loadAll();

@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 from pathlib import Path
 
+import msgspec
 from onelife_schema import (
     SERVER_WORLD_SCHEMA_VERSION,
     ChatEvent,
@@ -151,6 +152,8 @@ def test_animal_move_chase_and_flee() -> None:
         move=2,
         desired_move_dist=1,
     )
+    grid.set_tile(-1, 1, TileState(object_id=101))
+    grid.set_tile(-1, 1, TileState(object_id=0))
     fx, fy = compute_animal_step(
         x=0, y=0, rule=rule_flee, players=[p], grid=grid, world_objects=objs, rng=rng
     )
@@ -162,7 +165,11 @@ def test_curses_metadata_and_leadership_commands(tmp_path: Path) -> None:
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
         data_version=441,
         source_commit="phase_d",
-        objects={19: _obj(19, "Person"), 77: _obj(77, "Boar", deadly_distance=1)},
+        objects={
+            19: _obj(19, "Person"),
+            77: _obj(77, "Boar", deadly_distance=1),
+            88: msgspec.structs.replace(_obj(88, "Sign"), writable=True),
+        },
         categories={},
         transitions=(),
         ground_heat={0: 0.0},
@@ -176,17 +183,28 @@ def test_curses_metadata_and_leadership_commands(tmp_path: Path) -> None:
         )
         p1, _ = engine.spawn_player_session(1, "p1")
         p2, _ = engine.spawn_player_session(2, "p2")
+        p3, _ = engine.spawn_player_session(3, "p3")
+        p4, _ = engine.spawn_player_session(4, "p4")
         p1.character_name = "ALICE"
         p2.character_name = "BOB"
-        p1.curse_tokens = 3
+        p3.character_name = "CAROL"
+        p4.character_name = "DAVE"
+        p1.curse_tokens = 1
+        p3.curse_tokens = 1
+        p4.curse_tokens = 1
 
         engine.enqueue_command(1, SayChat(text="CURSE YOU BOB"))
-        engine.enqueue_command(1, SayChat(text="CURSE YOU BOB"))
-        engine.enqueue_command(1, SayChat(text="CURSE YOU BOB"))
-        engine.enqueue_command(1, SayChat(text="/write HOME SWEET HOME"))
-        engine.enqueue_command(1, SayChat(text="/read"))
+        engine.enqueue_command(3, SayChat(text="CURSE YOU BOB"))
+        engine.enqueue_command(4, SayChat(text="CURSE YOU BOB"))
         engine.enqueue_command(2, SayChat(text="/lead ALICE"))
         clk[0] += 0.05
+        engine.step_once()
+        engine.grid.set_tile(p1.x, p1.y, TileState(object_id=88))
+        clk[0] += 1.0
+        engine.enqueue_command(1, SayChat(text="/write HOME SWEET HOME"))
+        engine.step_once()
+        clk[0] += 1.0
+        engine.enqueue_command(1, SayChat(text="/read"))
         out = engine.step_once()
         assert p2.cursed is True
         assert p2.to_delta().cursed is True

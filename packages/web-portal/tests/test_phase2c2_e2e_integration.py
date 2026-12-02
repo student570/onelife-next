@@ -267,7 +267,7 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
 
                 await bot_a.send_msg(
                     SocialCommand(
-                        op="invite", target=str(wel_b.player_entity_id), bond_type="lover"
+                        op="invite", target=str(wel_b.player_entity_id), bond_type="bestie"
                     )
                 )
                 await anyio.sleep(0.15)
@@ -334,7 +334,7 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                 bot_banned = HeadlessBot("127.0.0.1", ws_port)
                 await bot_banned.connect()
                 ban_auth, _ = await bot_banned.login("AliceSoul", key="ALICEPASS")
-                assert ban_auth.ok is False and ban_auth.error_code == "account_banned"
+                assert ban_auth.ok is False and ban_auth.error_code == "auth_failed"
                 await bot_banned.close()
 
                 tg.cancel_scope.cancel()

@@ -3,6 +3,10 @@ class_name LayeredObjectView
 extends Node2D
 ## Static multi-layer object renderer consuming AssetBundleLoader.resolve_object() + get_sprite_texture().
 ## Preserves 1:1 source layer indices (including hidden bone rest poses) for Phase 3B-2 animation tracks.
+## Coordinate handedness note: OneLife uses Y-up (+Y up, positive rotation in turns), while Godot 2D uses
+## Y-down (+Y down, positive rotation clockwise in radians). Layer Y offsets and sprite center anchors are
+## negated accordingly, and per-layer `h_flip` is recorded in `_rest_poses` so LayeredAnimator mirrors
+## rotCenterOffset.x consistently.
 
 const ONELIFE_TILE_PX: float = 128.0
 const BASE_TILE_SIZE: float = 48.0
@@ -24,6 +28,7 @@ var _layer_pool: Array[Sprite2D] = []
 var _active_sprites: Array[Sprite2D] = []
 var _source_sprites: Array[Sprite2D] = []
 var _rest_poses: Dictionary = {}
+var _live_poses: Dictionary = {}
 var _fallback_sprite: Sprite2D = null
 
 
@@ -41,6 +46,11 @@ static func _get_add_material() -> CanvasItemMaterial:
 	return _add_material
 
 
+static func clear_shared_materials() -> void:
+	_mul_material = null
+	_add_material = null
+
+
 func set_object(
 	oid: int,
 	loader: AssetBundleLoader,
@@ -51,6 +61,7 @@ func set_object(
 ) -> void:
 	if oid <= 0 or loader == null:
 		_reset_visuals()
+		_trim_layer_pool(0)
 		object_id = 0
 		_last_loader = loader
 		_last_age = render_age
@@ -81,25 +92,28 @@ func set_object(
 	var pool_idx: int = 0
 	if layers_v is Array:
 		var layers: Array = layers_v
-		_source_sprites.resize(layers.size())
+		var _rsz: int = _source_sprites.resize(layers.size())
 		for raw_idx: int in range(layers.size()):
 			_source_sprites[raw_idx] = null
 			var layer_v: Variant = layers[raw_idx]
 			if not (layer_v is Dictionary):
 				continue
 			var layer: Dictionary = layer_v
+			# Convert OneLife Y-up coordinates into Godot Y-down local space.
 			var base_pos: Vector2 = Vector2(float(layer.get("x", 0.0)), -float(layer.get("y", 0.0))) * LAYER_SCALE
 			var base_rot: float = float(layer.get("rot", 0.0)) * TAU
 			var base_mod: Color = Color(
 				float(layer.get("r", 1.0)), float(layer.get("g", 1.0)), float(layer.get("b", 1.0)), 1.0
 			)
-			# Preserve hidden bone rest pose & parent link even if skipped
+			var is_flipped: bool = bool(layer.get("h_flip", false))
+			# Preserve hidden bone rest pose, h_flip & parent link even if skipped
 			_rest_poses[raw_idx] = {
 				"position": base_pos,
 				"rotation": base_rot,
 				"modulate": base_mod,
 				"scale": Vector2(LAYER_SCALE, LAYER_SCALE),
 				"parent": int(layer.get("parent", -1)),
+				"h_flip": is_flipped,
 			}
 
 			if bool(layer.get("skip_drawing", false)):
@@ -123,7 +137,6 @@ func set_object(
 			var smeta: Dictionary = loader.get_sprite_meta(sid)
 			var anchor_x: float = float(smeta.get("center_anchor_x", 0.0))
 			var anchor_y: float = float(smeta.get("center_anchor_y", 0.0))
-			var is_flipped: bool = bool(layer.get("h_flip", false))
 
 			sp.texture = tex
 			sp.position = base_pos
@@ -144,6 +157,8 @@ func set_object(
 			_source_sprites[raw_idx] = sp
 			_active_sprites.append(sp)
 
+	_trim_layer_pool(pool_idx)
+
 	if _active_sprites.is_empty():
 		var fb_tex: Texture2D = loader.get_object_texture(oid)
 		if fb_tex != null:
@@ -157,7 +172,12 @@ func set_object(
 			_fallback_sprite.rotation = 0.0
 			_fallback_sprite.flip_h = false
 			_fallback_sprite.modulate = Color.WHITE
-			_fallback_sprite.scale = Vector2.ONE
+			var fb_sz: Vector2 = fb_tex.get_size()
+			if fb_sz.x > 0.0 and fb_sz.y > 0.0:
+				var fit_scale: float = BASE_TILE_SIZE / maxf(fb_sz.x, fb_sz.y)
+				_fallback_sprite.scale = Vector2(fit_scale, fit_scale)
+			else:
+				_fallback_sprite.scale = Vector2.ONE
 			_fallback_sprite.material = null
 			_fallback_sprite.z_index = 0
 			_fallback_sprite.visible = true
@@ -199,10 +219,40 @@ func get_layer_rest_pose(raw_index: int) -> Dictionary:
 	return {}
 
 
+func set_layer_live_pose(raw_index: int, pos: Vector2, rot: float, fade: float) -> void:
+	if _live_poses.has(raw_index):
+		var pose_v: Variant = _live_poses[raw_index]
+		if pose_v is Dictionary:
+			var pose: Dictionary = pose_v
+			pose["position"] = pos
+			pose["rotation"] = rot
+			pose["fade"] = fade
+			return
+	_live_poses[raw_index] = {
+		"position": pos,
+		"rotation": rot,
+		"fade": fade,
+	}
+
+
+func get_layer_live_pose(raw_index: int) -> Dictionary:
+	if _live_poses.has(raw_index):
+		var pose_v: Variant = _live_poses[raw_index]
+		if pose_v is Dictionary:
+			var pose: Dictionary = pose_v
+			return pose
+	return {}
+
+
+func clear_live_poses() -> void:
+	_live_poses.clear()
+
+
 func reset_to_rest_poses() -> void:
+	_live_poses.clear()
 	for raw_idx: int in range(_source_sprites.size()):
 		var sp: Sprite2D = _source_sprites[raw_idx]
-		if sp == null:
+		if sp == null or not is_instance_valid(sp):
 			continue
 		var rest: Dictionary = get_layer_rest_pose(raw_idx)
 		if not rest.is_empty():
@@ -221,10 +271,11 @@ func _update_age_bracket(layer: Dictionary, render_age: float) -> void:
 		else:
 			_age_bracket_max = minf(_age_bracket_max, age_start)
 	if age_end >= 0.0:
-		if age_end <= render_age:
-			_age_bracket_min = maxf(_age_bracket_min, age_end)
+		var eff_end: float = (age_end + 0.0001) if age_end >= 60.0 else age_end
+		if eff_end <= render_age:
+			_age_bracket_min = maxf(_age_bracket_min, eff_end)
 		else:
-			_age_bracket_max = minf(_age_bracket_max, age_end)
+			_age_bracket_max = minf(_age_bracket_max, eff_end)
 
 
 func _is_age_filtered(layer: Dictionary, render_age: float) -> bool:
@@ -236,8 +287,12 @@ func _is_age_filtered(layer: Dictionary, render_age: float) -> bool:
 		return false
 	if age_start >= 0.0 and render_age < age_start:
 		return true
-	if age_end >= 0.0 and render_age >= age_end:
-		return true
+	if age_end >= 0.0:
+		if age_end >= 60.0:
+			if render_age > age_end:
+				return true
+		elif render_age >= age_end:
+			return true
 	return false
 
 
@@ -245,15 +300,38 @@ func _reset_visuals() -> void:
 	_active_sprites.clear()
 	_source_sprites.clear()
 	_rest_poses.clear()
+	_live_poses.clear()
 	for sp: Sprite2D in _layer_pool:
+		if not is_instance_valid(sp):
+			continue
 		sp.visible = false
+		sp.texture = null
 		sp.offset = Vector2.ZERO
+		sp.position = Vector2.ZERO
+		sp.rotation = 0.0
+		sp.flip_h = false
+		sp.modulate = Color.WHITE
+		sp.scale = Vector2.ONE
 		sp.material = null
 		sp.z_index = 0
-	if _fallback_sprite != null:
+	if _fallback_sprite != null and is_instance_valid(_fallback_sprite):
 		_fallback_sprite.visible = false
+		_fallback_sprite.texture = null
 		_fallback_sprite.offset = Vector2.ZERO
+		_fallback_sprite.position = Vector2.ZERO
+		_fallback_sprite.rotation = 0.0
+		_fallback_sprite.flip_h = false
+		_fallback_sprite.modulate = Color.WHITE
+		_fallback_sprite.scale = Vector2.ONE
 		_fallback_sprite.material = null
+
+
+func _trim_layer_pool(active_count: int) -> void:
+	var max_keep: int = maxi(active_count * 2, 8)
+	while _layer_pool.size() > max_keep:
+		var sp: Sprite2D = _layer_pool.pop_back()
+		if is_instance_valid(sp):
+			sp.queue_free()
 
 
 func _acquire_layer_sprite(index: int) -> Sprite2D:

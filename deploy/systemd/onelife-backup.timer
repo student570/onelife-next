@@ -2,6 +2,7 @@
 Description=Run OneLife-Next SQLite R2 & Accounts Backup Hourly
 
 [Timer]
+Unit=onelife-backup.service
 OnCalendar=hourly
 RandomizedDelaySec=120
 Persistent=true

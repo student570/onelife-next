@@ -7,9 +7,17 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   python-ci:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,7 +28,7 @@ jobs:
           enable-cache: true
 
       - name: Sync Python 3.12 workspace
-        run: uv sync --python 3.12
+        run: uv sync --python 3.12 --frozen
 
       - name: Ruff lint & format check
         run: |
@@ -33,22 +41,74 @@ jobs:
       - name: Run unit & schema tests
         run: uv run pytest
 
+      - name: Release static verification gate
+        run: |
+          uv run python -c "
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from release_verify import scan_forbidden_files, validate_export_presets
+          errs = validate_export_presets(Path('client/export_presets.cfg'), Path('client/project.godot'))
+          errs.extend(scan_forbidden_files(Path('client'), label='client', allow_onelife_tools=True))
+          if errs:
+              for e in errs:
+                  print(f'[RELEASE VERIFY ERROR] {e}', file=sys.stderr)
+              sys.exit(1)
+          print('[RELEASE VERIFY OK] export presets & client tree passed static gate.')
+          "
+
+      - name: Guard against tracked dist/ artifacts
+        run: |
+          if [ -n "$(git ls-files dist/)" ]; then
+            echo "[CI ERROR] Tracked files found under dist/:" >&2
+            git ls-files dist/ >&2
+            exit 1
+          fi
+
       - name: Module line-count review warning (non-blocking)
         run: uv run python scripts/check_loc.py
 
   godot-ci:
     runs-on: ubuntu-24.04
-    if: github.event_name == 'workflow_dispatch'
-    # Path-filtered execution once Phase 3 client/ lands:
-    # on.push/pull_request paths: ['client/**', 'tests/golden/**']
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Godot headless placeholder check (Phase 3+)
+      - name: Cache Godot 4.3 headless binary
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/godot
+          key: godot-4.3-stable-linux-x86_64
+
+      - name: Install Godot 4.3 headless binary
+        if: steps.godot-cache.outputs.cache-hit != 'true'
         run: |
-          if [ ! -f client/project.godot ]; then
-            echo "Phase 3 client not yet initialized; skipping Godot checks."
-            exit 0
-          fi
-          echo "Run godot4 --headless validation when Phase 3 client exists."
+          set -euo pipefail
+          mkdir -p ~/.local/bin
+          curl -fsSL -o /tmp/godot.zip \
+            https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q -o /tmp/godot.zip -d /tmp/godot_extract
+          mv /tmp/godot_extract/Godot_v4.3-stable_linux.x86_64 ~/.local/bin/godot
+          chmod +x ~/.local/bin/godot
+          rm -rf /tmp/godot.zip /tmp/godot_extract
+
+      - name: Run Godot 4.3 headless client tests
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          godot --version
+          godot --headless --path client --import
+          for script in \
+            res://tests/test_scene_smoke.gd \
+            res://tests/test_msgpack_and_protocol.gd \
+            res://tests/test_phase3b1_rendering.gd \
+            res://tests/test_phase3b2_anim_clothing_audio.gd \
+            res://tests/test_phase3b3_ui_panels.gd \
+            res://tests/test_phase4a_editor_plugin.gd \
+            res://tests/test_phase4c_client_ux.gd \
+            res://tests/test_ui_panels_complete.gd; do
+            echo "=== Running ${script} ==="
+            godot --headless --path client --script "${script}"
+          done

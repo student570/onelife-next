@@ -26,7 +26,7 @@ from onelife_schema.assets import CategoryDef, ObjectDef, ObjectTags, Transition
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DATA_DIR = REPO_ROOT.parent / "OneLifeData7"
+DATA_DIR = REPO_ROOT / "OneLifeData7"
 LANG_DIR = REPO_ROOT.parent / "OneLife" / "gameSource" / "languages"
 ALLOWLIST_PATH = REPO_ROOT / "packages" / "asset-compiler" / "quirks_allowlist.toml"
 
@@ -39,7 +39,7 @@ def compiled_world() -> tuple[
     TransitionBank,
 ]:
     if not DATA_DIR.is_dir():
-        pytest.skip("External ../OneLifeData7 not available")
+        pytest.skip("Local OneLifeData7 not available")
     authored_objs, _, obj_err = load_all_objects(DATA_DIR)
     assert not obj_err
     cats, rev_cats, cat_err = load_all_categories(DATA_DIR)
@@ -69,11 +69,9 @@ def test_last_use_la_lt_and_legacy_l_countdown(
     assert bush.num_uses == 6
     assert len(bush.use_dummy_ids) == 5
 
-    # Legacy _L sets last_use_target=True on base record and maps use_dummy_ids[0] -> newTarget(279)
+    # Non-reverse _L/_LT template is pruned after expanding into concrete use_dummy_ids[0] rule
     last_use_rule = bank.get_trans(0, 30, last_use_actor=False, last_use_target=True)
-    assert last_use_rule is not None
-    assert last_use_rule.new_actor == 31
-    assert last_use_rule.new_target == 279
+    assert last_use_rule is None
 
     # Picking full bush (30) produces use_dummy_ids[4] (5 uses left)
     full_pick = bank.get_trans(0, 30, last_use_actor=False, last_use_target=False)
@@ -87,9 +85,15 @@ def test_last_use_la_lt_and_legacy_l_countdown(
     assert exhaust_pick.new_actor == 31
     assert exhaust_pick.new_target == 279
 
-    # Real _LA file check (1121_-1_LA.txt)
+    # Real _LA file check (1121_-1_LA.txt): raw template pruned, concrete dummy[0] rule present
     la_objs = [r for r in bank.compact() if r.last_use_actor and r.actor == 1121]
-    assert la_objs, "Expected _LA authored rule for object 1121"
+    assert not la_objs, "Expected non-reverse _LA template for object 1121 to be pruned"
+    obj_1121 = exp_objs[1121]
+    assert obj_1121.use_dummy_ids
+    la_concrete = bank.get_trans(
+        obj_1121.use_dummy_ids[0], -1, last_use_actor=False, last_use_target=False
+    )
+    assert la_concrete is not None
 
 
 def test_reverse_use_actor_and_reverse_use_target(

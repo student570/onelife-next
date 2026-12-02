@@ -17,7 +17,7 @@ from onelife_server.world.lineage import (
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parents[2]
-EXTERNAL_DATA_DIR = REPO_ROOT.parent / "OneLifeData7"
+EXTERNAL_DATA_DIR = REPO_ROOT / "OneLifeData7"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -168,7 +168,7 @@ def test_lineage_eve_and_mother_birth_selection() -> None:
     # 2. Fertile & healthy mother -> spawns Baby at mother's (12, -5), age 0.0, same lineage_eve_id
     b2 = lineage.assign_birth(table.all_entities(), now_ms=20_000)
     assert b2.is_eve is False
-    assert b2.mother_name == "ALICE"
+    assert b2.mother_name == ""
     assert b2.birth_x == 12 and b2.birth_y == -5
     assert b2.lineage_eve_id == mother.entity_id
     assert b2.starting_age == BABY_STARTING_AGE
@@ -199,10 +199,10 @@ def test_lineage_eve_and_mother_birth_selection() -> None:
     t2.spawn_player(2, "eve1", age=20.0, food=10)
     t2.spawn_player(3, "eve2", age=20.0, food=10)
     pick1 = lineage2.assign_birth(t2.all_entities(), now_ms=0)
-    assert pick1.mother_name == "EVE1"
+    assert pick1.mother_name == ""
     lineage2.commit_birth(pick1.mother_entity_id, 0)
     pick2 = lineage2.assign_birth(t2.all_entities(), now_ms=100)
-    assert pick2.mother_name == "EVE2"  # EVE1 is on cooldown even though last_birth_ms == 0
+    assert pick2.mother_name == "" and pick2.mother_entity_id != pick1.mother_entity_id
 
 
 @pytest.mark.parametrize("case", REAL_2B2_ASSET_CASES, ids=[c.id for c in REAL_2B2_ASSET_CASES])

@@ -7,10 +7,38 @@ const EXPECTED_SCHEMA_VERSION: int = 1
 const EXPECTED_TRACK_SCHEMA_VERSION: int = 1
 const EXPECTED_TRACK_FIELD_COUNT: int = 23
 const MAX_INHERITANCE_DEPTH: int = 8
+const ASSET_BUNDLE_MAX_NODES: int = 8000000
+const EXPECTED_TRACK_FIELD_ORDER: Array[String] = [
+	"offset_x",
+	"offset_y",
+	"start_pause_sec",
+	"x_osc_per_sec",
+	"x_amp",
+	"x_phase",
+	"y_osc_per_sec",
+	"y_amp",
+	"y_phase",
+	"rot_center_x",
+	"rot_center_y",
+	"rot_per_sec",
+	"rot_phase",
+	"rock_osc_per_sec",
+	"rock_amp",
+	"rock_phase",
+	"duration_sec",
+	"pause_sec",
+	"fade_osc_per_sec",
+	"fade_hardness",
+	"fade_min",
+	"fade_max",
+	"fade_phase",
+]
 
 var loaded: bool = false
 var data_version: int = 0
 var _by_obj_type: Dictionary = {}
+var _query_cache: Dictionary = {}
+var _total_anim_count: int = 0
 
 
 func _to_dict(v: Variant) -> Dictionary:
@@ -27,8 +55,21 @@ func _to_arr(v: Variant) -> Array:
 	return []
 
 
+func _get_dummy_override(catalog_loader: AssetBundleLoader, oid: int) -> Dictionary:
+	if catalog_loader == null:
+		return {}
+	if catalog_loader.dummy_overrides.has(oid):
+		return _to_dict(catalog_loader.dummy_overrides[oid])
+	var ks: String = str(oid)
+	if catalog_loader.dummy_overrides.has(ks):
+		return _to_dict(catalog_loader.dummy_overrides[ks])
+	return {}
+
+
 func load_animations(anim_path: String) -> Dictionary:
 	_by_obj_type.clear()
+	_query_cache.clear()
+	_total_anim_count = 0
 	data_version = 0
 	loaded = false
 
@@ -37,7 +78,7 @@ func load_animations(anim_path: String) -> Dictionary:
 	var raw: PackedByteArray = FileAccess.get_file_as_bytes(anim_path)
 	if raw.is_empty():
 		return {"ok": false, "error": "empty_animations:" + anim_path}
-	var dec: MsgPack.DecodeResult = MsgPack.decode(raw)
+	var dec: MsgPack.DecodeResult = MsgPack.decode(raw, MsgPack.DEFAULT_MAX_DEPTH, ASSET_BUNDLE_MAX_NODES)
 	if not dec.ok:
 		return {"ok": false, "error": "animations_decode_failed:" + dec.error}
 	if typeof(dec.value) != TYPE_DICTIONARY:
@@ -53,6 +94,12 @@ func load_animations(anim_path: String) -> Dictionary:
 	var field_order: Array = _to_arr(root.get("track_field_order", []))
 	if field_order.size() != EXPECTED_TRACK_FIELD_COUNT:
 		return {"ok": false, "error": "track_field_order_size_mismatch:%d" % field_order.size()}
+	for fi: int in range(EXPECTED_TRACK_FIELD_COUNT):
+		if str(field_order[fi]) != EXPECTED_TRACK_FIELD_ORDER[fi]:
+			return {
+				"ok": false,
+				"error": "track_field_order_mismatch:%d:%s!=%s" % [fi, str(field_order[fi]), EXPECTED_TRACK_FIELD_ORDER[fi]],
+			}
 
 	data_version = int(root.get("data_version", 0))
 	var anims: Array = _to_arr(root.get("animations", []))
@@ -61,17 +108,23 @@ func load_animations(anim_path: String) -> Dictionary:
 		if ad.is_empty():
 			continue
 		var oid: int = int(ad.get("object_id", 0))
+		if oid <= 0:
+			continue
+		var tracks_v: Variant = ad.get("sprite_tracks", null)
+		if not (tracks_v is Array):
+			continue
 		var atype: int = int(ad.get("anim_type", 0))
 		var key: String = "%d:%d" % [oid, atype]
 		if not _by_obj_type.has(key):
 			_by_obj_type[key] = []
 		var bucket: Array = _to_arr(_by_obj_type[key])
 		bucket.append(ad)
+		_total_anim_count += 1
 	loaded = true
 	return {
 		"ok": true,
 		"data_version": data_version,
-		"anim_count": anims.size(),
+		"anim_count": _total_anim_count,
 	}
 
 
@@ -80,7 +133,18 @@ func get_animation(
 	anim_type: int,
 	catalog_loader: AssetBundleLoader = null,
 	extra_index: int = -1,
+	allow_extra_fallback: bool = true,
 ) -> Dictionary:
+	var cache_key: String = "%d:%d:%d:%d:%d" % [
+		object_id,
+		anim_type,
+		extra_index,
+		1 if allow_extra_fallback else 0,
+		catalog_loader.get_instance_id() if catalog_loader != null else 0,
+	]
+	if _query_cache.has(cache_key):
+		return _to_dict(_query_cache[cache_key])
+
 	# Pass 1: if extra_index >= 0, walk full inheritance chain for exact extra_index match first.
 	if extra_index >= 0:
 		var cur_ex: int = object_id
@@ -95,11 +159,15 @@ func get_animation(
 				for item_v: Variant in bucket_ex:
 					var item: Dictionary = _to_dict(item_v)
 					if int(item.get("extra_index", -1)) == extra_index:
+						_query_cache[cache_key] = item
 						return item
-			if catalog_loader == null or not catalog_loader.dummy_overrides.has(cur_ex):
+			var ov_ex: Dictionary = _get_dummy_override(catalog_loader, cur_ex)
+			if ov_ex.is_empty():
 				break
-			var ov_ex: Dictionary = _to_dict(catalog_loader.dummy_overrides[cur_ex])
 			cur_ex = int(ov_ex.get("parent_id", 0))
+		if not allow_extra_fallback:
+			_query_cache[cache_key] = {}
+			return {}
 
 	# Pass 2: fallback to first animation along inheritance chain.
 	var cur_id: int = object_id
@@ -112,11 +180,14 @@ func get_animation(
 		if _by_obj_type.has(key):
 			var bucket: Array = _to_arr(_by_obj_type[key])
 			if not bucket.is_empty():
-				return _to_dict(bucket[0])
-		if catalog_loader == null or not catalog_loader.dummy_overrides.has(cur_id):
+				var found_item: Dictionary = _to_dict(bucket[0])
+				_query_cache[cache_key] = found_item
+				return found_item
+		var ov: Dictionary = _get_dummy_override(catalog_loader, cur_id)
+		if ov.is_empty():
 			break
-		var ov: Dictionary = _to_dict(catalog_loader.dummy_overrides[cur_id])
 		cur_id = int(ov.get("parent_id", 0))
+	_query_cache[cache_key] = {}
 	return {}
 
 
@@ -125,4 +196,4 @@ func has_animation(object_id: int, anim_type: int, catalog_loader: AssetBundleLo
 
 
 func get_animation_count() -> int:
-	return _by_obj_type.size()
+	return _total_anim_count

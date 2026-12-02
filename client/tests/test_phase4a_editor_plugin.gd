@@ -1,9 +1,9 @@
 extends SceneTree
 ## Headless verification for Phase 4A: 3B-3.5 wrap-ups + OneLife Tools EditorPlugin dock/audit.
 
-const DockScript = preload("res://addons/onelife_tools/inspector_dock.gd")
-const AuditScript = preload("res://addons/onelife_tools/asset_audit.gd")
-const AnimLoaderScript = preload("res://scripts/assets/animation_bundle_loader.gd")
+const DockScript := preload("res://addons/onelife_tools/inspector_dock.gd")
+const AuditScript := preload("res://addons/onelife_tools/asset_audit.gd")
+const AnimLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
 
 var _catalog: String = ""
 var _bad_catalog: String = ""
@@ -63,11 +63,12 @@ func _test_wrapups() -> bool:
 	var rec: RecWS = RecWS.new()
 	main_node.set("ws_client", rec)
 	main_node.set("_is_admin", true)
+	var _r: Variant = null
 	for t: String in ["/invite lover bob", "/rel", "/soul", "/INVITE x", "/accept"]:
-		main_node.call("_on_chat_submitted", t)
+		_r = main_node.call("_on_chat_submitted", t)
 	for t: String in ["/vog", "/who"]:
-		main_node.call("_on_chat_submitted", t)
-	main_node.call("_on_chat_submitted", "hello")
+		_r = main_node.call("_on_chat_submitted", t)
+	_r = main_node.call("_on_chat_submitted", "hello")
 	var expect: Array = [
 		["say", "/invite lover bob"], ["say", "/rel"], ["say", "/soul"], ["say", "/INVITE x"], ["say", "/accept"],
 		["admin", "/vog"], ["admin", "/who"], ["say", "hello"],
@@ -76,7 +77,7 @@ func _test_wrapups() -> bool:
 		return _fail("admin chat routing mismatch: " + str(rec.sent))
 	rec.sent.clear()
 	main_node.set("_is_admin", false)
-	main_node.call("_on_chat_submitted", "/vog")
+	_r = main_node.call("_on_chat_submitted", "/vog")
 	if rec.sent != [["say", "/vog"]]:
 		return _fail("non-admin slash must be SayChat: " + str(rec.sent))
 
@@ -120,7 +121,7 @@ func _test_plugin_files() -> bool:
 func _make_dock() -> DockScript:
 	var dock: DockScript = DockScript.new()
 	root.add_child(dock)
-	dock.reload(_catalog, _anims, _root)
+	var _rel_res: Dictionary = dock.reload(_catalog, _anims, _root)
 	return dock
 
 
@@ -182,7 +183,7 @@ func _test_dock() -> bool:
 
 func _test_audit() -> bool:
 	var dock: DockScript = _make_dock()
-	dock.run_audit()
+	var _aud_res: Dictionary = dock.run_audit()
 	if dock.get_audit_error_count() != 0:
 		return _fail("good bundle should have 0 errors: " + str(dock.last_audit))
 	var stats: Dictionary = dock.last_audit["stats"]
@@ -193,7 +194,7 @@ func _test_audit() -> bool:
 	if not dock.get_report_text().contains("errors: 0"):
 		return _fail("report text missing")
 	dock.anim_paused = true
-	dock.reload(_bad_catalog, _anims, _root)
+	var _bad_rel: Dictionary = dock.reload(_bad_catalog, _anims, _root)
 	if dock.anim_paused or not dock.last_audit.is_empty() or dock.get_report_text() != "":
 		return _fail("reload did not reset anim_paused / last_audit / report")
 	var res: Dictionary = dock.run_audit()
@@ -214,7 +215,7 @@ func _test_lifecycle() -> bool:
 	for i: int in range(5):
 		var dock: DockScript = _make_dock()
 		dock.select_object(1004)
-		dock.run_audit()
+		var _life_aud: Dictionary = dock.run_audit()
 		dock.free()
 	var after: int = int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
 	if after != before:

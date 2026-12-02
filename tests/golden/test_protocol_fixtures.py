@@ -15,7 +15,9 @@ from onelife_schema.protocol import (
     encode_msg,
 )
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
+GENERATED_PROTOCOL_GD = REPO_ROOT / "client" / "scripts" / "protocol" / "generated_protocol.gd"
 
 
 def test_golden_msgpack_fixtures_match_schema_round_trip() -> None:
@@ -46,3 +48,11 @@ def test_generated_gdscript_constants_in_sync() -> None:
     assert '"auth_login"' in gd_code
     assert '"chunk_delta"' in gd_code
     assert '"social_invite"' in gd_code
+
+    assert GENERATED_PROTOCOL_GD.is_file(), f"Missing {GENERATED_PROTOCOL_GD}"
+    disk_bytes = GENERATED_PROTOCOL_GD.read_bytes()
+    expected_bytes = gd_code.encode("utf-8")
+    assert disk_bytes == expected_bytes, (
+        "client/scripts/protocol/generated_protocol.gd is out of sync with "
+        "generate_gdscript_protocol()"
+    )

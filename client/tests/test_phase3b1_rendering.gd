@@ -4,7 +4,7 @@ extends SceneTree
 ## - 12+ layer z_index == 0, 1:1 source index + Rest Pose cache, age_start/age_end filtering
 ## - Real ChunkDeltaBatch biome_quads 4-quadrant tiling, null-loader guard, facing scale preservation
 
-const LayeredObjectViewScript = preload("res://scripts/world/layered_object_view.gd")
+const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
 
 var _done: bool = false
 
@@ -128,7 +128,8 @@ func _run_tests() -> bool:
 	if not dec.ok or not (dec.value is Dictionary):
 		push_error("Failed to decode chunk_batch")
 		return false
-	wv.apply_chunk_delta(dec.value)
+	var chunk_dict: Dictionary = dec.value
+	wv.apply_chunk_delta(chunk_dict)
 	if wv._quad_nodes.size() != 4:
 		push_error("Expected 4 biome quadrant nodes, got %d" % wv._quad_nodes.size())
 		return false
@@ -137,5 +138,7 @@ func _run_tests() -> bool:
 		push_error("clear_world() did not reset quads/camera")
 		return false
 
+	wv.free()
+	lv.free()
 	print("PHASE3B1_RENDERING_OK")
 	return true

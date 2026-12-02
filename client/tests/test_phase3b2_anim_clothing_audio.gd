@@ -4,11 +4,11 @@ extends SceneTree
 ## - Dual clothing="s" -> s/s2 routing, body-part anchor sync, invis_holding filter, real v441 6-slot + OGG decode
 ## - WorldView _hydrated_chunks sound-storm prevention, play_sound_spec(":", "-1:0,100:0.5"), WAV PCM/8-bit/negative cache
 
-const LayeredObjectViewScript = preload("res://scripts/world/layered_object_view.gd")
-const EntityViewScript = preload("res://scripts/world/entity_view.gd")
-const AnimationBundleLoaderScript = preload("res://scripts/assets/animation_bundle_loader.gd")
-const LayeredAnimatorScript = preload("res://scripts/world/layered_animator.gd")
-const AudioManagerScript = preload("res://scripts/audio/audio_manager.gd")
+const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
+const EntityViewScript := preload("res://scripts/world/entity_view.gd")
+const AnimationBundleLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
+const LayeredAnimatorScript := preload("res://scripts/world/layered_animator.gd")
+const AudioManagerScript := preload("res://scripts/audio/audio_manager.gd")
 
 var _done: bool = false
 
@@ -124,7 +124,7 @@ func _run_tests() -> bool:
 	if not (wav8 is AudioStreamWAV) or (wav8 as AudioStreamWAV).data[0] != 0:
 		push_error("8-bit WAV should convert unsigned 0x80 to signed 0x00")
 		return false
-	audio.load_sound_stream(99999)
+	var _missing_snd: AudioStream = audio.load_sound_stream(99999)
 	if not audio._stream_cache.has(99999):
 		push_error("Missing sound should populate negative cache")
 		return false
@@ -179,8 +179,16 @@ func _run_tests() -> bool:
 		root.add_child(r_audio)
 		r_audio.configure(real_root, r_loader.sounds)
 		if not (r_audio.load_sound_stream(1940) is AudioStreamOggVorbis):
+			r_audio.free()
+			r_ev.free()
 			push_error("Real OGG sound 1940 failed to decode as AudioStreamOggVorbis")
 			return false
+		r_audio.free()
+		r_ev.free()
 
+	wv.free()
+	audio.free()
+	ev.free()
+	lv.free()
 	print("PHASE3B2_ANIM_CLOTHING_AUDIO_OK")
 	return true
