@@ -6,7 +6,7 @@
 
 ## 1. 核心技术栈与目录结构
 
-- **语言与包管理**：Python 3.13+（`uv` workspace monorepo，零 `os.environ` 依赖，所有配置通过 CLI 参数或 `chmod 600` 配置文件传入）+ Godot `4.3-stable`（GDScript）。
+- **语言与包管理**：Python 3.12+（`uv` workspace monorepo，零 `os.environ` 依赖，所有配置通过 CLI 参数或 `chmod 600` 配置文件传入）+ Godot `4.3-stable`（GDScript）。
 - **核心依赖库**：
   - 序列化与线格式：`msgspec`（资产与协议唯一真理源，**严禁使用 `pydantic`**）。
   - 异步网络与 HTTP/WS：`anyio`、`wsproto`、`h11`、`structlog`。

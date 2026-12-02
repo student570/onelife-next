@@ -27,6 +27,7 @@ const DEFAULTS: Dictionary = {
 	"showFps": 0,
 	"showPing": 0,
 	"showNet": 0,
+	"updateManifestUrl": "",
 }
 
 static var _values: Dictionary = {}
@@ -96,6 +97,8 @@ static func _sanitize_value(key: String, raw: Variant) -> Variant:
 			return clampi(fps, 30, 240)
 		"cursorMode":
 			return clampi(_to_int_safe(raw, int(DEFAULTS[key])), 0, 2)
+		"updateManifestUrl":
+			return str(raw).strip_edges()
 		"musicLoudness", "soundEffectsLoudness":
 			var lv: float = _to_float_safe(raw, float(DEFAULTS[key]))
 			return clampf(lv, 0.0, 1.0)
@@ -123,6 +126,11 @@ static func ensure_loaded() -> void:
 static func get_int(key: String, default_val: int = 0) -> int:
 	ensure_loaded()
 	return _to_int_safe(_values.get(key, default_val), default_val)
+
+
+static func get_string(key: String, default_val: String = "") -> String:
+	ensure_loaded()
+	return str(_values.get(key, default_val)).strip_edges()
 
 
 static func get_float(key: String, default_val: float = 0.0) -> float:

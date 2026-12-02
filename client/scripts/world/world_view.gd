@@ -11,15 +11,9 @@ const CULL_RADIUS_CHUNKS: int = 2
 const MOVE_INTERP_SPEED_TPS: float = 4.2
 const SNAP_DISTANCE_TILES: float = 4.0
 const NEAR_PRIORITY_RADIUS_SQ: int = 256
-const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
-const EntityViewScript := preload("res://scripts/world/entity_view.gd")
-const ChunkHydrationQueueScript := preload("res://scripts/world/chunk_hydration_queue.gd")
-const AnimationBundleLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
-const AudioManagerScript := preload("res://scripts/audio/audio_manager.gd")
-
 var asset_loader: AssetBundleLoader = null
-var anim_loader: AnimationBundleLoaderScript = null
-var audio_manager: AudioManagerScript = null
+var anim_loader: AnimationBundleLoader = null
+var audio_manager: AudioManager = null
 var local_entity_id: int = 0
 
 var _ground_layer: Node2D = null
@@ -44,10 +38,9 @@ var _camera_paused: bool = false
 const ZOOM_MIN: float = 0.55
 const ZOOM_MAX: float = 1.8
 var _target_zoom: float = 1.0
-var _hydration_queue: ChunkHydrationQueueScript = ChunkHydrationQueueScript.new()
+var _hydration_queue: ChunkHydrationQueue = ChunkHydrationQueue.new()
 var _last_cull_chunk: Vector2i = Vector2i.ZERO
 var _has_cull_chunk: bool = false
-
 
 func _ready() -> void:
 	y_sort_enabled = true
@@ -57,7 +50,6 @@ func _ready() -> void:
 	_camera.position_smoothing_enabled = true
 	_camera.position_smoothing_speed = 10.0
 	add_child(_camera)
-
 
 func _ensure_layers() -> void:
 	y_sort_enabled = true
@@ -78,7 +70,6 @@ func _ensure_layers() -> void:
 		_entity_layer.z_index = 0
 		_entity_layer.y_sort_enabled = true
 		add_child(_entity_layer)
-
 
 func clear_world() -> void:
 	for qn_v: Variant in _quad_nodes.values():
@@ -130,20 +121,17 @@ func clear_world() -> void:
 		_camera.zoom = Vector2.ONE
 		_camera.reset_smoothing()
 
-
 func _to_dict(v: Variant) -> Dictionary:
 	if v is Dictionary:
 		var d: Dictionary = v
 		return d
 	return {}
 
-
 func _to_arr(v: Variant) -> Array:
 	if v is Array:
 		var a: Array = v
 		return a
 	return []
-
 
 func apply_chunk_delta(msg: Dictionary) -> void:
 	_ensure_layers()
@@ -181,7 +169,7 @@ func apply_chunk_delta(msg: Dictionary) -> void:
 		var floor_id: int = int(td.get("floor_id", 0))
 		var tile_hydrated: bool = is_hydrated
 		if not has_chunk_key:
-			var derived_ck: Vector2i = ChunkHydrationQueueScript.tile_to_chunk(coord, CHUNK_SIZE)
+			var derived_ck: Vector2i = ChunkHydrationQueue.tile_to_chunk(coord, CHUNK_SIZE)
 			tile_hydrated = _hydrated_chunks.has(derived_ck)
 			derived_chunks[derived_ck] = true
 		if sync_apply:
@@ -200,7 +188,6 @@ func apply_chunk_delta(msg: Dictionary) -> void:
 		for dck_v: Variant in derived_chunks.keys():
 			var dck: Vector2i = dck_v
 			_hydrated_chunks[dck] = true
-
 
 func apply_entity_delta(msg: Dictionary) -> void:
 	_ensure_layers()
@@ -225,8 +212,8 @@ func apply_entity_delta(msg: Dictionary) -> void:
 					node.queue_free()
 			var _en: bool = _entity_nodes.erase(rid)
 	if local_entity_id > 0 and _entities.has(local_entity_id):
-		var local_tile: Vector2i = get_local_tile_pos()
-		var p_chunk: Vector2i = ChunkHydrationQueueScript.tile_to_chunk(local_tile, CHUNK_SIZE)
+		var cull_tile: Vector2i = Vector2i(roundi(_vog_pos.x / TILE_SIZE), roundi(-_vog_pos.y / TILE_SIZE)) if _vog_enabled else get_local_tile_pos()
+		var p_chunk: Vector2i = ChunkHydrationQueue.tile_to_chunk(cull_tile, CHUNK_SIZE)
 		if not _has_cull_chunk or p_chunk != _last_cull_chunk:
 			_has_cull_chunk = true
 			_last_cull_chunk = p_chunk
@@ -236,21 +223,17 @@ func apply_entity_delta(msg: Dictionary) -> void:
 				_tile_contained_cache
 			)
 
-
 func get_local_tile_pos() -> Vector2i:
 	if not _entities.has(local_entity_id):
 		return Vector2i.ZERO
 	var ed: Dictionary = _to_dict(_entities[local_entity_id])
 	return Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
 
-
 func get_tile_data(tile: Vector2i) -> Dictionary:
 	return _to_dict(_tiles.get(tile, {}))
 
-
 func get_local_entity_data() -> Dictionary:
 	return _to_dict(_entities.get(local_entity_id, {}))
-
 
 func get_pickupable_baby_at_tile(tile: Vector2i) -> int:
 	var best_eid: int = 0
@@ -265,7 +248,6 @@ func get_pickupable_baby_at_tile(tile: Vector2i) -> int:
 			if best_eid == 0 or eid < best_eid:
 				best_eid = eid
 	return best_eid
-
 
 func get_other_entity_at_tile(tile: Vector2i) -> int:
 	var best_eid: int = 0
@@ -284,7 +266,6 @@ func get_other_entity_at_tile(tile: Vector2i) -> int:
 			best_prio = prio
 			best_eid = eid
 	return best_eid
-
 
 func get_hover_summary(screen_pos: Vector2) -> String:
 	var tile: Vector2i = screen_to_tile(screen_pos)
@@ -320,11 +301,9 @@ func get_hover_summary(screen_pos: Vector2) -> String:
 			return "%s (#%d)%s @(%d,%d)" % [oname, oid, extra, tile.x, tile.y]
 	return ""
 
-
 func screen_to_tile(screen_pos: Vector2) -> Vector2i:
 	var world_pos: Vector2 = get_canvas_transform().affine_inverse() * screen_pos
 	return Vector2i(roundi(world_pos.x / TILE_SIZE), roundi(-world_pos.y / TILE_SIZE))
-
 
 func set_vog_state(msg: Dictionary) -> void:
 	_vog_enabled = bool(msg.get("enabled", false))
@@ -341,15 +320,12 @@ func set_vog_state(msg: Dictionary) -> void:
 					_camera.position = local_node.position
 					_camera.reset_smoothing()
 
-
 func toggle_camera_pause() -> bool:
 	_camera_paused = not _camera_paused
 	return _camera_paused
 
-
 func adjust_zoom(delta_step: float) -> void:
 	_target_zoom = clampf(_target_zoom + delta_step, ZOOM_MIN, ZOOM_MAX)
-
 
 func pan_vog(dir: Vector2i, delta: float) -> void:
 	if not _vog_enabled or dir == Vector2i.ZERO:
@@ -359,17 +335,15 @@ func pan_vog(dir: Vector2i, delta: float) -> void:
 	if _camera != null and is_instance_valid(_camera):
 		_camera.position = _vog_pos
 
-
 func show_entity_chat_bubble(msg: Dictionary) -> void:
 	var eid: int = int(msg.get("speaker_entity_id", 0))
 	if eid <= 0 or not _entity_nodes.has(eid):
 		return
 	var n_v: Variant = _entity_nodes[eid]
-	if n_v is EntityViewScript:
-		var ev: EntityViewScript = n_v
+	if n_v is EntityView:
+		var ev: EntityView = n_v
 		if is_instance_valid(ev):
 			ev.show_chat_bubble(str(msg.get("text", "")), bool(msg.get("is_curse", false)))
-
 
 func _process(delta: float) -> void:
 	var batch: Array[Dictionary] = _hydration_queue.pop_batch(HYDRATE_TILES_PER_FRAME)
@@ -387,8 +361,8 @@ func _process(delta: float) -> void:
 			continue
 		var ed: Dictionary = _to_dict(_entities[eid])
 		var n_v: Variant = _entity_nodes[eid]
-		if n_v is EntityViewScript:
-			var ev: EntityViewScript = n_v
+		if n_v is EntityView:
+			var ev: EntityView = n_v
 			if not is_instance_valid(ev):
 				continue
 			var target_pos: Vector2 = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * TILE_SIZE
@@ -419,7 +393,6 @@ func _process(delta: float) -> void:
 				if is_instance_valid(local_node):
 					_camera.position = local_node.position
 
-
 func _compute_entity_interp_mult(ed: Dictionary, dist_px: float) -> float:
 	var age: float = float(ed.get("age", 20.0))
 	var mult: float = 1.0
@@ -435,7 +408,6 @@ func _compute_entity_interp_mult(ed: Dictionary, dist_px: float) -> float:
 	if dist_tiles > 1.25:
 		mult *= clampf(1.0 + (dist_tiles - 1.25) * 0.6, 1.0, 2.5)
 	return mult
-
 
 func _refresh_ground_quad(quad_key: Vector2i, qx: int, qy: int, biome_id: int) -> void:
 	if asset_loader == null:
@@ -470,7 +442,6 @@ func _refresh_ground_quad(quad_key: Vector2i, qx: int, qy: int, biome_id: int) -
 			var px_y: float = 128.0 if sz.y >= 256.0 else sz.y
 			sp.region_rect = Rect2(0.0, 0.0, px_x * float(QUAD_SIZE), px_y * float(QUAD_SIZE))
 			sp.scale = Vector2(TILE_SIZE / px_x, TILE_SIZE / px_y)
-
 
 func _refresh_ground_visual(coord: Vector2i, biome_id: int) -> void:
 	if asset_loader == null:
@@ -521,7 +492,6 @@ func _refresh_ground_visual(coord: Vector2i, biome_id: int) -> void:
 				sp.region_enabled = false
 				sp.scale = Vector2(TILE_SIZE / sz.x, TILE_SIZE / sz.y)
 
-
 func _refresh_floor_visual(coord: Vector2i, floor_id: int) -> void:
 	if floor_id <= 0:
 		if _floor_nodes.has(coord):
@@ -532,27 +502,26 @@ func _refresh_floor_visual(coord: Vector2i, floor_id: int) -> void:
 					old_node.queue_free()
 			var _ef: bool = _floor_nodes.erase(coord)
 		return
-	var fview: LayeredObjectViewScript = null
-	if _floor_nodes.has(coord) and _floor_nodes[coord] is LayeredObjectViewScript:
-		var existing: LayeredObjectViewScript = _floor_nodes[coord]
+	var fview: LayeredObjectView = null
+	if _floor_nodes.has(coord) and _floor_nodes[coord] is LayeredObjectView:
+		var existing: LayeredObjectView = _floor_nodes[coord]
 		if is_instance_valid(existing):
 			fview = existing
 	if fview == null:
-		fview = LayeredObjectViewScript.new()
+		fview = LayeredObjectView.new()
 		fview.position = Vector2(float(coord.x), -float(coord.y)) * TILE_SIZE
 		fview.z_index = 1
 		_ground_layer.add_child(fview)
 		_floor_nodes[coord] = fview
 	fview.set_object(floor_id, asset_loader)
 
-
 func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) -> void:
 	if oid <= 0:
 		var prev_removed_oid: int = 0
 		if _tile_nodes.has(coord):
 			var old_v: Variant = _tile_nodes[coord]
-			if old_v is LayeredObjectViewScript:
-				var old_lv: LayeredObjectViewScript = old_v
+			if old_v is LayeredObjectView:
+				var old_lv: LayeredObjectView = old_v
 				if is_instance_valid(old_lv):
 					prev_removed_oid = old_lv.object_id
 					old_lv.queue_free()
@@ -569,16 +538,16 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 				var _played: bool = audio_manager.play_sound_spec_at(ds, coord, get_local_tile_pos())
 		return
 
-	var view: LayeredObjectViewScript = null
+	var view: LayeredObjectView = null
 	var created_view: bool = false
 	if _tile_nodes.has(coord):
 		var v_v: Variant = _tile_nodes[coord]
-		if v_v is LayeredObjectViewScript:
-			var existing: LayeredObjectViewScript = v_v
+		if v_v is LayeredObjectView:
+			var existing: LayeredObjectView = v_v
 			if is_instance_valid(existing):
 				view = existing
 	if view == null:
-		view = LayeredObjectViewScript.new()
+		view = LayeredObjectView.new()
 		view.position = Vector2(float(coord.x), -float(coord.y)) * TILE_SIZE
 		_tile_layer.add_child(view)
 		_tile_nodes[coord] = view
@@ -634,13 +603,13 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 			view.add_child(cont_root)
 			for ci: int in range(norm_cont.size()):
 				var coid: int = norm_cont[ci]
-				var cv: LayeredObjectViewScript = LayeredObjectViewScript.new()
+				var cv: LayeredObjectView = LayeredObjectView.new()
 				if ci < odef_slots.size() and odef_slots[ci] is Dictionary:
 					var slot_d: Dictionary = odef_slots[ci]
 					cv.position = Vector2(
 						float(slot_d.get("x", 0.0)),
 						-float(slot_d.get("y", 0.0))
-					) * LayeredObjectViewScript.LAYER_SCALE
+					) * LayeredObjectView.LAYER_SCALE
 					cv.scale = Vector2(0.75, 0.75)
 					if bool(slot_d.get("vertical", false)) and asset_loader != null:
 						var cdef: Dictionary = asset_loader.resolve_object(coid)
@@ -667,22 +636,21 @@ func _refresh_tile_visual(coord: Vector2i, oid: int, is_hydrated: bool = false) 
 			if cs != "":
 				var _p2: bool = audio_manager.play_sound_spec_at(cs, coord, listener_pos)
 
-
 func _refresh_entity_visual(eid: int, ed: Dictionary) -> void:
-	var ev: EntityViewScript = null
+	var ev: EntityView = null
 	var was_hydrated: bool = false
 	var prev_held_id: int = 0
 	if _entity_nodes.has(eid):
 		var r_v: Variant = _entity_nodes[eid]
-		if r_v is EntityViewScript:
-			var existing: EntityViewScript = r_v
+		if r_v is EntityView:
+			var existing: EntityView = r_v
 			if is_instance_valid(existing):
 				ev = existing
 				was_hydrated = true
 				if is_instance_valid(ev.held_view):
 					prev_held_id = ev.held_view.object_id
 	if ev == null:
-		ev = EntityViewScript.new()
+		ev = EntityView.new()
 		ev.entity_id = eid
 		ev.position = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * TILE_SIZE
 		_entity_layer.add_child(ev)
@@ -713,7 +681,6 @@ func _refresh_entity_visual(eid: int, ed: Dictionary) -> void:
 		var us: String = str(hdef.get("using_sound", ""))
 		if us != "":
 			var _pu: bool = audio_manager.play_sound_spec_at(us, cur_step_tile, get_local_tile_pos())
-
 
 func is_tile_walkable(tile: Vector2i) -> bool:
 	if asset_loader == null:
@@ -748,12 +715,11 @@ func is_tile_walkable(tile: Vector2i) -> bool:
 					return false
 	return true
 
-
 func play_local_action_feedback(action: String, held_oid: int = 0) -> void:
 	if _entity_nodes.has(local_entity_id):
 		var ev_v: Variant = _entity_nodes[local_entity_id]
-		if ev_v is EntityViewScript:
-			var ev: EntityViewScript = ev_v
+		if ev_v is EntityView:
+			var ev: EntityView = ev_v
 			if is_instance_valid(ev):
 				if action == "eat" or action == "feed":
 					ev.trigger_action_anim(4, 0.5)

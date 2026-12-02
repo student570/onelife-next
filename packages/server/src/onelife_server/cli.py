@@ -47,7 +47,7 @@ def _resolve_admin_token(
         return token
     if admin_token is not None:
         return admin_token
-    return os.environ.get("ONELIFE_ADMIN_TOKEN", "").strip()
+    return ""
 
 
 def main(argv: list[str] | None = None) -> int:

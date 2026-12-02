@@ -5,8 +5,6 @@ extends SceneTree
 ## - SocialPanel (null soul_id, decline, countdown expiry, offline unrel), DeathModal + session reset
 ## - AuthResult soul_id + birth_x/y delta, multi-age anchor rebuild, and Live WS E2E payload assertions
 
-const EntityViewScript := preload("res://scripts/world/entity_view.gd")
-
 var _mode_live: bool = false
 var _ws: WSClient = null
 var _port: int = 0
@@ -18,7 +16,6 @@ var _saw_vog_ok: bool = false
 var _sent_cmds: bool = false
 var _failed: String = ""
 var _done_ui: bool = false
-
 
 func _init() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
@@ -47,7 +44,6 @@ func _init() -> void:
 		_start_ms = Time.get_ticks_msec()
 		var _conn_ok: int = _ws.connect_to_server("ws://127.0.0.1:%d" % _port, "admin@test.local", "ADMIN_KEY_123", 441)
 
-
 func _on_live_welcome(_msg: Dictionary) -> void:
 	if not _sent_cmds:
 		_sent_cmds = true
@@ -55,14 +51,12 @@ func _on_live_welcome(_msg: Dictionary) -> void:
 		var _s2: bool = _ws.send_social_cmd("rel")
 		var _s3: bool = _ws.send_admin_cmd("/vog")
 
-
 func _finish_live(code: int) -> void:
 	if _ws != null and is_instance_valid(_ws):
 		_ws.disconnect_from_server()
 		_ws.free()
 		_ws = null
 	quit(code)
-
 
 func _process(_delta: float) -> bool:
 	if _mode_live:
@@ -88,14 +82,13 @@ func _process(_delta: float) -> bool:
 	quit(0 if ok else 1)
 	return true
 
-
 func _run_ui_tests() -> bool:
 	# 1. Protocol bounds
 	if ProtocolCodec.make_social_cmd("a".repeat(33), "", "").ok or ProtocolCodec.make_social_cmd("invite", "lover", "x".repeat(129)).ok:
 		push_error("make_social_cmd bounds check failed")
 		return false
 
-	var packed: PackedScene = load("res://scenes/main.tscn")
+	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
 	var main_node: Node = packed.instantiate()
 	root.add_child(main_node)
 	var hud: HudPanel = main_node.get("hud")
@@ -210,7 +203,7 @@ func _run_ui_tests() -> bool:
 			{"sprite_id": 502, "x": 0.0, "y": 50.0, "age_start": 10.0, "age_end": 60.0},
 		],
 	}
-	var ev_age: EntityViewScript = EntityViewScript.new()
+	var ev_age: EntityView = EntityView.new()
 	root.add_child(ev_age)
 	ev_age.update_from_delta({"object_id": 900, "age": 5.0, "facing": 1}, hud.asset_loader)
 	var idx_child: int = int(ev_age._anchor_indices.get("h", -1))

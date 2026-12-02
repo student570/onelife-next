@@ -2,7 +2,6 @@ class_name AdminPanel
 extends PanelContainer
 ## Admin-only console panel (F1 toggle) using safe push_color/add_text (no BBCode).
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
 const MAX_LOG_LINES: int = 200
 const MAX_HISTORY: int = 50
 const DANGEROUS_CMDS: Array[String] = ["/ban", "/kill", "/kick", "/wipe"]
@@ -17,7 +16,6 @@ var _history: Array[String] = []
 var _history_idx: int = 0
 var _draft_text: String = ""
 
-
 func _init() -> void:
 	anchor_left = 0.5
 	anchor_right = 0.5
@@ -28,17 +26,17 @@ func _init() -> void:
 	offset_top = -130.0
 	offset_bottom = 130.0
 	visible = false
-	add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
+	add_theme_stylebox_override("panel", UiTheme.make_panel_style())
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	add_child(vbox)
 
 	var hdr: HBoxContainer = HBoxContainer.new()
 	vbox.add_child(hdr)
-	var title: Label = UiThemeScript.make_label("管理员控制台 [F1]", UiThemeScript.COLOR_AMBER, 16)
+	var title: Label = UiTheme.make_label("管理员控制台 [F1]", UiTheme.COLOR_AMBER, 16)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
-	var close_btn: Button = UiThemeScript.make_button("X")
+	var close_btn: Button = UiTheme.make_button("X")
 	var _ce: int = close_btn.pressed.connect(func() -> void: set_panel_visible(false))
 	hdr.add_child(close_btn)
 
@@ -58,10 +56,9 @@ func _init() -> void:
 	_ce = _input.text_submitted.connect(_on_submit)
 	_ce = _input.gui_input.connect(_on_input_gui_input)
 	hbox.add_child(_input)
-	var run_btn: Button = UiThemeScript.make_button("执行")
+	var run_btn: Button = UiTheme.make_button("执行")
 	_ce = run_btn.pressed.connect(func() -> void: _on_submit(_input.text))
 	hbox.add_child(run_btn)
-
 
 func _on_input_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -82,7 +79,6 @@ func _on_input_gui_input(event: InputEvent) -> void:
 				_input.caret_column = _input.text.length()
 			_input.accept_event()
 
-
 func set_admin_enabled(enabled: bool) -> void:
 	_is_admin = enabled
 	if not enabled:
@@ -90,7 +86,6 @@ func set_admin_enabled(enabled: bool) -> void:
 		visible = false
 		if _input != null:
 			_input.release_focus()
-
 
 func set_panel_visible(open: bool) -> void:
 	if open and not _is_admin:
@@ -104,20 +99,17 @@ func set_panel_visible(open: bool) -> void:
 		else:
 			_input.release_focus()
 
-
 func toggle_panel() -> void:
 	if _is_admin:
 		set_panel_visible(not visible)
 	elif visible:
 		set_panel_visible(false)
 
-
 func _is_dangerous_cmd(cmd: String) -> bool:
 	var parts: PackedStringArray = cmd.split(" ", false)
 	if parts.is_empty():
 		return false
 	return DANGEROUS_CMDS.has(parts[0].to_lower())
-
 
 func _append_log_line(txt: String, color: Color) -> void:
 	if _log == null:
@@ -130,7 +122,6 @@ func _append_log_line(txt: String, color: Color) -> void:
 	while _log.get_paragraph_count() > MAX_LOG_LINES:
 		if not _log.remove_paragraph(0):
 			break
-
 
 func _on_submit(raw: String) -> void:
 	if not _is_admin:
@@ -149,7 +140,7 @@ func _on_submit(raw: String) -> void:
 	if _is_dangerous_cmd(cmd):
 		if _pending_confirm_cmd != cmd:
 			_pending_confirm_cmd = cmd
-			_append_log_line("[警告] 高危命令，请再次回车确认执行: %s" % cmd, UiThemeScript.COLOR_AMBER)
+			_append_log_line("[警告] 高危命令，请再次回车确认执行: %s" % cmd, UiTheme.COLOR_AMBER)
 			_input.text = cmd
 			_input.caret_column = cmd.length()
 			return
@@ -166,19 +157,16 @@ func _on_submit(raw: String) -> void:
 	_input.text = ""
 	_input.release_focus()
 
-
 func append_response(msg: Dictionary) -> void:
 	var ok: bool = bool(msg.get("ok", false))
 	var txt: String = str(msg.get("text", ""))
-	var color: Color = UiThemeScript.COLOR_MINT if ok else UiThemeScript.COLOR_CRIMSON
+	var color: Color = UiTheme.COLOR_MINT if ok else UiTheme.COLOR_CRIMSON
 	_append_log_line(txt, color)
-
 
 func clear_log() -> void:
 	_pending_confirm_cmd = ""
 	if _log != null:
 		_log.clear()
-
 
 func reset() -> void:
 	clear_log()
@@ -189,7 +177,6 @@ func reset() -> void:
 		_input.text = ""
 		_input.release_focus()
 	set_admin_enabled(false)
-
 
 func get_log_text() -> String:
 	return _log.get_parsed_text() if _log != null else ""

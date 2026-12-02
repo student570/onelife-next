@@ -2,15 +2,6 @@ class_name HudPanel
 extends CanvasLayer
 ## Complete 002.md/003.md walnut + warm amber HUD hosting stats, lineage, login, and modular panels.
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
-const ChatPanelScript := preload("res://scripts/ui/chat_panel.gd")
-const SocialPanelScript := preload("res://scripts/ui/social_panel.gd")
-const DeathModalScript := preload("res://scripts/ui/death_modal.gd")
-const AdminPanelScript := preload("res://scripts/ui/admin_panel.gd")
-const RecipePanelScript := preload("res://scripts/ui/recipe_panel.gd")
-const SettingsPageScript := preload("res://scripts/ui/settings_page.gd")
-const SettingsScript := preload("res://scripts/settings.gd")
-
 const Z_BACKDROP: int = 25
 const Z_PANEL: int = 30
 const Z_LOGIN: int = 35
@@ -35,12 +26,13 @@ signal cancel_login_requested
 signal quit_game_requested
 
 var asset_loader: AssetBundleLoader = null
-var chat_panel: ChatPanelScript = null
-var social_panel: SocialPanelScript = null
-var death_modal: DeathModalScript = null
-var admin_panel: AdminPanelScript = null
-var recipe_panel: RecipePanelScript = null
-var settings_page: SettingsPageScript = null
+var chat_panel: ChatPanel = null
+var social_panel: SocialPanel = null
+var death_modal: DeathModal = null
+var update_modal: UpdateModal = null
+var admin_panel: AdminPanel = null
+var recipe_panel: RecipePanel = null
+var settings_page: SettingsPage = null
 
 var _hud_corners: Array[Control] = []
 var _login_box: PanelContainer = null
@@ -102,9 +94,8 @@ var _is_cursed: bool = false
 var _is_dying: bool = false
 var _is_bleeding: bool = false
 
-
 func _ready() -> void:
-	var shared_theme: Theme = UiThemeScript.get_theme()
+	var shared_theme: Theme = UiTheme.get_theme()
 
 	# 1. Top-Left: compact character, age, lineage, held & clothing card
 	var tl_box: PanelContainer = PanelContainer.new()
@@ -112,29 +103,29 @@ func _ready() -> void:
 	tl_box.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	tl_box.offset_left = 12.0
 	tl_box.offset_top = 12.0
-	tl_box.offset_right = 470.0
+	tl_box.offset_right = 420.0
 	tl_box.offset_bottom = 86.0
-	tl_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	tl_box.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT_SOFT))
 	add_child(tl_box)
 	_hud_corners.append(tl_box)
 	var tl_v: VBoxContainer = VBoxContainer.new()
 	tl_box.add_child(tl_v)
-	_status_label = UiThemeScript.make_label("OneLife-Next | 未连接", UiThemeScript.COLOR_CREAM, 13)
+	_status_label = UiTheme.make_label("OneLife-Next | 未连接", UiTheme.COLOR_CREAM, 13)
 	_status_label.clip_text = true
 	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	tl_v.add_child(_status_label)
-	_lineage_label = UiThemeScript.make_label("谱系: 未进入世界", UiThemeScript.COLOR_AMBER, 12)
+	_lineage_label = UiTheme.make_label("谱系: 未进入世界", UiTheme.COLOR_AMBER, 12)
 	_lineage_label.clip_text = true
 	_lineage_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	tl_v.add_child(_lineage_label)
 	var tl_inv: HBoxContainer = HBoxContainer.new()
 	tl_v.add_child(tl_inv)
-	_held_lbl = UiThemeScript.make_label("手持: 空", UiThemeScript.COLOR_CREAM, 12)
+	_held_lbl = UiTheme.make_label("手持: 空", UiTheme.COLOR_CREAM, 12)
 	_held_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_held_lbl.clip_text = true
 	_held_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	tl_inv.add_child(_held_lbl)
-	_equip_lbl = UiThemeScript.make_label("衣物: 0/6", UiThemeScript.COLOR_CREAM, 12)
+	_equip_lbl = UiTheme.make_label("衣物: 0/6", UiTheme.COLOR_CREAM, 12)
 	tl_inv.add_child(_equip_lbl)
 
 	# 2. Top-Right: compact menu/panel toggles + VoG indicator
@@ -143,38 +134,39 @@ func _ready() -> void:
 	_tr_v = tr_v
 	tr_v.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	tr_v.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	tr_v.offset_left = -520.0
+	tr_v.offset_left = -460.0
 	tr_v.offset_right = -12.0
 	tr_v.offset_top = 12.0
 	tr_v.offset_bottom = 68.0
+	tr_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(tr_v)
 	var tr_row: HBoxContainer = HBoxContainer.new()
 	tr_row.alignment = BoxContainer.ALIGNMENT_END
-	tr_row.mouse_filter = Control.MOUSE_FILTER_STOP
+	tr_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tr_v.add_child(tr_row)
-	_mute_btn = UiThemeScript.make_button("静音")
+	_mute_btn = UiTheme.make_button("静音")
 	var _ce: int = _mute_btn.pressed.connect(_on_mute_pressed)
 	tr_row.add_child(_mute_btn)
-	_social_btn = UiThemeScript.make_button("社交 [R]")
+	_social_btn = UiTheme.make_button("社交 [R]")
 	_social_btn.visible = false
 	_ce = _social_btn.pressed.connect(func() -> void: toggle_exclusive_panel("social"))
 	tr_row.add_child(_social_btn)
-	_recipe_btn = UiThemeScript.make_button("配方 [T]")
+	_recipe_btn = UiTheme.make_button("配方 [T]")
 	_recipe_btn.visible = false
 	_ce = _recipe_btn.pressed.connect(func() -> void: toggle_exclusive_panel("recipe"))
 	tr_row.add_child(_recipe_btn)
-	_admin_btn = UiThemeScript.make_button("管理 [F1]")
+	_admin_btn = UiTheme.make_button("管理 [F1]")
 	_admin_btn.visible = false
 	_ce = _admin_btn.pressed.connect(func() -> void: toggle_exclusive_panel("admin"))
 	tr_row.add_child(_admin_btn)
-	var set_btn: Button = UiThemeScript.make_button("菜单 [ESC]")
+	var set_btn: Button = UiTheme.make_button("菜单 [ESC]")
 	_ce = set_btn.pressed.connect(func() -> void: open_settings_modal())
 	tr_row.add_child(set_btn)
-	_vog_banner = UiThemeScript.make_label("", UiThemeScript.COLOR_GOLD, 13)
+	_vog_banner = UiTheme.make_label("", UiTheme.COLOR_GOLD, 13)
 	_vog_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_vog_banner.visible = false
 	tr_v.add_child(_vog_banner)
-	_debug_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_MINT, 12)
+	_debug_lbl = UiTheme.make_label("", UiTheme.COLOR_MINT, 12)
 	_debug_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_debug_lbl.visible = false
 	tr_v.add_child(_debug_lbl)
@@ -187,7 +179,7 @@ func _ready() -> void:
 	bl_box.offset_right = 348.0
 	bl_box.offset_top = -102.0
 	bl_box.offset_bottom = -12.0
-	bl_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	bl_box.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT_SOFT))
 	add_child(bl_box)
 	_hud_corners.append(bl_box)
 	var bl_v: VBoxContainer = VBoxContainer.new()
@@ -214,11 +206,11 @@ func _ready() -> void:
 	_yum_bar.show_percentage = false
 	_yum_bar.max_value = 20.0
 	_yum_bar.value = 0.0
-	_yum_bar.modulate = UiThemeScript.COLOR_GOLD
+	_yum_bar.modulate = UiTheme.COLOR_GOLD
 	food_row.add_child(_yum_bar)
-	_food_lbl = UiThemeScript.make_label("饱食: 0/20 | +0", UiThemeScript.COLOR_CREAM, 12)
+	_food_lbl = UiTheme.make_label("饱食: 0/20 | +0", UiTheme.COLOR_CREAM, 12)
 	bl_v.add_child(_food_lbl)
-	_craving_lbl = UiThemeScript.make_label("渴望: 无", UiThemeScript.COLOR_GOLD, 12)
+	_craving_lbl = UiTheme.make_label("渴望: 无", UiTheme.COLOR_GOLD, 12)
 	_craving_lbl.clip_text = true
 	_craving_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	bl_v.add_child(_craving_lbl)
@@ -236,11 +228,11 @@ func _ready() -> void:
 	bc_v.offset_bottom = -10.0
 	bc_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bc_v)
-	_tooltip_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_GOLD, 14)
+	_tooltip_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 14)
 	_tooltip_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_tooltip_lbl.visible = false
 	bc_v.add_child(_tooltip_lbl)
-	_last_ate_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_CREAM, 12)
+	_last_ate_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 12)
 	_last_ate_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_last_ate_lbl.visible = false
 	bc_v.add_child(_last_ate_lbl)
@@ -253,19 +245,19 @@ func _ready() -> void:
 	br_box.offset_right = -12.0
 	br_box.offset_top = -96.0
 	br_box.offset_bottom = -12.0
-	br_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	br_box.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT_SOFT))
 	add_child(br_box)
 	var br_v: VBoxContainer = VBoxContainer.new()
 	br_box.add_child(br_v)
-	_temp_lbl = UiThemeScript.make_label("体温: 适温 (0.50)", UiThemeScript.COLOR_CREAM, 13)
+	_temp_lbl = UiTheme.make_label("体温: 适温 (0.50)", UiTheme.COLOR_CREAM, 13)
 	_temp_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	br_v.add_child(_temp_lbl)
-	_home_lbl = UiThemeScript.make_label("归巢: 无", UiThemeScript.COLOR_AMBER, 12)
+	_home_lbl = UiTheme.make_label("归巢: 无", UiTheme.COLOR_AMBER, 12)
 	_home_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_home_lbl.clip_text = true
 	_home_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	br_v.add_child(_home_lbl)
-	_curse_lbl = UiThemeScript.make_label("状态: 正常", UiThemeScript.COLOR_MINT, 12)
+	_curse_lbl = UiTheme.make_label("状态: 正常", UiTheme.COLOR_MINT, 12)
 	_curse_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	br_v.add_child(_curse_lbl)
 	_hud_corners.append(br_box)
@@ -280,15 +272,15 @@ func _ready() -> void:
 	_hint_panel.offset_top = 92.0
 	_hint_panel.offset_bottom = 124.0
 	_hint_panel.visible = false
-	_hint_panel.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	_hint_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT_SOFT))
 	add_child(_hint_panel)
-	_hint_lbl = UiThemeScript.make_label(HINTS[0], UiThemeScript.COLOR_CREAM, 12)
+	_hint_lbl = UiTheme.make_label(HINTS[0], UiTheme.COLOR_CREAM, 12)
 	_hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint_lbl.clip_text = true
 	_hint_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_hint_panel.add_child(_hint_lbl)
 
-	chat_panel = ChatPanelScript.new()
+	chat_panel = ChatPanel.new()
 	chat_panel.theme = shared_theme
 	chat_panel.visible = false
 	add_child(chat_panel)
@@ -301,33 +293,39 @@ func _ready() -> void:
 	_modal_backdrop.z_index = Z_BACKDROP
 	add_child(_modal_backdrop)
 
-	social_panel = SocialPanelScript.new()
+	social_panel = SocialPanel.new()
 	social_panel.theme = shared_theme
 	social_panel.z_index = Z_PANEL
 	_ce = social_panel.panel_toggled.connect(func(_is_open: bool) -> void: _update_modal_backdrop())
 	add_child(social_panel)
 
-	admin_panel = AdminPanelScript.new()
+	admin_panel = AdminPanel.new()
 	admin_panel.theme = shared_theme
 	admin_panel.z_index = Z_PANEL
 	_ce = admin_panel.visibility_changed.connect(_update_modal_backdrop)
 	add_child(admin_panel)
 
-	recipe_panel = RecipePanelScript.new()
+	recipe_panel = RecipePanel.new()
 	recipe_panel.theme = shared_theme
 	recipe_panel.asset_loader = asset_loader
 	recipe_panel.z_index = Z_PANEL
 	_ce = recipe_panel.panel_toggled.connect(func(_is_open: bool) -> void: _update_modal_backdrop())
 	add_child(recipe_panel)
 
-	death_modal = DeathModalScript.new()
+	death_modal = DeathModal.new()
 	death_modal.theme = shared_theme
 	death_modal.z_index = Z_DEATH
 	_ce = death_modal.visibility_changed.connect(_update_modal_backdrop)
 	_ce = death_modal.return_to_login_requested.connect(func() -> void: show_login_panel("已返回登录"))
 	add_child(death_modal)
 
-	settings_page = SettingsPageScript.new()
+	update_modal = UpdateModal.new()
+	update_modal.theme = shared_theme
+	update_modal.z_index = Z_DEATH + 10
+	_ce = update_modal.visibility_changed.connect(_update_modal_backdrop)
+	add_child(update_modal)
+
+	settings_page = SettingsPage.new()
 	settings_page.theme = shared_theme
 	settings_page.z_index = Z_SETTINGS
 	_ce = settings_page.visibility_changed.connect(_update_modal_backdrop)
@@ -338,16 +336,15 @@ func _ready() -> void:
 	add_child(settings_page)
 
 	_build_login_box(shared_theme)
-	SettingsScript.ensure_loaded()
-	_muted = SettingsScript.get_int("soundEffectsOff", 0) == 1
+	ClientSettings.ensure_loaded()
+	_muted = ClientSettings.get_int("soundEffectsOff", 0) == 1
 	if _mute_btn != null:
 		_mute_btn.text = "取消静音" if _muted else "静音"
-	_show_fps = SettingsScript.get_int("showFps", 0) == 1
-	_show_ping = SettingsScript.get_int("showPing", 0) == 1
-	_show_net = SettingsScript.get_int("showNet", 0) == 1
+	_show_fps = ClientSettings.get_int("showFps", 0) == 1
+	_show_ping = ClientSettings.get_int("showPing", 0) == 1
+	_show_net = ClientSettings.get_int("showNet", 0) == 1
 	refresh_debug_overlay(true)
 	apply_settings_visibility()
-
 
 func _build_login_box(shared_theme: Theme) -> void:
 	_login_box = PanelContainer.new()
@@ -360,36 +357,36 @@ func _build_login_box(shared_theme: Theme) -> void:
 	_login_box.grow_vertical = Control.GROW_DIRECTION_BOTH
 	_login_box.custom_minimum_size = Vector2(440.0, 0.0)
 	_login_box.z_index = Z_LOGIN
-	_login_box.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
+	_login_box.add_theme_stylebox_override("panel", UiTheme.make_panel_style())
 	var _ce_lb: int = _login_box.visibility_changed.connect(_update_modal_backdrop)
 	add_child(_login_box)
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	_login_box.add_child(vbox)
-	vbox.add_child(UiThemeScript.make_label("连接 OneLife-Next 服务端", UiThemeScript.COLOR_AMBER, 17))
+	vbox.add_child(UiTheme.make_label("连接 OneLife-Next 服务端", UiTheme.COLOR_AMBER, 17))
 
-	vbox.add_child(UiThemeScript.make_label("服务器地址 (WebSocket URL)", UiThemeScript.COLOR_MUTED, 12))
+	vbox.add_child(UiTheme.make_label("服务器地址 (WebSocket URL)", UiTheme.COLOR_MUTED, 12))
 	_url_edit = LineEdit.new()
 	_url_edit.text = _resolve_default_ws_url()
 	var _ce: int = _url_edit.text_submitted.connect(func(_t: String) -> void: _on_login_pressed())
 	vbox.add_child(_url_edit)
 
-	vbox.add_child(UiThemeScript.make_label("账号邮箱 / 灵魂 ID", UiThemeScript.COLOR_MUTED, 12))
+	vbox.add_child(UiTheme.make_label("账号邮箱 / 灵魂 ID", UiTheme.COLOR_MUTED, 12))
 	_id_edit = LineEdit.new()
 	_id_edit.text = _resolve_default_identifier()
 	_id_edit.placeholder_text = "账号邮箱或灵魂 ID"
 	_ce = _id_edit.text_submitted.connect(func(_t: String) -> void: _on_login_pressed())
 	vbox.add_child(_id_edit)
 
-	vbox.add_child(UiThemeScript.make_label("登录密钥", UiThemeScript.COLOR_MUTED, 12))
+	vbox.add_child(UiTheme.make_label("登录密钥", UiTheme.COLOR_MUTED, 12))
 	_key_edit = LineEdit.new()
 	_key_edit.secret = true
 	_key_edit.placeholder_text = "输入登录密钥"
 	_ce = _key_edit.text_submitted.connect(func(_t: String) -> void: _on_login_pressed())
 	vbox.add_child(_key_edit)
 
-	_login_status_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_CREAM, 13)
+	_login_status_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 13)
 	_login_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_login_status_lbl.visible = false
 	vbox.add_child(_login_status_lbl)
@@ -397,11 +394,11 @@ func _build_login_box(shared_theme: Theme) -> void:
 	var login_row: HBoxContainer = HBoxContainer.new()
 	login_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(login_row)
-	_login_btn = UiThemeScript.make_button("登录并进入世界")
+	_login_btn = UiTheme.make_button("登录并进入世界")
 	_login_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ce = _login_btn.pressed.connect(_on_login_pressed)
 	login_row.add_child(_login_btn)
-	_cancel_btn = UiThemeScript.make_button("取消连接")
+	_cancel_btn = UiTheme.make_button("取消连接")
 	_cancel_btn.visible = false
 	_ce = _cancel_btn.pressed.connect(func() -> void:
 		set_login_busy(false)
@@ -413,15 +410,14 @@ func _build_login_box(shared_theme: Theme) -> void:
 	var foot_row: HBoxContainer = HBoxContainer.new()
 	foot_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(foot_row)
-	var sbtn: Button = UiThemeScript.make_button("游戏设置 (Settings)")
+	var sbtn: Button = UiTheme.make_button("游戏设置 (Settings)")
 	sbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ce = sbtn.pressed.connect(func() -> void: open_settings_modal())
 	foot_row.add_child(sbtn)
-	var qbtn: Button = UiThemeScript.make_button("退出游戏")
+	var qbtn: Button = UiTheme.make_button("退出游戏")
 	_ce = qbtn.pressed.connect(func() -> void: quit_game_requested.emit())
 	foot_row.add_child(qbtn)
 	_update_modal_backdrop()
-
 
 func _resolve_default_ws_url() -> String:
 	var cfg: ConfigFile = ConfigFile.new()
@@ -438,7 +434,6 @@ func _resolve_default_ws_url() -> String:
 				return baked_url
 	return FALLBACK_WS_URL
 
-
 func _resolve_default_identifier() -> String:
 	var cfg: ConfigFile = ConfigFile.new()
 	if cfg.load(LOGIN_PREFS_PATH) == OK:
@@ -447,14 +442,12 @@ func _resolve_default_identifier() -> String:
 			return saved_id
 	return "player1"
 
-
 func _save_login_prefs(url: String, identifier: String) -> void:
 	var cfg: ConfigFile = ConfigFile.new()
 	var _load_err: Error = cfg.load(LOGIN_PREFS_PATH)
 	cfg.set_value("login", "url", url)
 	cfg.set_value("login", "identifier", identifier)
 	var _save_err: Error = cfg.save(LOGIN_PREFS_PATH)
-
 
 func _is_valid_ws_url(url: String) -> bool:
 	if " " in url or "\t" in url or "\n" in url or "\r" in url:
@@ -464,7 +457,6 @@ func _is_valid_ws_url(url: String) -> bool:
 	if url.begins_with("wss://"):
 		return url.length() > 6
 	return false
-
 
 func _on_login_pressed() -> void:
 	if _login_btn != null and _login_btn.disabled:
@@ -484,7 +476,6 @@ func _on_login_pressed() -> void:
 	set_login_feedback("正在连接服务端...", false)
 	login_requested.emit(_pending_url, _pending_identifier, key)
 
-
 func set_login_busy(busy: bool) -> void:
 	if _login_btn != null:
 		_login_btn.disabled = busy
@@ -492,23 +483,20 @@ func set_login_busy(busy: bool) -> void:
 	if _cancel_btn != null:
 		_cancel_btn.visible = busy
 
-
 func set_login_feedback(msg: String, is_error: bool = false) -> void:
 	if _login_status_lbl == null:
 		return
 	_login_status_lbl.text = msg
 	_login_status_lbl.visible = msg != ""
 	_login_status_lbl.add_theme_color_override(
-		"font_color", UiThemeScript.COLOR_CRIMSON if is_error else UiThemeScript.COLOR_AMBER
+		"font_color", UiTheme.COLOR_CRIMSON if is_error else UiTheme.COLOR_AMBER
 	)
-
 
 func _on_mute_pressed() -> void:
 	_muted = not _muted
 	_mute_btn.text = "取消静音" if _muted else "静音"
-	SettingsScript.set_value("soundEffectsOff", 1 if _muted else 0, true)
+	ClientSettings.set_value("soundEffectsOff", 1 if _muted else 0, true)
 	mute_toggled.emit(_muted)
-
 
 func _sync_mute_from_settings(is_muted: bool) -> void:
 	_muted = is_muted
@@ -516,15 +504,16 @@ func _sync_mute_from_settings(is_muted: bool) -> void:
 		_mute_btn.text = "取消静音" if _muted else "静音"
 	mute_toggled.emit(_muted)
 
-
 func _on_debug_flags_changed(show_fps: bool, show_ping: bool, show_net: bool) -> void:
 	_show_fps = show_fps
 	_show_ping = show_ping
 	_show_net = show_net
 	refresh_debug_overlay(true)
 
-
 func _update_modal_backdrop() -> void:
+	var blocking: bool = is_blocking_modal_open()
+	if social_panel != null:
+		social_panel.set_modal_suppressed(blocking)
 	if _modal_backdrop == null:
 		return
 	var any_open: bool = (
@@ -534,9 +523,9 @@ func _update_modal_backdrop() -> void:
 		or (social_panel != null and social_panel.is_panel_visible())
 		or (admin_panel != null and admin_panel.visible)
 		or (death_modal != null and death_modal.is_modal_open())
+		or (update_modal != null and update_modal.is_modal_open())
 	)
 	_modal_backdrop.visible = any_open
-
 
 func is_blocking_modal_open() -> bool:
 	return (
@@ -546,8 +535,8 @@ func is_blocking_modal_open() -> bool:
 		or (social_panel != null and social_panel.is_panel_visible())
 		or (admin_panel != null and admin_panel.visible)
 		or (death_modal != null and death_modal.is_modal_open())
+		or (update_modal != null and update_modal.is_modal_open())
 	)
-
 
 func close_active_secondary_modal() -> bool:
 	if settings_page != null and settings_page.visible:
@@ -567,7 +556,6 @@ func close_active_secondary_modal() -> bool:
 		return true
 	return false
 
-
 func _release_login_focus() -> void:
 	if _url_edit != null:
 		_url_edit.release_focus()
@@ -576,13 +564,11 @@ func _release_login_focus() -> void:
 	if _key_edit != null:
 		_key_edit.release_focus()
 
-
 func _release_all_text_focus() -> void:
 	_release_login_focus()
 	var vp: Viewport = get_viewport()
 	if vp != null:
 		vp.gui_release_focus()
-
 
 func open_settings_modal() -> void:
 	if death_modal != null and death_modal.is_modal_open():
@@ -604,13 +590,11 @@ func open_settings_modal() -> void:
 		settings_page.open_panel(_local_entity_id > 0, _show_fps, _show_ping, _show_net)
 	_update_modal_backdrop()
 
-
 func _on_settings_closed() -> void:
 	if _reopen_login_after_settings and _local_entity_id <= 0 and _login_box != null:
 		_login_box.visible = true
 	_reopen_login_after_settings = false
 	_update_modal_backdrop()
-
 
 func toggle_exclusive_panel(panel_kind: String) -> void:
 	if death_modal != null and death_modal.is_modal_open():
@@ -632,17 +616,14 @@ func toggle_exclusive_panel(panel_kind: String) -> void:
 		admin_panel.toggle_panel()
 	_update_modal_backdrop()
 
-
 func get_lineage_eve_id() -> int:
 	return _lineage_eve_id
-
 
 func set_auth_soul_id(sid: Variant) -> void:
 	if sid != null and str(sid) != "":
 		_soul_id = str(sid)
 	else:
 		_soul_id = ""
-
 
 func set_welcome(msg: Dictionary) -> void:
 	var eid: int = int(msg.get("player_entity_id", 0))
@@ -680,7 +661,6 @@ func set_welcome(msg: Dictionary) -> void:
 	refresh_debug_overlay(true)
 	_refresh_lineage_label()
 
-
 func set_logged_in(entity_id: int) -> void:
 	set_login_busy(false)
 	set_login_feedback("", false)
@@ -692,30 +672,27 @@ func set_logged_in(entity_id: int) -> void:
 	_update_modal_backdrop()
 	set_status("在线 | 实体 #%d | WASD 移动 | E 拾取 | Q 放下 | ESC 菜单" % entity_id)
 
-
 func set_soul_awaken(msg: Dictionary) -> void:
 	if _local_entity_id > 0 and int(msg.get("entity_id", 0)) != _local_entity_id:
 		return
 	_soul_id = str(msg.get("soul_id", ""))
 	_refresh_lineage_label()
 
-
 func _refresh_condition_label() -> void:
 	if _curse_lbl == null:
 		return
 	if _is_dying:
 		_curse_lbl.text = "濒死！立即进食或等待喂食"
-		_curse_lbl.add_theme_color_override("font_color", UiThemeScript.COLOR_CRIMSON)
+		_curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
 	elif _is_bleeding:
 		_curse_lbl.text = "流血中！请速用绷带/针线 /heal"
-		_curse_lbl.add_theme_color_override("font_color", UiThemeScript.COLOR_CRIMSON)
+		_curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
 	elif _is_cursed:
 		_curse_lbl.text = "诅咒: C+ (被诅咒)"
-		_curse_lbl.add_theme_color_override("font_color", UiThemeScript.COLOR_CRIMSON)
+		_curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
 	else:
 		_curse_lbl.text = "状态: 正常"
-		_curse_lbl.add_theme_color_override("font_color", UiThemeScript.COLOR_MINT)
-
+		_curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
 
 func set_local_entity_info(ed: Dictionary) -> void:
 	_char_name = str(ed.get("name", ""))
@@ -742,24 +719,20 @@ func set_local_entity_info(ed: Dictionary) -> void:
 	_refresh_condition_label()
 	_refresh_lineage_label()
 
-
 func toggle_fps() -> void:
 	_show_fps = not _show_fps
-	SettingsScript.set_value("showFps", 1 if _show_fps else 0, true)
+	ClientSettings.set_value("showFps", 1 if _show_fps else 0, true)
 	refresh_debug_overlay(true)
-
 
 func toggle_ping() -> void:
 	_show_ping = not _show_ping
-	SettingsScript.set_value("showPing", 1 if _show_ping else 0, true)
+	ClientSettings.set_value("showPing", 1 if _show_ping else 0, true)
 	refresh_debug_overlay(true)
-
 
 func toggle_net() -> void:
 	_show_net = not _show_net
-	SettingsScript.set_value("showNet", 1 if _show_net else 0, true)
+	ClientSettings.set_value("showNet", 1 if _show_net else 0, true)
 	refresh_debug_overlay(true)
-
 
 func set_ping_ms(ms: int) -> void:
 	_last_ping_ms = ms
@@ -767,12 +740,10 @@ func set_ping_ms(ms: int) -> void:
 	if _show_ping or _show_net:
 		refresh_debug_overlay(true)
 
-
 func set_net_status(status_txt: String) -> void:
 	_net_status = status_txt if status_txt != "" else "WS-OK"
 	if _show_net:
 		refresh_debug_overlay(true)
-
 
 func tick_debug_overlay(delta: float) -> void:
 	if not _show_fps and not _show_ping and not _show_net:
@@ -782,7 +753,6 @@ func tick_debug_overlay(delta: float) -> void:
 		return
 	_debug_accum = 0.0
 	refresh_debug_overlay(true)
-
 
 func refresh_debug_overlay(force: bool = false) -> void:
 	if _debug_lbl == null:
@@ -809,7 +779,6 @@ func refresh_debug_overlay(force: bool = false) -> void:
 	_debug_lbl.text = " | ".join(parts)
 	_debug_lbl.visible = not parts.is_empty()
 
-
 func cycle_hint(dir: int) -> void:
 	if _hint_panel == null or _hint_lbl == null:
 		return
@@ -819,22 +788,20 @@ func cycle_hint(dir: int) -> void:
 		_hint_idx = posmod(_hint_idx + dir, HINTS.size())
 	_hint_lbl.text = HINTS[_hint_idx]
 
-
 func apply_settings_visibility() -> void:
-	var hide_ui: bool = SettingsScript.get_int("hideGameUI", 0) == 1
+	var hide_ui: bool = ClientSettings.get_int("hideGameUI", 0) == 1
 	for c: Control in _hud_corners:
 		c.visible = not hide_ui
 	if _tr_v != null:
 		_tr_v.visible = not hide_ui
 	if chat_panel != null:
-		chat_panel.set_no_chat(SettingsScript.get_int("noChat", 0) == 1)
+		chat_panel.set_no_chat(ClientSettings.get_int("noChat", 0) == 1)
 		if hide_ui:
 			chat_panel.visible = false
 		elif _local_entity_id > 0:
 			chat_panel.visible = true
-	if _hint_panel != null and (hide_ui or SettingsScript.get_int("tutorialEnabled", 1) == 0):
+	if _hint_panel != null and (hide_ui or ClientSettings.get_int("tutorialEnabled", 1) == 0):
 		_hint_panel.visible = false
-
 
 func set_hover_info(txt: String) -> void:
 	if _tooltip_lbl == null:
@@ -842,11 +809,9 @@ func set_hover_info(txt: String) -> void:
 	_tooltip_lbl.text = txt
 	_tooltip_lbl.visible = txt != ""
 
-
 func set_player_tile(tile: Vector2i) -> void:
 	_player_tile = tile
 	_refresh_lineage_label()
-
 
 func set_vog_state(msg: Dictionary) -> void:
 	if _vog_banner == null:
@@ -857,7 +822,6 @@ func set_vog_state(msg: Dictionary) -> void:
 	_vog_banner.visible = enabled
 	if enabled:
 		_vog_banner.text = "VoG 上帝视角 (%d, %d)" % [cx, cy]
-
 
 func _age_stage_label(age: float) -> String:
 	if age < 3.0:
@@ -872,7 +836,6 @@ func _age_stage_label(age: float) -> String:
 		return "中年"
 	return "老年"
 
-
 func _temp_stage_label(temp: float) -> String:
 	if temp < 0.2:
 		return "极冷"
@@ -883,7 +846,6 @@ func _temp_stage_label(temp: float) -> String:
 	if temp <= 0.8:
 		return "偏热"
 	return "过热"
-
 
 func update_stats(msg: Dictionary) -> void:
 	var age: float = float(msg.get("age", 0.0))
@@ -910,10 +872,10 @@ func update_stats(msg: Dictionary) -> void:
 	if _food_bar != null:
 		_food_bar.max_value = maxf(1.0, float(max_food))
 		_food_bar.value = float(food)
-		_food_bar.modulate = UiThemeScript.COLOR_CRIMSON if food <= 3 else Color.WHITE
+		_food_bar.modulate = UiTheme.COLOR_CRIMSON if food <= 3 else Color.WHITE
 	for pi: int in range(_food_pips.size()):
 		if pi < food:
-			_food_pips[pi].color = UiThemeScript.COLOR_CRIMSON if food <= 3 else UiThemeScript.COLOR_AMBER
+			_food_pips[pi].color = UiTheme.COLOR_CRIMSON if food <= 3 else UiTheme.COLOR_AMBER
 		elif pi < max_food:
 			_food_pips[pi].color = Color(0.28, 0.20, 0.14, 0.85)
 		else:
@@ -932,7 +894,7 @@ func update_stats(msg: Dictionary) -> void:
 		_last_ate_lbl.visible = ate_name != ""
 	if _temp_lbl != null:
 		_temp_lbl.text = "体温: %s (%.2f)" % [_temp_stage_label(temp), temp]
-		var temp_col: Color = UiThemeScript.COLOR_CREAM
+		var temp_col: Color = UiTheme.COLOR_CREAM
 		if temp < 0.25:
 			temp_col = Color(0.55, 0.82, 1.0)
 		elif temp > 0.75:
@@ -940,14 +902,12 @@ func update_stats(msg: Dictionary) -> void:
 		_temp_lbl.add_theme_color_override("font_color", temp_col)
 	set_status("年龄: %.1f/60 (%s) | 位置: (%d,%d)" % [age, _age_stage_label(age), _player_tile.x, _player_tile.y])
 
-
 func _resolve_food_name(oid: int) -> String:
 	if oid <= 0:
 		return ""
 	if asset_loader != null:
 		return asset_loader.get_object_display_name(oid)
 	return "#%d" % oid
-
 
 func _refresh_lineage_label() -> void:
 	var name_txt: String = (_char_name + " | ") if _char_name != "" else ""
@@ -985,7 +945,6 @@ func _refresh_lineage_label() -> void:
 	var soul_txt: String = " | 灵魂: " + _soul_id if _soul_id != "" else ""
 	if _lineage_label != null:
 		_lineage_label.text = "%s%s | 家族 #%d%s" % [name_txt, origin_txt, _lineage_eve_id, soul_txt]
-
 
 func reset_session_panels() -> void:
 	if social_panel != null:
@@ -1042,13 +1001,13 @@ func reset_session_panels() -> void:
 	_debug_accum = 0.0
 	_last_debug_refresh_ms = 0
 	_net_status = "WS-OK"
-	SettingsScript.ensure_loaded()
-	_muted = SettingsScript.get_int("soundEffectsOff", 0) == 1
+	ClientSettings.ensure_loaded()
+	_muted = ClientSettings.get_int("soundEffectsOff", 0) == 1
 	if _mute_btn != null:
 		_mute_btn.text = "取消静音" if _muted else "静音"
-	_show_fps = SettingsScript.get_int("showFps", 0) == 1
-	_show_ping = SettingsScript.get_int("showPing", 0) == 1
-	_show_net = SettingsScript.get_int("showNet", 0) == 1
+	_show_fps = ClientSettings.get_int("showFps", 0) == 1
+	_show_ping = ClientSettings.get_int("showPing", 0) == 1
+	_show_net = ClientSettings.get_int("showNet", 0) == 1
 	if _debug_lbl != null:
 		_debug_lbl.text = ""
 		_debug_lbl.visible = false
@@ -1078,7 +1037,6 @@ func reset_session_panels() -> void:
 	if _lineage_label != null:
 		_lineage_label.text = "谱系: 未进入世界"
 	_update_modal_backdrop()
-
 
 func show_death_modal(msg: Dictionary) -> void:
 	_release_login_focus()
@@ -1111,7 +1069,6 @@ func show_death_modal(msg: Dictionary) -> void:
 		death_modal.show_death(msg)
 	_update_modal_backdrop()
 
-
 func show_login_panel(reason: String = "") -> void:
 	if death_modal != null and death_modal.is_modal_open():
 		return
@@ -1123,7 +1080,6 @@ func show_login_panel(reason: String = "") -> void:
 		set_status(reason)
 		set_login_feedback(reason, "失败" in reason or "错误" in reason or "拒绝" in reason or "断开" in reason)
 	_update_modal_backdrop()
-
 
 func set_status(txt: String) -> void:
 	if _status_label != null:

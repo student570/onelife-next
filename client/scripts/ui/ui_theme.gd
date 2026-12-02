@@ -26,7 +26,7 @@ static func configure_assets_root(assets_root: String) -> void:
 	if assets_root == "":
 		return
 	var loaded_font: Font = null
-	var font_path: String = assets_root.path_join("ui/fonts/NotoSansCJK-Regular.ttc")
+	var font_path: String = UpdateManager.resolve_asset_path("ui/fonts/NotoSansCJK-Regular.ttc", assets_root)
 	if FileAccess.file_exists(font_path):
 		var ff: FontFile = FontFile.new()
 		if ff.load_dynamic_font(font_path) == OK:
@@ -38,7 +38,7 @@ static func configure_assets_root(assets_root: String) -> void:
 	elif _font == null:
 		_font = _make_cjk_system_font()
 	_wood_tex = null
-	_wood_tex_path = assets_root.path_join("ui/panels/wood_frame.png")
+	_wood_tex_path = UpdateManager.resolve_asset_path("ui/panels/wood_frame.png", assets_root)
 	_theme = null
 
 
@@ -61,6 +61,10 @@ static func _make_cjk_system_font() -> SystemFont:
 		"sans-serif",
 	])
 	return sf
+
+
+static func get_font() -> Font:
+	return _ensure_font()
 
 
 static func _ensure_font() -> Font:

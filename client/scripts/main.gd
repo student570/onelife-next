@@ -1,3 +1,4 @@
+class_name OneLifeMain
 extends Node2D
 ## Main scene controller wiring WSClient, AssetBundleLoader, WorldView, AudioManager, and Phase 3B-3 UI panels.
 
@@ -10,18 +11,17 @@ const MIN_TARGET_FPS: int = 30
 const MAX_TARGET_FPS: int = 240
 const SOFTWARE_RENDERER_MAX_FPS: int = 60
 const DEFAULT_TARGET_FPS: int = 60
-const AnimationBundleLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
-const AudioManagerScript := preload("res://scripts/audio/audio_manager.gd")
-const SettingsScript := preload("res://scripts/settings.gd")
-
 var ws_client: WSClient = null
 var asset_loader: AssetBundleLoader = null
-var anim_loader: AnimationBundleLoaderScript = null
-var audio_manager: AudioManagerScript = null
+var anim_loader: AnimationBundleLoader = null
+var audio_manager: AudioManager = null
 var world_view: WorldView = null
 var hud: HudPanel = null
+var update_manager: UpdateManager = null
 var _ping_acc: float = 0.0
 var _last_death_summary: String = ""
+var _last_auth_error: String = ""
+var _pending_chat_admin_cmd: String = ""
 var _returning_from_death: bool = false
 var _is_admin: bool = false
 var _force_input_ready: bool = false
@@ -32,7 +32,6 @@ var _pending_step_target: Vector2i = Vector2i.ZERO
 var _has_pending_step: bool = false
 var _pending_step_wait_sec: float = 0.0
 
-
 static func _compute_target_fps(refresh_hz: float, adapter_name: String) -> int:
 	var base_fps: int = roundi(refresh_hz) if refresh_hz > 0.0 else DEFAULT_TARGET_FPS
 	var clamped: int = clampi(base_fps, MIN_TARGET_FPS, MAX_TARGET_FPS)
@@ -41,19 +40,18 @@ static func _compute_target_fps(refresh_hz: float, adapter_name: String) -> int:
 		return mini(clamped, SOFTWARE_RENDERER_MAX_FPS)
 	return clamped
 
-
 func _compute_auto_fps() -> int:
 	var refresh_hz: float = DisplayServer.screen_get_refresh_rate()
 	var adapter_name: String = RenderingServer.get_video_adapter_name()
 	return _compute_target_fps(refresh_hz, adapter_name)
 
-
 func _ready() -> void:
+	var _patch_loaded: bool = UpdateManager.apply_startup_patches()
 	var auto_fps: int = _compute_auto_fps()
-	SettingsScript.apply_runtime(auto_fps)
+	ClientSettings.apply_runtime(auto_fps)
 
 	asset_loader = AssetBundleLoader.new()
-	var cat_path: String = "res://assets/client_catalog.msgpack"
+	var cat_path: String = UpdateManager.resolve_asset_path("client_catalog.msgpack", "res://assets")
 	if FileAccess.file_exists(cat_path):
 		var cat_res: Dictionary = asset_loader.load_catalog(cat_path, "res://assets")
 		if not bool(cat_res.get("ok", false)):
@@ -62,8 +60,8 @@ func _ready() -> void:
 		push_warning("Main: catalog file not found: %s" % cat_path)
 	UiTheme.configure_assets_root(asset_loader.get_assets_root())
 
-	anim_loader = AnimationBundleLoaderScript.new()
-	var anim_path: String = "res://assets/client_animations.msgpack"
+	anim_loader = AnimationBundleLoader.new()
+	var anim_path: String = UpdateManager.resolve_asset_path("client_animations.msgpack", "res://assets")
 	asset_loader.register_animations_hook(anim_path)
 	if FileAccess.file_exists(anim_path):
 		var anim_res: Dictionary = anim_loader.load_animations(anim_path)
@@ -72,7 +70,7 @@ func _ready() -> void:
 	else:
 		push_warning("Main: animations bundle not found: %s" % anim_path)
 
-	audio_manager = AudioManagerScript.new()
+	audio_manager = AudioManager.new()
 	add_child(audio_manager)
 	audio_manager.configure("res://assets", asset_loader.sounds)
 
@@ -124,11 +122,23 @@ func _ready() -> void:
 	_e = ws_client.protocol_error.connect(_on_protocol_error)
 	_e = ws_client.pong_received.connect(_on_pong_received)
 
+	update_manager = UpdateManager.new()
+	add_child(update_manager)
+	_e = update_manager.update_available.connect(_on_update_available)
+	_e = update_manager.update_check_failed.connect(_on_update_check_failed)
+	_e = update_manager.update_progress.connect(_on_update_progress)
+	_e = update_manager.update_completed.connect(_on_update_completed)
+	_e = update_manager.update_failed.connect(_on_update_failed)
+	if is_instance_valid(hud.update_modal):
+		_e = hud.update_modal.update_confirmed.connect(update_manager.start_incremental_update)
+		_e = hud.update_modal.update_cancelled.connect(update_manager.cancel_update)
+		_e = hud.update_modal.restart_requested.connect(_on_update_restart_requested)
+	if DisplayServer.get_name() != "headless":
+		update_manager.check_for_updates(false)
 
 func _on_disconnect_requested() -> void:
 	if is_instance_valid(ws_client):
 		ws_client.disconnect_from_server("user_disconnect")
-
 
 func _on_quit_game_requested() -> void:
 	if is_instance_valid(ws_client):
@@ -136,7 +146,6 @@ func _on_quit_game_requested() -> void:
 	var tree: SceneTree = get_tree()
 	if tree != null:
 		tree.quit()
-
 
 func _process(delta: float) -> void:
 	if is_instance_valid(hud):
@@ -149,7 +158,6 @@ func _process(delta: float) -> void:
 				_ping_acc = 0.0
 				var _ping_ok: bool = ws_client.send_ping()
 	_process_movement_pacing(delta)
-
 
 func _input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -180,16 +188,13 @@ func _input(event: InputEvent) -> void:
 			if hovered != null or hud.is_blocking_modal_open():
 				hud.set_hover_info("")
 
-
 func _is_input_connected() -> bool:
 	return _force_input_ready or (is_instance_valid(ws_client) and ws_client.is_connected_ready())
-
 
 func _has_text_focus() -> bool:
 	var vp: Viewport = get_viewport()
 	var focus_owner: Control = vp.gui_get_focus_owner() if vp != null else null
 	return focus_owner is LineEdit or focus_owner is TextEdit
-
 
 func _can_accept_gameplay_input() -> bool:
 	if not _is_input_connected():
@@ -200,12 +205,10 @@ func _can_accept_gameplay_input() -> bool:
 		return false
 	return true
 
-
 func _clear_click_path() -> void:
 	_click_path_queue.clear()
 	_has_pending_step = false
 	_pending_step_wait_sec = 0.0
-
 
 func _get_held_move_dir(allow_diagonal: bool = false) -> Vector2i:
 	var dx: int = 0
@@ -222,11 +225,9 @@ func _get_held_move_dir(allow_diagonal: bool = false) -> Vector2i:
 		dy = 0
 	return Vector2i(dx, dy)
 
-
 func _send_move_to_tile(tile: Vector2i) -> void:
 	if is_instance_valid(ws_client):
 		var _sent: bool = ws_client.send_move(tile.x, tile.y)
-
 
 func _build_click_path(start: Vector2i, goal: Vector2i) -> void:
 	_clear_click_path()
@@ -304,7 +305,6 @@ func _build_click_path(start: Vector2i, goal: Vector2i) -> void:
 			break
 		_click_path_queue.append(step_tile)
 
-
 func _effective_move_step_interval() -> float:
 	var age_mult: float = 1.0
 	if is_instance_valid(world_view):
@@ -319,7 +319,6 @@ func _effective_move_step_interval() -> float:
 		if int(ed.get("mounted_object_id", 0)) > 0:
 			age_mult *= 1.5
 	return MOVE_STEP_INTERVAL_SEC / maxf(0.5, age_mult)
-
 
 func _process_movement_pacing(delta: float) -> void:
 	if _move_cooldown_sec > 0.0:
@@ -365,7 +364,6 @@ func _process_movement_pacing(delta: float) -> void:
 		_send_move_to_tile(next_tile)
 		_move_cooldown_sec = _effective_move_step_interval()
 
-
 func _unhandled_input(event: InputEvent) -> void:
 	if not _is_input_connected():
 		return
@@ -390,7 +388,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		var settings_open: bool = is_instance_valid(hud.settings_page) and hud.settings_page.visible
 		if not settings_open and event is InputEventKey:
 			var mkev: InputEventKey = event as InputEventKey
-			if mkev.pressed and not mkev.echo:
+			if mkev.pressed and not mkev.echo and not mkev.ctrl_pressed and not mkev.alt_pressed and not mkev.meta_pressed:
 				if mkev.keycode == KEY_T:
 					hud.toggle_exclusive_panel("recipe")
 				elif mkev.keycode == KEY_R:
@@ -404,7 +402,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventKey:
 		var kev: InputEventKey = event as InputEventKey
-		if not kev.pressed or kev.echo:
+		if not kev.pressed or kev.echo or kev.ctrl_pressed or kev.alt_pressed or kev.meta_pressed:
 			return
 		var cur: Vector2i = world_view.get_local_tile_pos()
 		match kev.keycode:
@@ -430,7 +428,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					_move_cooldown_sec = _effective_move_step_interval()
 			KEY_E:
 				_clear_click_path()
-				if SettingsScript.get_int("eKeyForRightClick", 0) == 1:
+				if ClientSettings.get_int("eKeyForRightClick", 0) == 1:
 					if vp != null:
 						var m_tile: Vector2i = world_view.screen_to_tile(vp.get_mouse_position())
 						_handle_right_click(cur, m_tile)
@@ -507,7 +505,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				elif mev.button_index == MOUSE_BUTTON_LEFT:
 					_handle_left_click(cur_tile, tile)
 
-
 func _handle_left_click(cur_tile: Vector2i, tile: Vector2i) -> void:
 	if not is_instance_valid(world_view):
 		return
@@ -572,7 +569,6 @@ func _handle_left_click(cur_tile: Vector2i, tile: Vector2i) -> void:
 		_send_move_to_tile(first_tile)
 		_move_cooldown_sec = _effective_move_step_interval()
 
-
 func _handle_right_click(cur_tile: Vector2i, tile: Vector2i) -> void:
 	_clear_click_path()
 	if not is_instance_valid(world_view) or not is_instance_valid(ws_client):
@@ -609,10 +605,11 @@ func _handle_right_click(cur_tile: Vector2i, tile: Vector2i) -> void:
 	elif held_id > 0:
 		_ok = ws_client.send_tile_action("drop", tile.x, tile.y)
 
-
 func _on_login_requested(url: String, identifier: String, key: String) -> void:
 	_ping_acc = 0.0
 	_last_death_summary = ""
+	_last_auth_error = ""
+	_pending_chat_admin_cmd = ""
 	_returning_from_death = false
 	_is_admin = false
 	_vog_active = false
@@ -630,7 +627,6 @@ func _on_login_requested(url: String, identifier: String, key: String) -> void:
 			hud.set_login_busy(false)
 			hud.set_login_feedback(conn_err, true)
 
-
 func _on_auth_received(msg: Dictionary) -> void:
 	if not is_instance_valid(hud):
 		return
@@ -638,12 +634,19 @@ func _on_auth_received(msg: Dictionary) -> void:
 		hud.set_auth_soul_id(msg.get("soul_id", null))
 		hud.set_net_status("authed")
 	else:
-		var auth_err: String = "鉴权失败: " + str(msg.get("error_code", "unknown"))
+		var err_code: String = str(msg.get("error_code", "unknown"))
+		var err_msg: String = str(msg.get("message", "")).strip_edges()
+		var auth_err: String = ("鉴权失败: " + err_msg) if err_msg != "" else ("鉴权失败: " + err_code)
+		_last_auth_error = auth_err
 		hud.set_status(auth_err)
 		hud.set_net_status("auth_failed")
 		hud.set_login_busy(false)
 		hud.set_login_feedback(auth_err, true)
-
+		if err_code == "version_mismatch" or err_code == "client_outdated":
+			if is_instance_valid(hud.update_modal):
+				hud.update_modal.show_outdated_fallback(auth_err)
+			if is_instance_valid(update_manager):
+				update_manager.check_for_updates(true)
 
 func _on_welcome_received(msg: Dictionary) -> void:
 	var eid: int = int(msg.get("player_entity_id", 0))
@@ -655,7 +658,6 @@ func _on_welcome_received(msg: Dictionary) -> void:
 		hud.set_net_status("ready")
 	if is_instance_valid(ws_client):
 		var _p: bool = ws_client.send_ping()
-
 
 func _on_entity_delta(msg: Dictionary) -> void:
 	if not is_instance_valid(world_view):
@@ -674,11 +676,9 @@ func _on_entity_delta(msg: Dictionary) -> void:
 						hud.set_local_entity_info(ed)
 					break
 
-
 const ADMIN_SLASH_CMDS: PackedStringArray = [
 	"/help", "/who", "/pos", "/tp", "/summon", "/spawn", "/age", "/say", "/kick", "/ban", "/unban", "/vog"
 ]
-
 
 func _on_chat_submitted(text: String) -> void:
 	var trimmed: String = text.strip_edges()
@@ -690,12 +690,17 @@ func _on_chat_submitted(text: String) -> void:
 		if _handle_client_slash_cmd(cmd, full_arg):
 			return
 		if _is_admin and ADMIN_SLASH_CMDS.has(cmd):
+			if AdminPanel.DANGEROUS_CMDS.has(cmd):
+				if _pending_chat_admin_cmd != trimmed:
+					_pending_chat_admin_cmd = trimmed
+					_sys_chat("高危管理命令确认: 请再次输入相同命令以执行 -> " + trimmed)
+					return
+			_pending_chat_admin_cmd = ""
 			if is_instance_valid(ws_client):
 				var _ok: bool = ws_client.send_admin_cmd(trimmed)
 			return
 	if is_instance_valid(ws_client):
 		var _sent: bool = ws_client.send_say_chat(text)
-
 
 func _handle_client_slash_cmd(cmd: String, arg: String) -> bool:
 	match cmd:
@@ -712,20 +717,20 @@ func _handle_client_slash_cmd(cmd: String, arg: String) -> bool:
 				hud.toggle_net()
 			return true
 		"/nochat":
-			SettingsScript.set_value("noChat", 1)
+			ClientSettings.set_value("noChat", 1)
 			if is_instance_valid(hud):
 				hud.apply_settings_visibility()
 			_sys_chat("已屏蔽普通玩家聊天 (/yeschat 恢复)")
 			return true
 		"/yeschat":
-			SettingsScript.set_value("noChat", 0)
+			ClientSettings.set_value("noChat", 0)
 			if is_instance_valid(hud):
 				hud.apply_settings_visibility()
 			_sys_chat("已恢复显示玩家聊天")
 			return true
 		"/hideui":
-			var cur_h: int = SettingsScript.get_int("hideGameUI", 0)
-			SettingsScript.set_value("hideGameUI", 0 if cur_h == 1 else 1)
+			var cur_h: int = ClientSettings.get_int("hideGameUI", 0)
+			ClientSettings.set_value("hideGameUI", 0 if cur_h == 1 else 1)
 			if is_instance_valid(hud):
 				hud.apply_settings_visibility()
 			return true
@@ -757,11 +762,9 @@ func _handle_client_slash_cmd(cmd: String, arg: String) -> bool:
 			return false
 	return false
 
-
 func _sys_chat(txt: String) -> void:
 	if is_instance_valid(hud) and is_instance_valid(hud.chat_panel):
 		hud.chat_panel.append_chat({"speaker_name": "", "text": txt, "is_system": true})
-
 
 func _on_chat_event(msg: Dictionary) -> void:
 	var blocked: bool = false
@@ -770,7 +773,6 @@ func _on_chat_event(msg: Dictionary) -> void:
 		hud.chat_panel.append_chat(msg)
 	if not blocked and is_instance_valid(world_view):
 		world_view.show_entity_chat_bubble(msg)
-
 
 func _on_admin_resp(msg: Dictionary) -> void:
 	if not is_instance_valid(hud):
@@ -786,7 +788,6 @@ func _on_admin_resp(msg: Dictionary) -> void:
 				"is_curse": false,
 			})
 
-
 func _on_vog_state(msg: Dictionary) -> void:
 	_vog_active = bool(msg.get("enabled", false))
 	_clear_click_path()
@@ -794,7 +795,6 @@ func _on_vog_state(msg: Dictionary) -> void:
 		hud.set_vog_state(msg)
 	if is_instance_valid(world_view):
 		world_view.set_vog_state(msg)
-
 
 func _on_death_received(msg: Dictionary) -> void:
 	_clear_click_path()
@@ -806,7 +806,6 @@ func _on_death_received(msg: Dictionary) -> void:
 		hud.set_status(_last_death_summary)
 		hud.show_death_modal(msg)
 
-
 func _on_death_return_to_login() -> void:
 	_clear_click_path()
 	if is_instance_valid(ws_client) and ws_client.get_state() != WSClient.State.DISCONNECTED:
@@ -816,7 +815,6 @@ func _on_death_return_to_login() -> void:
 		_returning_from_death = false
 	if is_instance_valid(world_view):
 		world_view.clear_world()
-
 
 func _on_disconnected(reason: String) -> void:
 	_ping_acc = 0.0
@@ -837,8 +835,12 @@ func _on_disconnected(reason: String) -> void:
 		return
 	if is_instance_valid(world_view):
 		world_view.clear_world()
+	_pending_chat_admin_cmd = ""
 	var display_reason: String = "已断开: " + reason
-	if _last_death_summary != "":
+	if _last_auth_error != "":
+		display_reason = _last_auth_error
+		_last_auth_error = ""
+	elif _last_death_summary != "":
 		if reason == "1000:session_ended":
 			display_reason = _last_death_summary
 		else:
@@ -847,13 +849,35 @@ func _on_disconnected(reason: String) -> void:
 	if is_instance_valid(hud):
 		hud.show_login_panel(display_reason)
 
-
 func _on_protocol_error(err: String) -> void:
 	if is_instance_valid(hud):
 		hud.set_status("协议错误: " + err)
-
 
 func _on_pong_received(msg: Dictionary) -> void:
 	var sent_ms: int = int(msg.get("client_ts_ms", 0))
 	if sent_ms > 0 and is_instance_valid(hud):
 		hud.set_ping_ms(maxi(0, Time.get_ticks_msec() - sent_ms))
+
+func _on_update_available(plan: Dictionary) -> void:
+	if is_instance_valid(hud) and is_instance_valid(hud.update_modal):
+		hud.update_modal.show_update_plan(plan)
+
+func _on_update_check_failed(err_msg: String) -> void:
+	if is_instance_valid(hud) and is_instance_valid(hud.update_modal) and hud.update_modal.is_modal_open():
+		hud.update_modal.set_error(err_msg)
+
+func _on_update_progress(done_bytes: int, total_bytes: int, done_files: int, total_files: int, current_file: String) -> void:
+	if is_instance_valid(hud) and is_instance_valid(hud.update_modal):
+		hud.update_modal.set_progress(done_bytes, total_bytes, done_files, total_files, current_file)
+
+func _on_update_completed(needs_restart: bool) -> void:
+	if is_instance_valid(hud) and is_instance_valid(hud.update_modal):
+		hud.update_modal.set_completed(needs_restart)
+
+func _on_update_failed(err_msg: String) -> void:
+	if is_instance_valid(hud) and is_instance_valid(hud.update_modal):
+		hud.update_modal.set_error(err_msg)
+
+func _on_update_restart_requested() -> void:
+	OS.set_restart_on_exit(true)
+	_on_quit_game_requested()

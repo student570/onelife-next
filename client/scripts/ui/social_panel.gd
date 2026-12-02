@@ -2,7 +2,6 @@ class_name SocialPanel
 extends Control
 ## 002.md/003.md social bonds panel (lover/bestie/bro/family) + top non-blocking invite banner.
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
 const BOND_TYPES: Array[String] = ["lover", "bestie", "bro", "family"]
 const BOND_LABELS: Dictionary = {
 	"lover": "恋人",
@@ -30,10 +29,10 @@ var _invite_from: String = ""
 var _invite_type: String = ""
 var _invite_last_sec: int = -1
 var _invite_queue: Array[Dictionary] = []
+var _modal_suppressed: bool = false
 var _bonds: Array = []
 var _pending_unrel_key: String = ""
 var _unrel_buttons: Dictionary = {}
-
 
 func _init() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -49,7 +48,7 @@ func _init() -> void:
 	_panel.offset_top = 76.0
 	_panel.offset_bottom = 396.0
 	_panel.visible = false
-	_panel.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
+	_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style())
 	add_child(_panel)
 
 	var vbox: VBoxContainer = VBoxContainer.new()
@@ -57,20 +56,20 @@ func _init() -> void:
 
 	var hdr: HBoxContainer = HBoxContainer.new()
 	vbox.add_child(hdr)
-	var title: Label = UiThemeScript.make_label("社交羁绊 [R]", UiThemeScript.COLOR_AMBER, 16)
+	var title: Label = UiTheme.make_label("社交羁绊 [R]", UiTheme.COLOR_AMBER, 16)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
-	var find_btn: Button = UiThemeScript.make_button("查找")
+	var find_btn: Button = UiTheme.make_button("查找")
 	var _ce: int = find_btn.pressed.connect(func() -> void: social_cmd_requested.emit("find", "", ""))
 	hdr.add_child(find_btn)
-	var soul_btn: Button = UiThemeScript.make_button("灵魂")
+	var soul_btn: Button = UiTheme.make_button("灵魂")
 	_ce = soul_btn.pressed.connect(func() -> void: social_cmd_requested.emit("soul", "", ""))
 	hdr.add_child(soul_btn)
-	var close_btn: Button = UiThemeScript.make_button("X")
+	var close_btn: Button = UiTheme.make_button("X")
 	_ce = close_btn.pressed.connect(func() -> void: set_panel_visible(false))
 	hdr.add_child(close_btn)
 
-	_status_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_CREAM, 12)
+	_status_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 12)
 	vbox.add_child(_status_lbl)
 
 	var inv_row: HBoxContainer = HBoxContainer.new()
@@ -88,7 +87,7 @@ func _init() -> void:
 	_ce = _target_edit.text_submitted.connect(func(_t: String) -> void: _on_invite_pressed())
 	inv_row.add_child(_target_edit)
 
-	var inv_btn: Button = UiThemeScript.make_button("邀约")
+	var inv_btn: Button = UiTheme.make_button("邀约")
 	_ce = inv_btn.pressed.connect(_on_invite_pressed)
 	inv_row.add_child(inv_btn)
 
@@ -110,21 +109,20 @@ func _init() -> void:
 	_invite_banner.offset_top = 132.0
 	_invite_banner.offset_bottom = 172.0
 	_invite_banner.visible = false
-	_invite_banner.add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT, UiThemeScript.COLOR_GOLD))
+	_invite_banner.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT, UiTheme.COLOR_GOLD))
 	add_child(_invite_banner)
 
 	var bh: HBoxContainer = HBoxContainer.new()
 	_invite_banner.add_child(bh)
-	_invite_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_GOLD, 14)
+	_invite_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 14)
 	_invite_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bh.add_child(_invite_lbl)
-	var acc_btn: Button = UiThemeScript.make_button("接受")
+	var acc_btn: Button = UiTheme.make_button("接受")
 	_ce = acc_btn.pressed.connect(_on_accept_pressed)
 	bh.add_child(acc_btn)
-	var dec_btn: Button = UiThemeScript.make_button("拒绝")
+	var dec_btn: Button = UiTheme.make_button("拒绝")
 	_ce = dec_btn.pressed.connect(_on_decline_pressed)
 	bh.add_child(dec_btn)
-
 
 func _process(delta: float) -> void:
 	var queue_changed: bool = false
@@ -148,7 +146,6 @@ func _process(delta: float) -> void:
 				_invite_last_sec = sec
 				_update_invite_text()
 
-
 func set_panel_visible(open: bool) -> void:
 	if _panel == null:
 		return
@@ -163,14 +160,11 @@ func set_panel_visible(open: bool) -> void:
 	if changed:
 		panel_toggled.emit(open)
 
-
 func toggle_panel() -> void:
 	set_panel_visible(not is_panel_visible())
 
-
 func is_panel_visible() -> bool:
 	return _panel != null and _panel.visible
-
 
 func reset() -> void:
 	set_panel_visible(false)
@@ -197,7 +191,6 @@ func reset() -> void:
 			_bonds_box.remove_child(ch)
 			ch.queue_free()
 
-
 func _on_invite_pressed() -> void:
 	var target: String = _target_edit.text.strip_edges()
 	var idx: int = _bond_select.selected
@@ -206,18 +199,15 @@ func _on_invite_pressed() -> void:
 	_target_edit.text = ""
 	_target_edit.release_focus()
 
-
 func _on_accept_pressed() -> void:
 	_awaiting_invite_ack = true
 	social_cmd_requested.emit("accept", "", "")
 	_advance_invite_queue()
 
-
 func _on_decline_pressed() -> void:
 	_awaiting_invite_ack = true
 	social_cmd_requested.emit("decline", "", "")
 	_advance_invite_queue()
-
 
 func _activate_invite(entry: Dictionary) -> void:
 	_invite_from_id = int(entry.get("from_entity_id", 0))
@@ -227,10 +217,9 @@ func _activate_invite(entry: Dictionary) -> void:
 	_invite_active = _invite_remaining > 0.0
 	_invite_last_sec = ceili(maxf(0.0, _invite_remaining))
 	if _invite_banner != null:
-		_invite_banner.visible = _invite_active
+		_invite_banner.visible = _invite_active and not _modal_suppressed
 	if _invite_active:
 		_update_invite_text()
-
 
 func _advance_invite_queue() -> void:
 	while not _invite_queue.is_empty():
@@ -248,7 +237,6 @@ func _advance_invite_queue() -> void:
 	_invite_last_sec = -1
 	if _invite_banner != null:
 		_invite_banner.visible = false
-
 
 func show_invite(msg: Dictionary) -> void:
 	var from_id: int = int(msg.get("from_entity_id", 0))
@@ -287,7 +275,6 @@ func show_invite(msg: Dictionary) -> void:
 		return
 	_activate_invite(entry)
 
-
 func _update_invite_text() -> void:
 	if _invite_lbl == null:
 		return
@@ -295,7 +282,6 @@ func _update_invite_text() -> void:
 	var sec: int = maxi(0, ceili(_invite_remaining))
 	var q_suffix: String = " (+%d)" % _invite_queue.size() if not _invite_queue.is_empty() else ""
 	_invite_lbl.text = "%s 邀请你结为 [%s] (%ds)%s" % [_invite_from, blabel, sec, q_suffix]
-
 
 func _clear_unrel_confirm() -> void:
 	if _pending_unrel_key != "" and _unrel_buttons.has(_pending_unrel_key):
@@ -305,7 +291,6 @@ func _clear_unrel_confirm() -> void:
 			old_btn.text = "解除"
 	_pending_unrel_key = ""
 
-
 func _on_unrel_clicked(key: String, btype: String, unrel_target: String, btn: Button) -> void:
 	if _pending_unrel_key != key:
 		_clear_unrel_confirm()
@@ -314,7 +299,6 @@ func _on_unrel_clicked(key: String, btype: String, unrel_target: String, btn: Bu
 		return
 	_clear_unrel_confirm()
 	social_cmd_requested.emit("unrel", btype, unrel_target)
-
 
 func update_social(msg: Dictionary) -> void:
 	var status_msg: String = str(msg.get("status_message", ""))
@@ -354,21 +338,19 @@ func update_social(msg: Dictionary) -> void:
 		var golden: bool = bool(bd.get("is_golden_couple", false))
 		var badge: String = " [金色伴侣]" if golden else ""
 		var lbl_txt: String = "[%s] %s (%s)%s" % [blabel, pname, psoul, badge]
-		var lbl: Label = UiThemeScript.make_label(lbl_txt, UiThemeScript.COLOR_GOLD if golden else UiThemeScript.COLOR_CREAM, 13)
+		var lbl: Label = UiTheme.make_label(lbl_txt, UiTheme.COLOR_GOLD if golden else UiTheme.COLOR_CREAM, 13)
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(lbl)
 		var peid: int = int(bd.get("partner_entity_id", 0))
 		var unrel_target: String = str(peid) if peid > 0 else (psoul if (raw_soul != null and str(raw_soul) != "") else pname)
 		var unrel_key: String = "%s:%s" % [btype, unrel_target]
-		var unrel_btn: Button = UiThemeScript.make_button("解除")
+		var unrel_btn: Button = UiTheme.make_button("解除")
 		_unrel_buttons[unrel_key] = unrel_btn
 		var _ce: int = unrel_btn.pressed.connect(_on_unrel_clicked.bind(unrel_key, btype, unrel_target, unrel_btn))
 		row.add_child(unrel_btn)
 
-
 func get_bond_count() -> int:
 	return _bonds.size()
-
 
 func get_bond_row_text(index: int) -> String:
 	if _bonds_box == null or index < 0 or index >= _bonds_box.get_child_count():
@@ -379,10 +361,13 @@ func get_bond_row_text(index: int) -> String:
 		return lbl.text
 	return ""
 
-
 func is_invite_banner_visible() -> bool:
 	return _invite_banner != null and _invite_banner.visible
 
-
 func get_invite_queue_size() -> int:
 	return _invite_queue.size()
+
+func set_modal_suppressed(suppressed: bool) -> void:
+	_modal_suppressed = suppressed
+	if _invite_banner != null:
+		_invite_banner.visible = _invite_active and not _modal_suppressed

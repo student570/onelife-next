@@ -2,7 +2,6 @@ class_name DeathModal
 extends PanelContainer
 ## Centered death summary modal displaying all DeathSummary fields until dismissed.
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
 const REASON_LABELS: Dictionary = {
 	"starvation": "饥饿而死",
 	"old_age": "寿终正寝",
@@ -23,7 +22,6 @@ var _body_lbl: Label = null
 var _confirm_btn: Button = null
 var _confirming: bool = false
 
-
 func _init() -> void:
 	anchor_left = 0.5
 	anchor_right = 0.5
@@ -38,23 +36,22 @@ func _init() -> void:
 	custom_minimum_size = Vector2(500.0, 290.0)
 	z_index = 50
 	visible = false
-	add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT, UiThemeScript.COLOR_AMBER, 3, 8))
+	add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT, UiTheme.COLOR_AMBER, 3, 8))
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	add_child(vbox)
 
-	_title_lbl = UiThemeScript.make_label("此生已尽", UiThemeScript.COLOR_AMBER, 20)
+	_title_lbl = UiTheme.make_label("此生已尽", UiTheme.COLOR_AMBER, 20)
 	vbox.add_child(_title_lbl)
 
-	_body_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_CREAM, 15)
+	_body_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 15)
 	_body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_body_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(_body_lbl)
 
-	_confirm_btn = UiThemeScript.make_button("确认 / 返回登录")
+	_confirm_btn = UiTheme.make_button("确认 / 返回登录")
 	var _ce: int = _confirm_btn.pressed.connect(_on_confirm_pressed)
 	vbox.add_child(_confirm_btn)
-
 
 func show_death(msg: Dictionary) -> void:
 	_confirming = false
@@ -78,7 +75,6 @@ func show_death(msg: Dictionary) -> void:
 	)
 	visible = true
 
-
 func reset() -> void:
 	_confirming = false
 	visible = false
@@ -87,14 +83,11 @@ func reset() -> void:
 	if _confirm_btn != null:
 		_confirm_btn.disabled = false
 
-
 func is_modal_open() -> bool:
 	return visible
 
-
 func get_summary_text() -> String:
 	return _body_lbl.text if _body_lbl != null else ""
-
 
 func _on_confirm_pressed() -> void:
 	if _confirming or not visible:

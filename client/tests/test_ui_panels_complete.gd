@@ -3,13 +3,8 @@ extends SceneTree
 ## Covers SettingsPage, RecipePanel, modal backdrop sync on "X" close, cross-session reset_session_panels,
 ## multi-line chat/admin paragraph capping, social invite queue & double-confirm, and HUD interfaces.
 
-const HudPanelScript := preload("res://scripts/ui/hud_panel.gd")
-const SettingsScript := preload("res://scripts/settings.gd")
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
-
 var _failed: bool = false
 var _done: bool = false
-
 
 func _process(_delta: float) -> bool:
 	if _done:
@@ -30,12 +25,10 @@ func _process(_delta: float) -> bool:
 	quit(0)
 	return true
 
-
 func _assert(cond: bool, msg: String) -> void:
 	if not cond:
 		_failed = true
 		push_error("ASSERT FAILED: " + msg)
-
 
 func _find_button_by_text(node: Node, target_text: String) -> Button:
 	if node is Button:
@@ -48,23 +41,21 @@ func _find_button_by_text(node: Node, target_text: String) -> Button:
 			return found
 	return null
 
-
 func _test_ui_theme_and_buttons() -> void:
-	UiThemeScript.clear_cached_resources()
-	var theme: Theme = UiThemeScript.get_theme()
+	UiTheme.clear_cached_resources()
+	var theme: Theme = UiTheme.get_theme()
 	_assert(theme != null and theme.default_font != null, "UiTheme.get_theme() must provide CJK fallback font")
-	var btn_no_focus: Button = UiThemeScript.make_button("Test")
+	var btn_no_focus: Button = UiTheme.make_button("Test")
 	_assert(btn_no_focus.focus_mode == Control.FOCUS_NONE, "make_button default focus_mode must be FOCUS_NONE")
-	var btn_focus: Button = UiThemeScript.make_button("FocusBtn", true)
+	var btn_focus: Button = UiTheme.make_button("FocusBtn", true)
 	_assert(btn_focus.focus_mode == Control.FOCUS_ALL, "make_button(allow_focus=true) must set FOCUS_ALL")
 	_assert(btn_focus.has_theme_stylebox_override("disabled"), "make_button must set disabled stylebox")
 	_assert(btn_focus.has_theme_color_override("font_disabled_color"), "make_button must set font_disabled_color")
 	btn_no_focus.free()
 	btn_focus.free()
 
-
 func _test_settings_page() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 	hud.set_welcome({"player_entity_id": 42, "role": "player", "lineage_eve_id": 7})
 	hud.open_settings_modal()
@@ -91,9 +82,9 @@ func _test_settings_page() -> void:
 	sp._net_check.button_pressed = true
 	sp._on_save_pressed()
 	_assert(not sp.visible, "saving must close SettingsPage")
-	_assert(SettingsScript.get_int("showFps", 0) == 1, "showFps must be persisted to SettingsScript")
-	_assert(SettingsScript.get_int("showPing", 0) == 1, "showPing must be persisted to SettingsScript")
-	_assert(SettingsScript.get_int("showNet", 0) == 1, "showNet must be persisted to SettingsScript")
+	_assert(ClientSettings.get_int("showFps", 0) == 1, "showFps must be persisted to ClientSettings")
+	_assert(ClientSettings.get_int("showPing", 0) == 1, "showPing must be persisted to ClientSettings")
+	_assert(ClientSettings.get_int("showNet", 0) == 1, "showNet must be persisted to ClientSettings")
 
 	var counts: Dictionary = {"disc": 0, "quit": 0}
 	var _ce: int = sp.disconnect_requested.connect(func() -> void: counts["disc"] = int(counts["disc"]) + 1)
@@ -116,15 +107,14 @@ func _test_settings_page() -> void:
 	_assert(int(counts["quit"]) == 1, "second click on quit must emit quit_game_requested")
 
 	# Restore debug settings to avoid leaking global state to subsequent tests
-	SettingsScript.set_value("showFps", 0, false)
-	SettingsScript.set_value("showPing", 0, false)
-	SettingsScript.set_value("showNet", 0, false)
-	var _restore_err: Error = SettingsScript.save()
+	ClientSettings.set_value("showFps", 0, false)
+	ClientSettings.set_value("showPing", 0, false)
+	ClientSettings.set_value("showNet", 0, false)
+	var _restore_err: Error = ClientSettings.save()
 	hud.free()
 
-
 func _test_recipe_panel() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	var loader: AssetBundleLoader = AssetBundleLoader.new()
 	loader.loaded = true
 	for i: int in range(1, 35):
@@ -167,9 +157,8 @@ func _test_recipe_panel() -> void:
 	_assert(toggled_events == [true, false], "closing RecipePanel via X must emit panel_toggled(false)")
 	hud.free()
 
-
 func _test_modal_backdrop_x_close_sync() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 	hud.set_welcome({"player_entity_id": 11, "role": "admin", "lineage_eve_id": 2})
 	_assert(not hud._modal_backdrop.visible, "in-game without modal must hide backdrop")
@@ -193,9 +182,8 @@ func _test_modal_backdrop_x_close_sync() -> void:
 	_assert(not hud._modal_backdrop.visible, "AdminPanel X must hide modal backdrop (no lock-up)")
 	hud.free()
 
-
 func _test_cross_session_reset() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 	hud.set_welcome({
 		"player_entity_id": 99,
@@ -237,9 +225,8 @@ func _test_cross_session_reset() -> void:
 	_assert(hud._food_pips[0].color.is_equal_approx(Color(0.25, 0.18, 0.12, 0.7)), "reset must restore food pip colors")
 	hud.free()
 
-
 func _test_multiline_paragraph_limits() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 	for i: int in range(120):
 		hud.chat_panel.append_chat({"speaker_name": "P", "text": "a%d\nb%d\nc%d" % [i, i, i]})
@@ -248,9 +235,8 @@ func _test_multiline_paragraph_limits() -> void:
 	_assert(hud.admin_panel._log.get_paragraph_count() <= 200, "AdminPanel multiline paragraph count must stay <= 200")
 	hud.free()
 
-
 func _test_social_admin_death_and_hud_helpers() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 	hud.set_welcome({"player_entity_id": 5, "role": "admin", "lineage_eve_id": 3})
 
@@ -337,18 +323,18 @@ func _test_social_admin_death_and_hud_helpers() -> void:
 	_assert(int(dm_counts["ret"]) == 1, "DeathModal confirm must guard against double re-entry")
 
 	# Restore showNet toggled above
-	SettingsScript.set_value("showNet", 0, true)
+	ClientSettings.set_value("showNet", 0, true)
 
 	# DeathModal z_index & no internal backdrop (UI-2.5 / UI-7.1)
-	_assert(hud.death_modal.z_index == HudPanelScript.Z_DEATH and HudPanelScript.Z_DEATH == 50, "DeathModal z_index must be Z_DEATH (50)")
+	_assert(hud.death_modal.z_index == HudPanel.Z_DEATH and HudPanel.Z_DEATH == 50, "DeathModal z_index must be Z_DEATH (50)")
 	_assert(hud.death_modal is PanelContainer, "DeathModal must be PanelContainer without duplicate internal backdrop")
 
 	# Mute toggle persistence (UI-2.8)
-	var prev_mute: int = SettingsScript.get_int("soundEffectsOff", 0)
+	var prev_mute: int = ClientSettings.get_int("soundEffectsOff", 0)
 	hud._on_mute_pressed()
-	_assert(SettingsScript.get_int("soundEffectsOff", -1) == (1 if hud._muted else 0), "mute toggle must persist to SettingsScript")
+	_assert(ClientSettings.get_int("soundEffectsOff", -1) == (1 if hud._muted else 0), "mute toggle must persist to ClientSettings")
 	hud._on_mute_pressed()
-	SettingsScript.set_value("soundEffectsOff", prev_mute, true)
+	ClientSettings.set_value("soundEffectsOff", prev_mute, true)
 
 	# Login validation & _login_box backdrop sync
 	hud.show_login_panel()
@@ -373,7 +359,6 @@ func _test_social_admin_death_and_hud_helpers() -> void:
 	_assert(int(login_counts["n"]) == 0, "empty identifier must be rejected")
 	hud.free()
 
-
 func _has_descendant_of_type(node: Node, target_class: String) -> bool:
 	if node.is_class(target_class):
 		return true
@@ -382,9 +367,8 @@ func _has_descendant_of_type(node: Node, target_class: String) -> bool:
 			return true
 	return false
 
-
 func _test_round2_audit_regressions() -> void:
-	var hud: HudPanel = HudPanelScript.new()
+	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 
 	# 1. Login key cleared on login success & session reset
@@ -422,15 +406,15 @@ func _test_round2_audit_regressions() -> void:
 
 	# 6. SettingsPage ScrollContainer protection & sfx_volume_changed signal
 	_assert(_has_descendant_of_type(hud.settings_page, "ScrollContainer"), "SettingsPage must include ScrollContainer for low-res safety")
-	var prev_vol: float = SettingsScript.get_float("soundEffectsLoudness", 1.0)
+	var prev_vol: float = ClientSettings.get_float("soundEffectsLoudness", 1.0)
 	var vol_events: Array[float] = []
 	var _ce_vol: int = hud.settings_page.sfx_volume_changed.connect(func(v: float) -> void: vol_events.append(v))
 	hud.open_settings_modal()
 	hud.settings_page._sfx_slider.value = 0.45
 	hud.settings_page._on_save_pressed()
 	_assert(vol_events.size() == 1 and absf(vol_events[0] - 0.45) < 0.01, "SettingsPage save must emit sfx_volume_changed(0.45)")
-	_assert(absf(SettingsScript.get_float("soundEffectsLoudness", -1.0) - 0.45) < 0.01, "soundEffectsLoudness must persist")
-	SettingsScript.set_value("soundEffectsLoudness", prev_vol, true)
+	_assert(absf(ClientSettings.get_float("soundEffectsLoudness", -1.0) - 0.45) < 0.01, "soundEffectsLoudness must persist")
+	ClientSettings.set_value("soundEffectsLoudness", prev_vol, true)
 
 	# 7. ChatPanel selection_enabled, empty speaker formatting, and clear_log clearing history & blacklist
 	_assert(hud.chat_panel._log.selection_enabled, "ChatPanel _log must enable text selection")
@@ -452,14 +436,14 @@ func _test_round2_audit_regressions() -> void:
 	hud._show_fps = true
 	hud.reset_session_panels()
 	_assert(hud._key_edit.text == "", "reset_session_panels must clear _key_edit.text")
-	_assert(hud._muted == (SettingsScript.get_int("soundEffectsOff", 0) == 1), "reset_session_panels must resync _muted")
-	_assert(hud._show_fps == (SettingsScript.get_int("showFps", 0) == 1), "reset_session_panels must resync _show_fps")
+	_assert(hud._muted == (ClientSettings.get_int("soundEffectsOff", 0) == 1), "reset_session_panels must resync _muted")
+	_assert(hud._show_fps == (ClientSettings.get_int("showFps", 0) == 1), "reset_session_panels must resync _show_fps")
 
 	# 9. UiTheme lazy wood texture & PopupMenu CJK font
-	UiThemeScript.clear_cached_resources()
-	UiThemeScript.configure_assets_root("res://assets")
-	_assert(UiThemeScript._wood_tex == null, "UiTheme must not eagerly preload unused _wood_tex")
-	var th: Theme = UiThemeScript.get_theme()
+	UiTheme.clear_cached_resources()
+	UiTheme.configure_assets_root("res://assets")
+	_assert(UiTheme._wood_tex == null, "UiTheme must not eagerly preload unused _wood_tex")
+	var th: Theme = UiTheme.get_theme()
 	_assert(th.get_font("font", "PopupMenu") != null, "UiTheme must assign CJK font to PopupMenu")
 
 	hud.free()

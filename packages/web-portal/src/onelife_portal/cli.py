@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import signal
 import sys
 from pathlib import Path
@@ -18,7 +17,6 @@ _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
 def _read_secret(
     direct: str | None,
     file_path: Path | None,
-    env_name: str,
 ) -> str | None:
     if direct is not None and direct.strip():
         return direct.strip()
@@ -26,8 +24,7 @@ def _read_secret(
         val = Path(file_path).read_text(encoding="utf-8").strip()
         if val:
             return val
-    env_val = os.environ.get(env_name, "").strip()
-    return env_val or None
+    return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,8 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--admin-token",
         type=str,
         default="",
-        help="Shared internal token (X-Internal-Token) for loopback InternalAdminServer "
-        "(or set ONELIFE_ADMIN_TOKEN)",
+        help="Shared internal token (X-Internal-Token) for loopback InternalAdminServer ",
     )
     parser.add_argument(
         "--admin-token-file",
@@ -66,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--player-session-secret",
         type=str,
         default=None,
-        help="HMAC secret for player sessions (or set ONELIFE_PLAYER_SESSION_SECRET)",
+        help="HMAC secret for player sessions",
     )
     parser.add_argument(
         "--player-session-secret-file",
@@ -78,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--admin-session-secret",
         type=str,
         default=None,
-        help="HMAC secret for admin sessions (or set ONELIFE_ADMIN_SESSION_SECRET)",
+        help="HMAC secret for admin sessions",
     )
     parser.add_argument(
         "--admin-session-secret-file",
@@ -124,27 +120,21 @@ def create_portal_from_args(args: argparse.Namespace) -> WebPortalServer:
     admin_token = _read_secret(
         str(args.admin_token) if args.admin_token else None,
         args.admin_token_file,
-        "ONELIFE_ADMIN_TOKEN",
     )
     if not admin_token:
         raise ValueError(
-            "Missing internal admin token: provide --admin-token, --admin-token-file, "
-            "or ONELIFE_ADMIN_TOKEN"
+            "Missing internal admin token: provide --admin-token or --admin-token-file"
         )
 
     player_secret = _read_secret(
         args.player_session_secret,
         getattr(args, "player_session_secret_file", None),
-        "ONELIFE_PLAYER_SESSION_SECRET",
     )
     admin_secret = _read_secret(
         args.admin_session_secret,
         getattr(args, "admin_session_secret_file", None),
-        "ONELIFE_ADMIN_SESSION_SECRET",
     )
-    secure_cookies = bool(getattr(args, "secure_cookies", False)) or (
-        os.environ.get("ONELIFE_SECURE_COOKIES", "").strip().lower() in ("1", "true", "yes")
-    )
+    secure_cookies = bool(getattr(args, "secure_cookies", False))
 
     host = str(args.host).strip()
     if host.lower() not in _LOOPBACK_HOSTS:

@@ -1,16 +1,11 @@
 extends SceneTree
 ## Headless verification for Phase 4A: 3B-3.5 wrap-ups + OneLife Tools EditorPlugin dock/audit.
 
-const DockScript := preload("res://addons/onelife_tools/inspector_dock.gd")
-const AuditScript := preload("res://addons/onelife_tools/asset_audit.gd")
-const AnimLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
-
 var _catalog: String = ""
 var _bad_catalog: String = ""
 var _anims: String = ""
 var _root: String = ""
 var _done: bool = false
-
 
 class RecWS:
 	extends WSClient
@@ -23,7 +18,6 @@ class RecWS:
 	func send_admin_cmd(raw_command: String) -> bool:
 		sent.append(["admin", raw_command])
 		return true
-
 
 func _init() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
@@ -38,7 +32,6 @@ func _init() -> void:
 			"--assets-root":
 				_root = args[i + 1]
 
-
 func _process(_delta: float) -> bool:
 	if _done:
 		return true
@@ -49,14 +42,12 @@ func _process(_delta: float) -> bool:
 	quit(0 if ok else 1)
 	return true
 
-
 func _fail(msg: String) -> bool:
 	push_error(msg)
 	return false
 
-
 func _test_wrapups() -> bool:
-	var packed: PackedScene = load("res://scenes/main.tscn")
+	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
 	var main_node: Node = packed.instantiate()
 	root.add_child(main_node)
 	var hud: HudPanel = main_node.get("hud")
@@ -101,7 +92,6 @@ func _test_wrapups() -> bool:
 	main_node.free()
 	return true
 
-
 func _test_plugin_files() -> bool:
 	var cfg: ConfigFile = ConfigFile.new()
 	if cfg.load("res://addons/onelife_tools/plugin.cfg") != OK:
@@ -117,16 +107,14 @@ func _test_plugin_files() -> bool:
 		return _fail("plugin.gd cannot instantiate (syntax/type error)")
 	return true
 
-
-func _make_dock() -> DockScript:
-	var dock: DockScript = DockScript.new()
+func _make_dock() -> OneLifeInspectorDock:
+	var dock: OneLifeInspectorDock = OneLifeInspectorDock.new()
 	root.add_child(dock)
 	var _rel_res: Dictionary = dock.reload(_catalog, _anims, _root)
 	return dock
 
-
 func _test_dock() -> bool:
-	var dock: DockScript = _make_dock()
+	var dock: OneLifeInspectorDock = _make_dock()
 	if not dock.loader.loaded:
 		return _fail("dock failed to load catalog")
 	if dock.search("1004") != [1004]:
@@ -180,9 +168,8 @@ func _test_dock() -> bool:
 	dock.free()
 	return true
 
-
 func _test_audit() -> bool:
-	var dock: DockScript = _make_dock()
+	var dock: OneLifeInspectorDock = _make_dock()
 	var _aud_res: Dictionary = dock.run_audit()
 	if dock.get_audit_error_count() != 0:
 		return _fail("good bundle should have 0 errors: " + str(dock.last_audit))
@@ -208,12 +195,11 @@ func _test_audit() -> bool:
 	dock.free()
 	return true
 
-
 func _test_lifecycle() -> bool:
 	var before: int = int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))
 	var before_objs: int = int(Performance.get_monitor(Performance.OBJECT_COUNT))
 	for i: int in range(5):
-		var dock: DockScript = _make_dock()
+		var dock: OneLifeInspectorDock = _make_dock()
 		dock.select_object(1004)
 		var _life_aud: Dictionary = dock.run_audit()
 		dock.free()

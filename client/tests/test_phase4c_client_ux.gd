@@ -1,13 +1,8 @@
 extends SceneTree
 ## Phase 4C headless tests: EntityView overhead label, Main focus/click queue, WorldView chunked hydration & culling.
 
-const EntityViewScript := preload("res://scripts/world/entity_view.gd")
-const WorldViewScript := preload("res://scripts/world/world_view.gd")
-const MainScript := preload("res://scripts/main.gd")
-
 var _failed: bool = false
 var _done: bool = false
-
 
 func _process(_delta: float) -> bool:
 	if _done:
@@ -23,15 +18,13 @@ func _process(_delta: float) -> bool:
 	quit(0)
 	return true
 
-
 func _assert(cond: bool, msg: String) -> void:
 	if not cond:
 		_failed = true
 		push_error("ASSERT FAILED: " + msg)
 
-
 func _test_entity_view_labels() -> void:
-	var ev: EntityViewScript = EntityViewScript.new()
+	var ev: EntityView = EntityView.new()
 	ev.entity_id = 7
 	ev.update_from_delta({"entity_id": 7, "x": 0.0, "y": 0.0, "name": "", "cursed": false}, null)
 	_assert(not ev._name_label.visible, "empty name must hide _name_label")
@@ -48,13 +41,12 @@ func _test_entity_view_labels() -> void:
 	_assert(ev._name_label.visible and ev._name_label.text == "[诅咒]", "cursed unnamed must show [诅咒] only")
 	ev.free()
 
-
 func _test_main_focus_and_click_queue() -> void:
-	var main_node: Node2D = MainScript.new()
+	var main_node: Node2D = OneLifeMain.new()
 	root.add_child(main_node)
 	main_node.set("_force_input_ready", true)
 
-	var wv: WorldViewScript = main_node.get("world_view")
+	var wv: WorldView = main_node.get("world_view")
 	_assert(wv != null, "main_node.world_view must be initialized after _ready()")
 	if wv != null:
 		wv.local_entity_id = 1
@@ -83,9 +75,8 @@ func _test_main_focus_and_click_queue() -> void:
 	_assert(int(main_node.call("_compute_target_fps", -1.0, "")) == 60, "headless/unknown refresh must fallback to 60")
 	main_node.free()
 
-
 func _test_world_view_chunked_hydration_and_culling() -> void:
-	var wv: WorldViewScript = WorldViewScript.new()
+	var wv: WorldView = WorldView.new()
 	root.add_child(wv)
 	wv.local_entity_id = 1
 

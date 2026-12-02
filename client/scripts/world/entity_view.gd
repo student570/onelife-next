@@ -2,16 +2,13 @@ class_name EntityView
 extends Node2D
 ## Encapsulates an entity's Mount, Body, Held item, 6 clothing slot overlays, and cached LayeredAnimator state.
 
-const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
-const LayeredAnimatorScript := preload("res://scripts/world/layered_animator.gd")
-const AnimationBundleLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
 const SLOT_DRAW_ORDER: Array[String] = ["s2", "p", "b", "t", "s", "h"]
 const LAYER_SCALE: float = 48.0 / 128.0
 
 var entity_id: int = 0
-var mount_view: LayeredObjectViewScript = null
-var body_view: LayeredObjectViewScript = null
-var held_view: LayeredObjectViewScript = null
+var mount_view: LayeredObjectView = null
+var body_view: LayeredObjectView = null
+var held_view: LayeredObjectView = null
 var clothing_views: Dictionary = {}
 
 var _target_tile: Vector2 = Vector2.ZERO
@@ -46,55 +43,60 @@ var _name_label: Label = null
 var _bubble_label: Label = null
 var _bubble_timer: float = 0.0
 
-
 func _init() -> void:
-	mount_view = LayeredObjectViewScript.new()
+	mount_view = LayeredObjectView.new()
 	mount_view.name = "Mount"
 	mount_view.visible = false
 	add_child(mount_view)
 	for code: String in ["s2", "p"]:
 		clothing_views[code] = _make_slot_view("Cloth_" + code)
-	body_view = LayeredObjectViewScript.new()
+	body_view = LayeredObjectView.new()
 	body_view.name = "Body"
 	add_child(body_view)
 	for code: String in ["b", "t", "s", "h"]:
 		clothing_views[code] = _make_slot_view("Cloth_" + code)
-	held_view = LayeredObjectViewScript.new()
+	held_view = LayeredObjectView.new()
 	held_view.name = "Held"
 	held_view.position = Vector2(14.0, -6.0)
 	add_child(held_view)
+
+	var world_font: Font = UiTheme.get_font()
 
 	_name_label = Label.new()
 	_name_label.position = Vector2(-80.0, -112.0)
 	_name_label.custom_minimum_size = Vector2(160.0, 20.0)
 	_name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_name_label.z_index = 20
+	_name_label.add_theme_font_override("font", world_font)
+	_name_label.add_theme_font_size_override("font_size", 13)
 	_name_label.add_theme_constant_override("outline_size", 3)
 	_name_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.92))
 	_name_label.visible = false
 	add_child(_name_label)
 
 	_bubble_label = Label.new()
-	_bubble_label.position = Vector2(-125.0, -142.0)
+	_bubble_label.position = Vector2(-125.0, -148.0)
 	_bubble_label.custom_minimum_size = Vector2(250.0, 22.0)
 	_bubble_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_bubble_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	_bubble_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_bubble_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_bubble_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_bubble_label.z_index = 21
+	_bubble_label.add_theme_font_override("font", world_font)
+	_bubble_label.add_theme_font_size_override("font_size", 14)
 	_bubble_label.add_theme_constant_override("outline_size", 3)
 	_bubble_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.92))
 	_bubble_label.visible = false
 	add_child(_bubble_label)
 
-
-func _make_slot_view(node_name: String) -> LayeredObjectViewScript:
-	var v: LayeredObjectViewScript = LayeredObjectViewScript.new()
+func _make_slot_view(node_name: String) -> LayeredObjectView:
+	var v: LayeredObjectView = LayeredObjectView.new()
 	v.name = node_name
 	v.visible = false
 	add_child(v)
 	return v
-
 
 func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 	var new_tile: Vector2 = Vector2(float(ed.get("x", 0.0)), float(ed.get("y", 0.0)))
@@ -183,7 +185,6 @@ func update_from_delta(ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
 		if emote_str != "":
 			show_chat_bubble("[" + emote_str + "]", false, 1.5)
 
-
 func _update_held_contained(held_id: int, raw_cont: Variant, asset_loader: AssetBundleLoader) -> void:
 	var norm: Array[int] = []
 	var slots: Array = []
@@ -221,7 +222,7 @@ func _update_held_contained(held_id: int, raw_cont: Variant, asset_loader: Asset
 	held_view.add_child(cont_root)
 	for ci: int in range(norm.size()):
 		var coid: int = norm[ci]
-		var cv: LayeredObjectViewScript = LayeredObjectViewScript.new()
+		var cv: LayeredObjectView = LayeredObjectView.new()
 		if ci < slots.size() and slots[ci] is Dictionary:
 			var slot_d: Dictionary = slots[ci]
 			cv.position = Vector2(float(slot_d.get("x", 0.0)), -float(slot_d.get("y", 0.0))) * LAYER_SCALE
@@ -231,7 +232,6 @@ func _update_held_contained(held_id: int, raw_cont: Variant, asset_loader: Asset
 			cv.position = Vector2(float(ci & 1) * 14.0 - 7.0, -float(ci >> 1) * 12.0 - 6.0)
 		cont_root.add_child(cv)
 		cv.set_object(coid, asset_loader)
-
 
 func _update_label_offsets(render_age: float, is_mounted: bool) -> void:
 	var base_y: float = -112.0
@@ -246,7 +246,6 @@ func _update_label_offsets(render_age: float, is_mounted: bool) -> void:
 		_name_label.position = Vector2(-80.0, name_y)
 	if _bubble_label != null:
 		_bubble_label.position = Vector2(-125.0, name_y - 30.0)
-
 
 func _rebuild_body_anchors(oid: int, asset_loader: AssetBundleLoader) -> void:
 	_anchor_oid = oid
@@ -295,7 +294,6 @@ func _rebuild_body_anchors(oid: int, asset_loader: AssetBundleLoader) -> void:
 				elif (tag.contains("legleft") or tag.contains("footleft")) and not _anchor_indices.has("s2"):
 					_anchor_indices["s2"] = raw_idx
 
-
 func _apply_clothing(raw_ids: Variant, asset_loader: AssetBundleLoader, flipped: bool) -> void:
 	var slot_map: Dictionary = {}
 	if raw_ids is Array and asset_loader != null:
@@ -312,7 +310,7 @@ func _apply_clothing(raw_ids: Variant, asset_loader: AssetBundleLoader, flipped:
 				slot_map[code] = {"id": cid, "def": cdef}
 
 	for code: String in SLOT_DRAW_ORDER:
-		var view: LayeredObjectViewScript = clothing_views[code]
+		var view: LayeredObjectView = clothing_views[code]
 		if slot_map.has(code):
 			var info: Dictionary = slot_map[code]
 			var cid: int = int(info.get("id", 0))
@@ -328,11 +326,10 @@ func _apply_clothing(raw_ids: Variant, asset_loader: AssetBundleLoader, flipped:
 			view.set_object(0, asset_loader)
 			var _es: bool = _slot_offsets.erase(code)
 
-
 func _sync_clothing_positions(flipped: bool) -> void:
 	var bm: Color = body_view.modulate
 	for code: String in SLOT_DRAW_ORDER:
-		var view: LayeredObjectViewScript = clothing_views[code]
+		var view: LayeredObjectView = clothing_views[code]
 		if not view.visible:
 			continue
 		var base_off: Vector2 = _slot_offsets.get(code, Vector2.ZERO)
@@ -363,15 +360,12 @@ func _sync_clothing_positions(flipped: bool) -> void:
 		view.rotation = rot_rad
 		view.modulate = Color(bm.r, bm.g, bm.b, bm.a * anchor_alpha)
 
-
 func set_anim_override(anim_type: int) -> void:
 	_override_anim_type = anim_type
-
 
 func trigger_action_anim(anim_type: int, duration_sec: float = 0.45) -> void:
 	_action_anim_type = anim_type
 	_action_anim_timer = maxf(0.1, duration_sec)
-
 
 func show_chat_bubble(text: String, is_curse: bool = false, duration_sec: float = 4.0) -> void:
 	if _bubble_label == null:
@@ -385,12 +379,10 @@ func show_chat_bubble(text: String, is_curse: bool = false, duration_sec: float 
 	_bubble_label.visible = true
 	_bubble_timer = duration_sec
 
-
 func is_bubble_visible() -> bool:
 	return _bubble_label != null and _bubble_label.visible
 
-
-func step_animation(delta: float, asset_loader: AssetBundleLoader, anim_loader: AnimationBundleLoaderScript) -> void:
+func step_animation(delta: float, asset_loader: AssetBundleLoader, anim_loader: AnimationBundleLoader) -> void:
 	_anim_time += delta
 	if _bubble_timer > 0.0:
 		_bubble_timer -= delta
@@ -410,7 +402,7 @@ func step_animation(delta: float, asset_loader: AssetBundleLoader, anim_loader: 
 
 	var target_type: int = _override_anim_type if _override_anim_type >= 0 else (
 		_action_anim_type if _action_anim_type >= 0 else (
-			LayeredAnimatorScript.ANIM_MOVING if _is_moving else LayeredAnimatorScript.ANIM_GROUND
+			LayeredAnimator.ANIM_MOVING if _is_moving else LayeredAnimator.ANIM_GROUND
 		)
 	)
 	if body_view.object_id != _cached_body_oid or target_type != _cached_body_type or target_type != _last_anim_type:
@@ -418,29 +410,29 @@ func step_animation(delta: float, asset_loader: AssetBundleLoader, anim_loader: 
 		_cached_body_type = target_type
 		_last_anim_type = target_type
 		_cached_body_anim = anim_loader.get_animation(body_view.object_id, target_type, asset_loader)
-		LayeredAnimatorScript.stop_and_reset(body_view)
+		LayeredAnimator.stop_and_reset(body_view)
 		_sync_clothing_positions(_last_flipped)
 		if bool(_cached_body_anim.get("force_zero_start", false)):
 			_anim_time = 0.0
 
 	if not _cached_body_anim.is_empty():
-		LayeredAnimatorScript.apply(body_view, _cached_body_anim, _anim_time)
+		LayeredAnimator.apply(body_view, _cached_body_anim, _anim_time)
 		_sync_clothing_positions(_last_flipped)
 
 	if mount_view != null and mount_view.visible and mount_view.object_id > 0:
-		var mount_type: int = LayeredAnimatorScript.ANIM_MOVING if _is_moving else LayeredAnimatorScript.ANIM_GROUND
+		var mount_type: int = LayeredAnimator.ANIM_MOVING if _is_moving else LayeredAnimator.ANIM_GROUND
 		if mount_view.object_id != _cached_mount_oid or mount_type != _cached_mount_type:
 			_cached_mount_oid = mount_view.object_id
 			_cached_mount_type = mount_type
 			_cached_mount_anim = anim_loader.get_animation(mount_view.object_id, mount_type, asset_loader)
-			LayeredAnimatorScript.stop_and_reset(mount_view)
+			LayeredAnimator.stop_and_reset(mount_view)
 		if not _cached_mount_anim.is_empty():
-			LayeredAnimatorScript.apply(mount_view, _cached_mount_anim, _anim_time)
+			LayeredAnimator.apply(mount_view, _cached_mount_anim, _anim_time)
 
 	if held_view.visible and held_view.object_id > 0:
 		if held_view.object_id != _cached_held_oid:
 			_cached_held_oid = held_view.object_id
-			_cached_held_anim = anim_loader.get_animation(held_view.object_id, LayeredAnimatorScript.ANIM_HELD, asset_loader)
-			LayeredAnimatorScript.stop_and_reset(held_view)
+			_cached_held_anim = anim_loader.get_animation(held_view.object_id, LayeredAnimator.ANIM_HELD, asset_loader)
+			LayeredAnimator.stop_and_reset(held_view)
 		if not _cached_held_anim.is_empty():
-			LayeredAnimatorScript.apply(held_view, _cached_held_anim, _anim_time)
+			LayeredAnimator.apply(held_view, _cached_held_anim, _anim_time)

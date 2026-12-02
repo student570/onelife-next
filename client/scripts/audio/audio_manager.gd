@@ -3,7 +3,6 @@ extends Node
 ## Lightweight runtime audio manager loading WAV/OGG via FileAccess with pooling, mute, throttle, LRU cache, and negative cache.
 ## Degrades safely in headless mode or when audio files are missing.
 
-const SettingsScript := preload("res://scripts/settings.gd")
 const POOL_SIZE: int = 8
 const THROTTLE_MS: int = 60
 const MAX_STREAM_CACHE: int = 128
@@ -19,11 +18,9 @@ var _last_played_ms: Dictionary = {}
 var _pool: Array[AudioStreamPlayer] = []
 var _bgm_player: AudioStreamPlayer = null
 
-
 func _ready() -> void:
 	_ensure_pool()
 	sync_from_settings()
-
 
 func _ensure_pool() -> void:
 	if _pool.is_empty():
@@ -36,7 +33,6 @@ func _ensure_pool() -> void:
 		_bgm_player = AudioStreamPlayer.new()
 		_bgm_player.name = "Bgm"
 		add_child(_bgm_player)
-
 
 func configure(assets_root: String, sounds_table: Dictionary) -> void:
 	for p: AudioStreamPlayer in _pool:
@@ -53,16 +49,14 @@ func configure(assets_root: String, sounds_table: Dictionary) -> void:
 	_last_played_ms.clear()
 	play_count = 0
 
-
 func set_muted(value: bool) -> void:
 	muted = value
 	sync_from_settings()
 
-
 func sync_from_settings() -> void:
-	var sfx_off: bool = SettingsScript.get_int("soundEffectsOff", 0) == 1
-	var music_off: bool = SettingsScript.get_int("musicOff", 0) == 1
-	var music_vol: float = clampf(SettingsScript.get_float("musicLoudness", 1.0), 0.0, 1.0)
+	var sfx_off: bool = ClientSettings.get_int("soundEffectsOff", 0) == 1
+	var music_off: bool = ClientSettings.get_int("musicOff", 0) == 1
+	var music_vol: float = clampf(ClientSettings.get_float("musicLoudness", 1.0), 0.0, 1.0)
 	if muted or sfx_off:
 		for p: AudioStreamPlayer in _pool:
 			if is_instance_valid(p):
@@ -73,10 +67,8 @@ func sync_from_settings() -> void:
 		else:
 			_bgm_player.volume_db = linear_to_db(music_vol)
 
-
 func is_headless() -> bool:
 	return DisplayServer.get_name() == "headless"
-
 
 func _pick_player() -> AudioStreamPlayer:
 	_ensure_pool()
@@ -88,10 +80,9 @@ func _pick_player() -> AudioStreamPlayer:
 			quietest = p
 	return quietest
 
-
 func play_sound(sound_id: int, volume: float = 1.0) -> bool:
-	var cfg_muted: bool = SettingsScript.get_int("soundEffectsOff", 0) == 1
-	var master_vol: float = clampf(SettingsScript.get_float("soundEffectsLoudness", 1.0), 0.0, 1.0)
+	var cfg_muted: bool = ClientSettings.get_int("soundEffectsOff", 0) == 1
+	var master_vol: float = clampf(ClientSettings.get_float("soundEffectsLoudness", 1.0), 0.0, 1.0)
 	if muted or cfg_muted or master_vol <= 0.001 or volume <= 0.001 or (volume * master_vol) <= 0.001 or sound_id <= 0:
 		return false
 	var now: int = Time.get_ticks_msec()
@@ -113,7 +104,6 @@ func play_sound(sound_id: int, volume: float = 1.0) -> bool:
 	player.volume_db = linear_to_db(clampf(volume * master_vol, 0.001, 1.0))
 	player.play()
 	return true
-
 
 func play_sound_spec(spec: String, volume_scale: float = 1.0) -> bool:
 	var trimmed: String = spec.strip_edges()
@@ -143,7 +133,6 @@ func play_sound_spec(spec: String, volume_scale: float = 1.0) -> bool:
 	var chosen_vol: float = float(chosen["vol"])
 	return play_sound(chosen_id, clampf(chosen_vol * volume_scale, 0.001, 1.0))
 
-
 func play_sound_spec_at(
 	spec: String,
 	source_tile: Vector2i,
@@ -156,7 +145,6 @@ func play_sound_spec_at(
 	var atten: float = clampf(1.0 - (dist / maxf(1.0, max_hear_tiles)), 0.05, 1.0)
 	return play_sound_spec(spec, atten * atten)
 
-
 func _prune_throttle_table(now_ms: int) -> void:
 	var expired: Array[int] = []
 	for sid_v: Variant in _last_played_ms.keys():
@@ -166,13 +154,11 @@ func _prune_throttle_table(now_ms: int) -> void:
 	for sid: int in expired:
 		var _er: bool = _last_played_ms.erase(sid)
 
-
 func _touch_cache_key(sound_id: int) -> void:
 	var idx: int = _stream_lru_order.find(sound_id)
 	if idx >= 0:
 		_stream_lru_order.remove_at(idx)
 	_stream_lru_order.append(sound_id)
-
 
 func _put_stream_cache(sound_id: int, stream: AudioStream) -> void:
 	_stream_cache[sound_id] = stream
@@ -181,7 +167,6 @@ func _put_stream_cache(sound_id: int, stream: AudioStream) -> void:
 		var evict_id: int = _stream_lru_order.pop_front()
 		if evict_id != sound_id:
 			var _er: bool = _stream_cache.erase(evict_id)
-
 
 func load_sound_stream(sound_id: int) -> AudioStream:
 	if _stream_cache.has(sound_id):
@@ -197,7 +182,7 @@ func load_sound_stream(sound_id: int) -> AudioStream:
 	if _assets_root == "" or not _is_safe_rel_path(rel_path):
 		_put_stream_cache(sound_id, null)
 		return null
-	var full_path: String = _assets_root.path_join(rel_path)
+	var full_path: String = UpdateManager.resolve_asset_path(rel_path, _assets_root)
 	if not FileAccess.file_exists(full_path):
 		_put_stream_cache(sound_id, null)
 		return null
@@ -215,7 +200,6 @@ func load_sound_stream(sound_id: int) -> AudioStream:
 	_put_stream_cache(sound_id, stream)
 	return stream
 
-
 static func _is_safe_rel_path(rel_path: String) -> bool:
 	if rel_path == "" or rel_path.is_absolute_path():
 		return false
@@ -225,7 +209,6 @@ static func _is_safe_rel_path(rel_path: String) -> bool:
 		if seg == "..":
 			return false
 	return true
-
 
 func _get_sound_meta(sound_id: int) -> Dictionary:
 	if _sounds.has(sound_id):
@@ -240,7 +223,6 @@ func _get_sound_meta(sound_id: int) -> Dictionary:
 			var d2: Dictionary = v2
 			return d2
 	return {}
-
 
 func _decode_wav_buffer(raw: PackedByteArray) -> AudioStreamWAV:
 	if raw.size() < 44:

@@ -2,7 +2,6 @@ class_name ChatPanel
 extends PanelContainer
 ## Bottom-left chat log & input box using safe RichTextLabel.push_color/add_text (no BBCode).
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
 const MAX_LOG_LINES: int = 200
 const MAX_HISTORY: int = 50
 const MAX_BLACKLIST: int = 200
@@ -18,14 +17,13 @@ var _draft_text: String = ""
 var _no_chat: bool = false
 var _blacklist: Array[String] = []
 
-
 func _init() -> void:
 	set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
 	offset_left = 12.0
 	offset_top = -308.0
 	offset_right = 400.0
 	offset_bottom = -108.0
-	add_theme_stylebox_override("panel", UiThemeScript.make_panel_style(UiThemeScript.COLOR_WALNUT_SOFT))
+	add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT_SOFT))
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	add_child(vbox)
@@ -35,7 +33,7 @@ func _init() -> void:
 	_log.selection_enabled = true
 	_log.scroll_following = true
 	_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_log.add_theme_color_override("default_color", UiThemeScript.COLOR_CREAM)
+	_log.add_theme_color_override("default_color", UiTheme.COLOR_CREAM)
 	vbox.add_child(_log)
 
 	var hbox: HBoxContainer = HBoxContainer.new()
@@ -49,10 +47,9 @@ func _init() -> void:
 	_ce = _input.gui_input.connect(_on_input_gui_input)
 	hbox.add_child(_input)
 
-	var send_btn: Button = UiThemeScript.make_button("发送")
+	var send_btn: Button = UiTheme.make_button("发送")
 	_ce = send_btn.pressed.connect(func() -> void: _on_text_submitted(_input.text))
 	hbox.add_child(send_btn)
-
 
 func _on_input_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -73,7 +70,6 @@ func _on_input_gui_input(event: InputEvent) -> void:
 				_input.caret_column = _input.text.length()
 			_input.accept_event()
 
-
 func _on_text_submitted(raw: String) -> void:
 	var txt: String = raw.strip_edges()
 	if txt != "":
@@ -87,10 +83,8 @@ func _on_text_submitted(raw: String) -> void:
 	_input.text = ""
 	_input.release_focus()
 
-
 func set_no_chat(enabled: bool) -> void:
 	_no_chat = enabled
-
 
 func toggle_blacklist(name_or_id: String) -> bool:
 	var key: String = name_or_id.strip_edges().to_lower()
@@ -104,7 +98,6 @@ func toggle_blacklist(name_or_id: String) -> bool:
 		var _drop_b: Variant = _blacklist.pop_front()
 	_blacklist.append(key)
 	return true
-
 
 func is_message_blocked(msg: Dictionary) -> bool:
 	var is_sys: bool = bool(msg.get("is_system", false))
@@ -120,7 +113,6 @@ func is_message_blocked(msg: Dictionary) -> bool:
 		return true
 	return false
 
-
 func append_chat(msg: Dictionary) -> void:
 	if is_message_blocked(msg):
 		return
@@ -132,13 +124,13 @@ func append_chat(msg: Dictionary) -> void:
 	var text: String = str(msg.get("text", ""))
 	var is_curse: bool = bool(msg.get("is_curse", false))
 	var is_err: bool = bool(msg.get("is_error", false))
-	var color: Color = UiThemeScript.COLOR_CREAM
+	var color: Color = UiTheme.COLOR_CREAM
 	var line: String = ("%s: %s" % [speaker, text]) if speaker != "" else text
 	if is_curse:
-		color = UiThemeScript.COLOR_CRIMSON
+		color = UiTheme.COLOR_CRIMSON
 		line = ("[诅咒] %s: %s" % [speaker, text]) if speaker != "" else ("[诅咒] %s" % text)
 	elif is_sys:
-		color = UiThemeScript.COLOR_CRIMSON if is_err else UiThemeScript.COLOR_AMBER
+		color = UiTheme.COLOR_CRIMSON if is_err else UiTheme.COLOR_AMBER
 		line = "[系统] %s" % text
 	for seg: String in line.split("\n"):
 		_log.push_color(color)
@@ -149,7 +141,6 @@ func append_chat(msg: Dictionary) -> void:
 		if not _log.remove_paragraph(0):
 			break
 
-
 func reset() -> void:
 	clear_log()
 	if _input != null:
@@ -157,28 +148,22 @@ func reset() -> void:
 		_input.release_focus()
 	visible = false
 
-
 func get_message_count() -> int:
 	return _messages.size()
-
 
 func get_log_text() -> String:
 	return _log.get_parsed_text() if _log != null else ""
 
-
 func is_input_focused() -> bool:
 	return _input != null and _input.has_focus()
-
 
 func focus_input() -> void:
 	if _input != null:
 		_input.grab_focus()
 
-
 func unfocus_input() -> void:
 	if _input != null:
 		_input.release_focus()
-
 
 func clear_log() -> void:
 	_messages.clear()

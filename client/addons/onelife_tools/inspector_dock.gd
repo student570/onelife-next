@@ -3,11 +3,6 @@ class_name OneLifeInspectorDock
 extends VBoxContainer
 ## Read-only asset/animation inspector. Never loads server_world.msgpack.
 
-const AssetAuditScript := preload("res://addons/onelife_tools/asset_audit.gd")
-const AnimationBundleLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
-const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
-const LayeredAnimatorScript := preload("res://scripts/world/layered_animator.gd")
-
 const DEFAULT_CATALOG: String = "res://assets/client_catalog.msgpack"
 const DEFAULT_ANIMS: String = "res://assets/client_animations.msgpack"
 const DEFAULT_ROOT: String = "res://assets"
@@ -17,11 +12,11 @@ const SEARCH_DEBOUNCE_SEC: float = 0.15
 const AGES: Array[float] = [5.0, 20.0, 55.0]
 
 var loader: AssetBundleLoader = null
-var anim_loader: AnimationBundleLoaderScript = null
+var anim_loader: AnimationBundleLoader = null
 var assets_root: String = DEFAULT_ROOT
 var catalog_path: String = DEFAULT_CATALOG
 var anim_path: String = DEFAULT_ANIMS
-var preview_view: LayeredObjectViewScript = null
+var preview_view: LayeredObjectView = null
 var selected_id: int = 0
 var preview_age: float = 20.0
 var preview_worn: bool = false
@@ -43,11 +38,9 @@ var _worn_check: CheckBox = null
 var _held_check: CheckBox = null
 var _initial_reload_done: bool = false
 
-
 func _init() -> void:
 	name = "OneLife"
 	custom_minimum_size = Vector2(260.0, 400.0)
-
 
 func _ready() -> void:
 	set_process(false)
@@ -55,11 +48,9 @@ func _ready() -> void:
 	if loader == null:
 		call_deferred("_initial_reload")
 
-
 func _initial_reload() -> void:
 	if not _initial_reload_done and loader == null:
 		var _res: Dictionary = reload()
-
 
 func _build_ui() -> void:
 	_search_timer = Timer.new()
@@ -83,7 +74,7 @@ func _build_ui() -> void:
 	_preview_host.clip_contents = true
 	_ce = _preview_host.resized.connect(_center_preview)
 	add_child(_preview_host)
-	preview_view = LayeredObjectViewScript.new()
+	preview_view = LayeredObjectView.new()
 	preview_view.position = Vector2(130.0, 100.0)
 	_preview_host.add_child(preview_view)
 	_center_preview()
@@ -107,7 +98,7 @@ func _build_ui() -> void:
 	var anim_row: HFlowContainer = HFlowContainer.new()
 	add_child(anim_row)
 	var names: Array[String] = ["GROUND", "MOVING", "HELD"]
-	var types: Array[int] = [LayeredAnimatorScript.ANIM_GROUND, LayeredAnimatorScript.ANIM_MOVING, LayeredAnimatorScript.ANIM_HELD]
+	var types: Array[int] = [LayeredAnimator.ANIM_GROUND, LayeredAnimator.ANIM_MOVING, LayeredAnimator.ANIM_HELD]
 	for i: int in range(names.size()):
 		var b: Button = Button.new()
 		b.text = names[i]
@@ -139,7 +130,6 @@ func _build_ui() -> void:
 	_report = _make_log(160.0)
 	add_child(_report)
 
-
 func _center_preview() -> void:
 	if preview_view == null or _preview_host == null:
 		return
@@ -149,7 +139,6 @@ func _center_preview() -> void:
 	else:
 		preview_view.position = Vector2(130.0, 100.0)
 
-
 func _make_log(min_h: float) -> RichTextLabel:
 	var rt: RichTextLabel = RichTextLabel.new()
 	rt.bbcode_enabled = false
@@ -157,7 +146,6 @@ func _make_log(min_h: float) -> RichTextLabel:
 	rt.scroll_following = false
 	rt.custom_minimum_size = Vector2(0.0, min_h)
 	return rt
-
 
 func cleanup() -> void:
 	_initial_reload_done = true
@@ -182,7 +170,6 @@ func cleanup() -> void:
 	loader = null
 	anim_loader = null
 
-
 func reload(
 	new_catalog: String = "", new_anims: String = "", new_root: String = ""
 ) -> Dictionary:
@@ -194,7 +181,7 @@ func reload(
 	if new_root != "":
 		assets_root = new_root
 	loader = AssetBundleLoader.new()
-	anim_loader = AnimationBundleLoaderScript.new()
+	anim_loader = AnimationBundleLoader.new()
 	var load_errors: Array[String] = []
 	var res: Dictionary = loader.load_catalog(catalog_path, assets_root)
 	if not bool(res.get("ok", false)):
@@ -228,7 +215,6 @@ func reload(
 			_write_log(_report, load_errors)
 	return res
 
-
 func _chinese_name(oid: int) -> String:
 	if loader == null:
 		return ""
@@ -238,7 +224,6 @@ func _chinese_name(oid: int) -> String:
 	if loader.i18n_objects_chinese.has(ks):
 		return str(loader.i18n_objects_chinese[ks])
 	return ""
-
 
 func _base_name(oid: int) -> String:
 	if loader == null:
@@ -252,7 +237,6 @@ func _base_name(oid: int) -> String:
 		var tags: Dictionary = tags_v
 		return str(tags.get("base_name", ""))
 	return ""
-
 
 func search(query: String) -> Array[int]:
 	var out: Array[int] = []
@@ -287,14 +271,12 @@ func search(query: String) -> Array[int]:
 				break
 	return out
 
-
 func _on_search_changed(text: String) -> void:
 	_pending_search_text = text
 	if _search_timer != null and _search_timer.is_inside_tree():
 		_search_timer.start(SEARCH_DEBOUNCE_SEC)
 	else:
 		_apply_search_filter()
-
 
 func _apply_search_filter() -> void:
 	if _results == null:
@@ -306,11 +288,9 @@ func _apply_search_filter() -> void:
 	for oid: int in _result_ids:
 		var _item_idx: int = _results.add_item("%d  %s" % [oid, loader.get_object_display_name(oid)])
 
-
 func _on_result_selected(index: int) -> void:
 	if index >= 0 and index < _result_ids.size():
 		select_object(_result_ids[index])
-
 
 func select_object(oid: int) -> void:
 	selected_id = oid
@@ -321,30 +301,25 @@ func select_object(oid: int) -> void:
 	_refresh_preview(true)
 	_show_info()
 
-
 func _refresh_preview(force: bool) -> void:
 	if preview_view == null or loader == null:
 		return
 	preview_view.set_object(selected_id, loader, force, preview_age, preview_worn, preview_held)
-
 
 func set_preview_age(age: float) -> void:
 	preview_age = age
 	_refresh_preview(false)
 	_show_info()
 
-
 func set_preview_worn(on: bool) -> void:
 	preview_worn = on
 	_refresh_preview(false)
 	_show_info()
 
-
 func set_preview_held(on: bool) -> void:
 	preview_held = on
 	_refresh_preview(false)
 	_show_info()
-
 
 func play_anim(a_type: int) -> bool:
 	if selected_id <= 0 or anim_loader == null or loader == null:
@@ -360,11 +335,9 @@ func play_anim(a_type: int) -> bool:
 	set_process(true)
 	return true
 
-
 func toggle_pause() -> void:
 	anim_paused = not anim_paused
 	set_process(anim_type >= 0 and not anim_paused)
-
 
 func reset_anim() -> void:
 	anim_elapsed = 0.0
@@ -372,20 +345,17 @@ func reset_anim() -> void:
 		preview_view.reset_to_rest_poses()
 	set_process(anim_type >= 0 and not anim_paused)
 
-
 func _process(delta: float) -> void:
 	if anim_type < 0 or anim_paused or preview_view == null:
 		return
 	step_anim(delta)
-
 
 func step_anim(delta: float) -> void:
 	if anim_type < 0 or selected_id <= 0 or anim_loader == null or preview_view == null or loader == null:
 		return
 	anim_elapsed += delta
 	var def: Dictionary = anim_loader.get_animation(selected_id, anim_type, loader)
-	LayeredAnimatorScript.apply(preview_view, def, anim_elapsed)
-
+	LayeredAnimator.apply(preview_view, def, anim_elapsed)
 
 func get_info_lines() -> Array[String]:
 	var lines: Array[String] = []
@@ -400,7 +370,7 @@ func get_info_lines() -> Array[String]:
 	var chain: Array[String] = []
 	var cur: int = oid
 	var guard: int = 0
-	while (loader.dummy_overrides.has(cur) or loader.dummy_overrides.has(str(cur))) and guard <= AssetAuditScript.MAX_DEPTH:
+	while (loader.dummy_overrides.has(cur) or loader.dummy_overrides.has(str(cur))) and guard <= AssetAudit.MAX_DEPTH:
 		var ov_v: Variant = loader.dummy_overrides[cur] if loader.dummy_overrides.has(cur) else loader.dummy_overrides[str(cur)]
 		var ov: Dictionary = ov_v if ov_v is Dictionary else {}
 		cur = int(ov.get("parent_id", 0))
@@ -418,9 +388,9 @@ func get_info_lines() -> Array[String]:
 	lines.append("creation_sound: %s" % str(d.get("creation_sound", "")))
 	var anims: Array[String] = []
 	var type_names: Dictionary = {
-		LayeredAnimatorScript.ANIM_GROUND: "GROUND",
-		LayeredAnimatorScript.ANIM_MOVING: "MOVING",
-		LayeredAnimatorScript.ANIM_HELD: "HELD",
+		LayeredAnimator.ANIM_GROUND: "GROUND",
+		LayeredAnimator.ANIM_MOVING: "MOVING",
+		LayeredAnimator.ANIM_HELD: "HELD",
 	}
 	for t_v: Variant in type_names.keys():
 		var t: int = int(t_v)
@@ -429,10 +399,8 @@ func get_info_lines() -> Array[String]:
 	lines.append("animations: %s" % (", ".join(anims) if not anims.is_empty() else "(none)"))
 	return lines
 
-
 func _show_info() -> void:
 	_write_log(_info, get_info_lines())
-
 
 func _write_log(rt: RichTextLabel, lines: Array[String]) -> void:
 	if rt == null:
@@ -448,12 +416,10 @@ func _write_log(rt: RichTextLabel, lines: Array[String]) -> void:
 			rt.pop()
 			rt.newline()
 
-
 func run_audit() -> Dictionary:
-	last_audit = AssetAuditScript.run(loader, anim_loader, assets_root)
-	_write_log(_report, AssetAuditScript.format_report(last_audit))
+	last_audit = AssetAudit.run(loader, anim_loader, assets_root)
+	_write_log(_report, AssetAudit.format_report(last_audit))
 	return last_audit
-
 
 func get_audit_error_count() -> int:
 	var errs_v: Variant = last_audit.get("errors", [])
@@ -461,7 +427,6 @@ func get_audit_error_count() -> int:
 		var errs_arr: Array = errs_v
 		return errs_arr.size()
 	return 0
-
 
 func get_report_text() -> String:
 	return _report.get_parsed_text() if _report != null else ""

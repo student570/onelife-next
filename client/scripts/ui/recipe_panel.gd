@@ -2,7 +2,6 @@ class_name RecipePanel
 extends PanelContainer
 ## In-game recipe/tech-tree lookup panel ([T] toggle) powered by ClientCatalogBundle.transitions.
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
 const MAX_SEARCH_RESULTS: int = 25
 
 signal panel_toggled(is_open: bool)
@@ -11,7 +10,6 @@ var asset_loader: AssetBundleLoader = null
 var _search_edit: LineEdit = null
 var _list_box: VBoxContainer = null
 var _recipe_log: RichTextLabel = null
-
 
 func _init() -> void:
 	anchor_left = 0.5
@@ -23,17 +21,17 @@ func _init() -> void:
 	offset_top = -180.0
 	offset_bottom = 180.0
 	visible = false
-	add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
+	add_theme_stylebox_override("panel", UiTheme.make_panel_style())
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	add_child(vbox)
 
 	var hdr: HBoxContainer = HBoxContainer.new()
 	vbox.add_child(hdr)
-	var title: Label = UiThemeScript.make_label("合成配方查询 [T]", UiThemeScript.COLOR_AMBER, 16)
+	var title: Label = UiTheme.make_label("合成配方查询 [T]", UiTheme.COLOR_AMBER, 16)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
-	var close_btn: Button = UiThemeScript.make_button("X")
+	var close_btn: Button = UiTheme.make_button("X")
 	var _ce: int = close_btn.pressed.connect(func() -> void: set_panel_visible(false))
 	hdr.add_child(close_btn)
 
@@ -44,7 +42,7 @@ func _init() -> void:
 	_search_edit.placeholder_text = "输入物品名称或 ID 搜索..."
 	_ce = _search_edit.text_submitted.connect(func(_t: String) -> void: _refresh_search())
 	srow.add_child(_search_edit)
-	var sbtn: Button = UiThemeScript.make_button("搜索")
+	var sbtn: Button = UiTheme.make_button("搜索")
 	_ce = sbtn.pressed.connect(_refresh_search)
 	srow.add_child(sbtn)
 
@@ -66,7 +64,6 @@ func _init() -> void:
 	_recipe_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	split.add_child(_recipe_log)
 
-
 func set_panel_visible(open: bool) -> void:
 	var changed: bool = visible != open
 	visible = open
@@ -79,10 +76,8 @@ func set_panel_visible(open: bool) -> void:
 	if changed:
 		panel_toggled.emit(visible)
 
-
 func toggle_panel() -> void:
 	set_panel_visible(not visible)
-
 
 func reset() -> void:
 	set_panel_visible(false)
@@ -94,7 +89,6 @@ func reset() -> void:
 			ch.queue_free()
 	if _recipe_log != null:
 		_recipe_log.clear()
-
 
 func _refresh_search() -> void:
 	if _list_box == null or _recipe_log == null or _search_edit == null:
@@ -116,7 +110,7 @@ func _refresh_search() -> void:
 	for i: int in range(count):
 		var oid: int = ids[i]
 		var lbl: String = "%s (#%d)" % [asset_loader.get_object_display_name(oid), oid]
-		var btn: Button = UiThemeScript.make_button(lbl)
+		var btn: Button = UiTheme.make_button(lbl)
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.clip_text = true
 		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -124,9 +118,9 @@ func _refresh_search() -> void:
 		var _ce: int = btn.pressed.connect(func() -> void: _show_recipes(oid))
 		_list_box.add_child(btn)
 	if truncated:
-		var cap_lbl: Label = UiThemeScript.make_label(
+		var cap_lbl: Label = UiTheme.make_label(
 			"仅显示前 %d 条结果，请细化搜索词" % MAX_SEARCH_RESULTS,
-			UiThemeScript.COLOR_MUTED,
+			UiTheme.COLOR_MUTED,
 			11,
 		)
 		cap_lbl.clip_text = true
@@ -134,7 +128,6 @@ func _refresh_search() -> void:
 		_list_box.add_child(cap_lbl)
 	if count > 0:
 		_show_recipes(ids[0])
-
 
 func _show_recipes(oid: int) -> void:
 	if _recipe_log == null:
@@ -152,7 +145,6 @@ func _show_recipes(oid: int) -> void:
 		var na: String = _fmt_id(int(r.get("new_actor", 0)))
 		var nt: String = _fmt_id(int(r.get("new_target", 0)))
 		_recipe_log.add_text("%s + %s -> %s + %s\n" % [a, t, na, nt])
-
 
 func _fmt_id(oid: int) -> String:
 	if oid == -1:

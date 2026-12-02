@@ -4,14 +4,7 @@ extends SceneTree
 ## - Dual clothing="s" -> s/s2 routing, body-part anchor sync, invis_holding filter, real v441 6-slot + OGG decode
 ## - WorldView _hydrated_chunks sound-storm prevention, play_sound_spec(":", "-1:0,100:0.5"), WAV PCM/8-bit/negative cache
 
-const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
-const EntityViewScript := preload("res://scripts/world/entity_view.gd")
-const AnimationBundleLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
-const LayeredAnimatorScript := preload("res://scripts/world/layered_animator.gd")
-const AudioManagerScript := preload("res://scripts/audio/audio_manager.gd")
-
 var _done: bool = false
-
 
 func _process(_delta: float) -> bool:
 	if _done:
@@ -20,7 +13,6 @@ func _process(_delta: float) -> bool:
 	var ok: bool = _run_tests()
 	quit(0 if ok else 1)
 	return true
-
 
 func _run_tests() -> bool:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
@@ -42,21 +34,21 @@ func _run_tests() -> bool:
 	if not bool(loader.load_catalog(cat_path, assets_root).get("ok", false)):
 		push_error("load_catalog failed")
 		return false
-	var anim_loader: AnimationBundleLoaderScript = AnimationBundleLoaderScript.new()
+	var anim_loader: AnimationBundleLoader = AnimationBundleLoader.new()
 	if not bool(anim_loader.load_animations(anim_path).get("ok", false)):
 		push_error("load_animations failed")
 		return false
 
 	# 1. process_frame_time() dual boundary & explicit fade=0
-	var ft_cont: float = LayeredAnimatorScript.process_frame_time(1.5, 0.5, 0.0, 0.0)
+	var ft_cont: float = LayeredAnimator.process_frame_time(1.5, 0.5, 0.0, 0.0)
 	if absf(ft_cont - 1.0) > 0.001:
 		push_error("start_pause with dur=0,pause=0 froze: %f" % ft_cont)
 		return false
-	var ft_fold: float = LayeredAnimatorScript.process_frame_time(3.5, 0.5, 1.0, 1.0)
+	var ft_fold: float = LayeredAnimator.process_frame_time(3.5, 0.5, 1.0, 1.0)
 	if absf(ft_fold - 2.0) > 0.001:
 		push_error("periodic pause folding mismatch: %f" % ft_fold)
 		return false
-	var zero_fade_res: Dictionary = LayeredAnimatorScript.eval_track(
+	var zero_fade_res: Dictionary = LayeredAnimator.eval_track(
 		[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
 		0.5
 	)
@@ -65,7 +57,7 @@ func _run_tests() -> bool:
 		return false
 
 	# 2. Age-bracket debounce
-	var lv: LayeredObjectViewScript = LayeredObjectViewScript.new()
+	var lv: LayeredObjectView = LayeredObjectView.new()
 	root.add_child(lv)
 	lv.set_object(1004, loader, false, 15.0)
 	var sp_mid: Sprite2D = lv.get_layer_sprite_by_source_index(1)
@@ -77,19 +69,19 @@ func _run_tests() -> bool:
 
 	# 3. rot_center + rigid-body orbit + hidden middle parent bone preservation
 	lv.set_object(1006, loader)
-	var anim_1006: Dictionary = anim_loader.get_animation(1006, LayeredAnimatorScript.ANIM_MOVING, loader)
-	LayeredAnimatorScript.apply(lv, anim_1006, 0.25)
+	var anim_1006: Dictionary = anim_loader.get_animation(1006, LayeredAnimator.ANIM_MOVING, loader)
+	LayeredAnimator.apply(lv, anim_1006, 0.25)
 	var orbit_sp: Sprite2D = lv.get_layer_sprite_by_source_index(2)
 	if orbit_sp == null or orbit_sp.position.distance_to(Vector2(6.0, 6.0)) > 0.05:
 		push_error("Rigid-body orbit with rot_center & hidden parent failed: " + str(orbit_sp.position if orbit_sp else Vector2.ZERO))
 		return false
-	LayeredAnimatorScript.stop_and_reset(lv)
+	LayeredAnimator.stop_and_reset(lv)
 	if orbit_sp.position.distance_to(Vector2(12.0, 0.0)) > 0.01:
 		push_error("stop_and_reset did not restore orbit rest pose")
 		return false
 
 	# 4. Dual clothing="s" -> s/s2 routing + invis_holding
-	var ev: EntityViewScript = EntityViewScript.new()
+	var ev: EntityView = EntityView.new()
 	root.add_child(ev)
 	ev.update_from_delta({
 		"object_id": 1004,
@@ -98,8 +90,8 @@ func _run_tests() -> bool:
 		"held_object_id": 1007,
 		"clothing_ids": [301, 302, 303, 304, 305, 306],
 	}, loader)
-	for code: String in EntityViewScript.SLOT_DRAW_ORDER:
-		var slot_v: LayeredObjectViewScript = ev.clothing_views[code]
+	for code: String in EntityView.SLOT_DRAW_ORDER:
+		var slot_v: LayeredObjectView = ev.clothing_views[code]
 		if not slot_v.visible:
 			push_error("Clothing slot %s should be visible" % code)
 			return false
@@ -108,7 +100,7 @@ func _run_tests() -> bool:
 		return false
 
 	# 5. Audio edge cases & WorldView sound-storm prevention
-	var audio: AudioManagerScript = AudioManagerScript.new()
+	var audio: AudioManager = AudioManager.new()
 	root.add_child(audio)
 	audio.configure(assets_root, loader.sounds)
 	if audio.play_sound_spec(":"):
@@ -150,11 +142,11 @@ func _run_tests() -> bool:
 		if not bool(r_loader.load_catalog(real_root.path_join("client_catalog.msgpack"), real_root).get("ok", false)):
 			push_error("Real catalog load failed")
 			return false
-		var r_anim: AnimationBundleLoaderScript = AnimationBundleLoaderScript.new()
+		var r_anim: AnimationBundleLoader = AnimationBundleLoader.new()
 		if not bool(r_anim.load_animations(real_root.path_join("client_animations.msgpack")).get("ok", false)):
 			push_error("Real animations load failed")
 			return false
-		var r_ev: EntityViewScript = EntityViewScript.new()
+		var r_ev: EntityView = EntityView.new()
 		root.add_child(r_ev)
 		r_ev.update_from_delta({
 			"object_id": 19,
@@ -164,18 +156,18 @@ func _run_tests() -> bool:
 			"y": 0.0,
 			"clothing_ids": [199, 201, 128, 203, 203, 198],
 		}, r_loader)
-		for code: String in EntityViewScript.SLOT_DRAW_ORDER:
-			var r_slot_v: LayeredObjectViewScript = r_ev.clothing_views[code]
+		for code: String in EntityView.SLOT_DRAW_ORDER:
+			var r_slot_v: LayeredObjectView = r_ev.clothing_views[code]
 			if not r_slot_v.visible:
 				push_error("Real v441 slot %s not visible" % code)
 				return false
-		var r_hat: LayeredObjectViewScript = r_ev.clothing_views["h"]
-		var r_shoe: LayeredObjectViewScript = r_ev.clothing_views["s"]
+		var r_hat: LayeredObjectView = r_ev.clothing_views["h"]
+		var r_shoe: LayeredObjectView = r_ev.clothing_views["s"]
 		if r_hat.position.y >= r_shoe.position.y:
 			push_error("Real hat should sit above shoe: hat=%s shoe=%s" % [str(r_hat.position), str(r_shoe.position)])
 			return false
 		r_ev.step_animation(0.2, r_loader, r_anim)
-		var r_audio: AudioManagerScript = AudioManagerScript.new()
+		var r_audio: AudioManager = AudioManager.new()
 		root.add_child(r_audio)
 		r_audio.configure(real_root, r_loader.sounds)
 		if not (r_audio.load_sound_stream(1940) is AudioStreamOggVorbis):

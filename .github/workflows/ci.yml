@@ -60,11 +60,12 @@ jobs:
           print('[RELEASE VERIFY OK] export presets & client tree passed static gate.')
           "
 
-      - name: Guard against tracked dist/ artifacts
+      - name: Guard against tracked build artifacts & caches
         run: |
-          if [ -n "$(git ls-files dist/)" ]; then
-            echo "[CI ERROR] Tracked files found under dist/:" >&2
-            git ls-files dist/ >&2
+          FORBIDDEN="$(git ls-files dist/ .venv/ .pytest_cache/ .ruff_cache/ client/.godot/ '*__pycache__*' '*.pyc' '*.pyo')"
+          if [ -n "${FORBIDDEN}" ]; then
+            echo "[CI ERROR] Tracked forbidden artifacts/caches found:" >&2
+            echo "${FORBIDDEN}" | head -n 50 >&2
             exit 1
           fi
 
@@ -112,7 +113,9 @@ jobs:
             res://tests/test_phase3b3_ui_panels.gd \
             res://tests/test_phase4a_editor_plugin.gd \
             res://tests/test_phase4c_client_ux.gd \
-            res://tests/test_ui_panels_complete.gd; do
+            res://tests/test_ui_panels_complete.gd \
+            res://tests/test_update_manager.gd \
+            res://tests/test_ui_ux_regressions.gd; do
             echo "=== Running ${script} ==="
             godot --headless --path client --script "${script}"
           done

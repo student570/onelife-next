@@ -90,21 +90,6 @@ class R2Config:
             "(http:// is only permitted for loopback hosts with allow_insecure_http=True)"
         )
 
-    @classmethod
-    def from_env(cls) -> R2Config:
-        """Build R2Config from standard R2_* environment variables."""
-        allow_raw = os.environ.get("R2_ALLOW_INSECURE_HTTP", "").strip().lower()
-        return cls(
-            endpoint_url=os.environ.get("R2_ENDPOINT_URL", "").strip(),
-            bucket=os.environ.get("R2_BUCKET", "").strip(),
-            access_key_id=os.environ.get("R2_ACCESS_KEY_ID", "").strip(),
-            secret_access_key=os.environ.get("R2_SECRET_ACCESS_KEY", "").strip(),
-            region=os.environ.get("R2_REGION", "auto").strip() or "auto",
-            prefix=os.environ.get("R2_PREFIX", "backups/"),
-            timeout_sec=float(os.environ.get("R2_TIMEOUT_SEC", "60.0")),
-            allow_insecure_http=allow_raw in ("1", "true", "yes"),
-        )
-
 
 @dataclass(frozen=True)
 class R2ObjectInfo:
@@ -666,21 +651,21 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("Backup config must be a JSON object")
     cfg = {str(k): v for k, v in cast(dict[object, object], raw_cfg).items()}
 
-    access_key_id = os.environ.get("R2_ACCESS_KEY_ID") or str(cfg.get("access_key_id", ""))
-    secret_access_key = os.environ.get("R2_SECRET_ACCESS_KEY") or str(
-        cfg.get("secret_access_key", "")
-    )
+    access_key_id = str(cfg.get("access_key_id", "")).strip()
+    secret_access_key = str(cfg.get("secret_access_key", "")).strip()
     if not access_key_id or not secret_access_key:
-        raise ValueError("R2 credentials missing (set R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY)")
+        raise ValueError(
+            "R2 credentials missing in --config JSON (access_key_id/secret_access_key)"
+        )
 
     raw_allow_insecure = cfg.get("allow_insecure_http", False)
     if not isinstance(raw_allow_insecure, bool):
         raise ValueError("allow_insecure_http must be a boolean")
 
-    endpoint_url = os.environ.get("R2_ENDPOINT_URL") or str(cfg.get("endpoint_url", ""))
-    bucket = os.environ.get("R2_BUCKET") or str(cfg.get("bucket", ""))
-    region = os.environ.get("R2_REGION") or str(cfg.get("region", "auto"))
-    prefix = os.environ.get("R2_PREFIX") or str(cfg.get("prefix", "backups/"))
+    endpoint_url = str(cfg.get("endpoint_url", "")).strip()
+    bucket = str(cfg.get("bucket", "")).strip()
+    region = str(cfg.get("region", "auto")).strip() or "auto"
+    prefix = str(cfg.get("prefix", "backups/"))
     r2 = R2BackupClient(
         R2Config(
             endpoint_url=endpoint_url,

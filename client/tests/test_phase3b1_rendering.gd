@@ -4,10 +4,7 @@ extends SceneTree
 ## - 12+ layer z_index == 0, 1:1 source index + Rest Pose cache, age_start/age_end filtering
 ## - Real ChunkDeltaBatch biome_quads 4-quadrant tiling, null-loader guard, facing scale preservation
 
-const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
-
 var _done: bool = false
-
 
 func _process(_delta: float) -> bool:
 	if _done:
@@ -16,7 +13,6 @@ func _process(_delta: float) -> bool:
 	var ok: bool = _run_tests()
 	quit(0 if ok else 1)
 	return true
-
 
 func _run_tests() -> bool:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
@@ -49,7 +45,7 @@ func _run_tests() -> bool:
 		return false
 
 	# 2. Null loader must not poison object_id cache
-	var lv: LayeredObjectViewScript = LayeredObjectViewScript.new()
+	var lv: LayeredObjectView = LayeredObjectView.new()
 	root.add_child(lv)
 	lv.set_object(1001, null)
 	lv.set_object(1001, loader)

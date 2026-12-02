@@ -4,8 +4,6 @@ extends RefCounted
 ## Evaluates OneLife CompactAnimationDef (23-float64 tracks) over LayeredObjectView rest poses.
 ## Matches OneLife/gameSource/animationBank.cpp (rotCenterOffset, rigid-body parent orbit, hardened fade).
 
-const LayeredObjectViewScript := preload("res://scripts/world/layered_object_view.gd")
-
 const ANIM_GROUND: int = 0
 const ANIM_HELD: int = 1
 const ANIM_MOVING: int = 2
@@ -54,7 +52,6 @@ static var _acc_dpos: PackedVector2Array = PackedVector2Array()
 static var _acc_drot: PackedFloat64Array = PackedFloat64Array()
 static var _world_fade: PackedFloat64Array = PackedFloat64Array()
 
-
 static func _ensure_buffers(count: int) -> void:
 	if count > _buf_cap:
 		_buf_cap = maxi(count, 32)
@@ -75,7 +72,6 @@ static func _ensure_buffers(count: int) -> void:
 		_local_fade[i] = 1.0
 		_resolved_flag[i] = 0
 
-
 static func process_frame_time(frame_time: float, start_pause: float, dur: float, pause: float) -> float:
 	if is_nan(frame_time) or is_inf(frame_time):
 		return 0.0
@@ -93,13 +89,11 @@ static func process_frame_time(frame_time: float, start_pause: float, dur: float
 			return num_blocks * dur + in_block
 	return t
 
-
 static func get_osc_offset(frame_time: float, offset: float, osc_per_sec: float, amp: float, phase: float) -> float:
 	if amp == 0.0:
 		return offset
 	var cyc: float = fposmod(frame_time * osc_per_sec + phase, 1.0)
 	return offset + amp * sin(cyc * TAU)
-
 
 static func eval_track(track: Array, elapsed_sec: float, h_flip: bool = false) -> Dictionary:
 	if track.size() < 23:
@@ -149,7 +143,6 @@ static func eval_track(track: Array, elapsed_sec: float, h_flip: bool = false) -
 		"fade": fade,
 	}
 
-
 static func _eval_track_into(idx: int, track: Array, elapsed_sec: float, h_flip: bool) -> void:
 	if track.size() < 23:
 		return
@@ -196,8 +189,7 @@ static func _eval_track_into(idx: int, track: Array, elapsed_sec: float, h_flip:
 	_local_drot[idx] = drot
 	_local_fade[idx] = fade
 
-
-static func apply(view: LayeredObjectViewScript, anim_def: Dictionary, elapsed_sec: float) -> void:
+static func apply(view: LayeredObjectView, anim_def: Dictionary, elapsed_sec: float) -> void:
 	if view == null or anim_def.is_empty():
 		return
 	var source_count: int = view.get_source_layer_count()
@@ -235,9 +227,8 @@ static func apply(view: LayeredObjectViewScript, anim_def: Dictionary, elapsed_s
 		sp.rotation = wrot
 		sp.modulate = Color(r_mod.r, r_mod.g, r_mod.b, r_mod.a * wfade)
 
-
 static func _resolve_world_transform(
-	view: LayeredObjectViewScript,
+	view: LayeredObjectView,
 	idx: int,
 	source_count: int,
 	depth: int,
@@ -291,8 +282,7 @@ static func _resolve_world_transform(
 	_world_fade[idx] = world_fade
 	_resolved_flag[idx] = 1
 
-
-static func stop_and_reset(view: LayeredObjectViewScript) -> void:
+static func stop_and_reset(view: LayeredObjectView) -> void:
 	if view == null:
 		return
 	view.reset_to_rest_poses()

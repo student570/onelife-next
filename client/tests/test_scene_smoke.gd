@@ -15,7 +15,7 @@ func _process(_delta: float) -> bool:
 
 
 func _run_smoke() -> bool:
-	var packed: PackedScene = load("res://scenes/main.tscn")
+	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		push_error("Failed to load res://scenes/main.tscn")
 		return false

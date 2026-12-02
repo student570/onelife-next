@@ -464,7 +464,7 @@ static func _is_safe_rel_path(rel_path: String) -> bool:
 func _load_png_texture(rel_path: String) -> Texture2D:
 	if _assets_root == "" or not _is_safe_rel_path(rel_path):
 		return null
-	var full_path: String = _assets_root.path_join(rel_path)
+	var full_path: String = UpdateManager.resolve_asset_path(rel_path, _assets_root)
 	if not FileAccess.file_exists(full_path):
 		return null
 	var raw: PackedByteArray = FileAccess.get_file_as_bytes(full_path)

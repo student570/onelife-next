@@ -2,9 +2,6 @@ class_name SettingsPage
 extends PanelContainer
 ## In-game system menu & login settings modal (adaptive height, real volume, disconnect & quit).
 
-const UiThemeScript := preload("res://scripts/ui/ui_theme.gd")
-const SettingsScript := preload("res://scripts/settings.gd")
-
 signal settings_applied
 signal closed
 signal disconnect_requested
@@ -35,7 +32,6 @@ var _close_confirm_pending: bool = false
 var _disconnect_confirm_pending: bool = false
 var _quit_confirm_pending: bool = false
 
-
 func _init() -> void:
 	anchor_left = 0.5
 	anchor_right = 0.5
@@ -46,17 +42,17 @@ func _init() -> void:
 	custom_minimum_size = Vector2(460.0, 440.0)
 	visible = false
 	z_index = 40
-	add_theme_stylebox_override("panel", UiThemeScript.make_panel_style())
+	add_theme_stylebox_override("panel", UiTheme.make_panel_style())
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 6)
 	add_child(vbox)
 	var hdr: HBoxContainer = HBoxContainer.new()
 	vbox.add_child(hdr)
-	var title: Label = UiThemeScript.make_label("系统菜单与设置 [ESC]", UiThemeScript.COLOR_AMBER, 17)
+	var title: Label = UiTheme.make_label("系统菜单与设置 [ESC]", UiTheme.COLOR_AMBER, 17)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
-	_close_btn = UiThemeScript.make_button("返回")
+	_close_btn = UiTheme.make_button("返回")
 	var _ce: int = _close_btn.pressed.connect(func() -> void: close_panel(false))
 	hdr.add_child(_close_btn)
 
@@ -102,7 +98,7 @@ func _init() -> void:
 
 	var sfx_row: HBoxContainer = HBoxContainer.new()
 	opts_box.add_child(sfx_row)
-	_sfx_lbl = UiThemeScript.make_label("音效音量: 100%", UiThemeScript.COLOR_CREAM, 13)
+	_sfx_lbl = UiTheme.make_label("音效音量: 100%", UiTheme.COLOR_CREAM, 13)
 	sfx_row.add_child(_sfx_lbl)
 	_sfx_slider = HSlider.new()
 	_sfx_slider.min_value = 0.0
@@ -126,33 +122,32 @@ func _init() -> void:
 	_net_check.text = "显示网络"
 	dbg_row.add_child(_net_check)
 
-	_hint_lbl = UiThemeScript.make_label("", UiThemeScript.COLOR_AMBER, 12)
+	_hint_lbl = UiTheme.make_label("", UiTheme.COLOR_AMBER, 12)
 	_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint_lbl.visible = false
+	_hint_lbl.custom_minimum_size = Vector2(0.0, 20.0)
+	_hint_lbl.text = ""
 	vbox.add_child(_hint_lbl)
 
-	var save_btn: Button = UiThemeScript.make_button("保存并应用")
+	var save_btn: Button = UiTheme.make_button("保存并应用")
 	_ce = save_btn.pressed.connect(_on_save_pressed)
 	vbox.add_child(save_btn)
 
 	var action_row: HBoxContainer = HBoxContainer.new()
 	action_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(action_row)
-	_disconnect_btn = UiThemeScript.make_button("返回登录界面 (断开连接)")
+	_disconnect_btn = UiTheme.make_button("返回登录界面 (断开连接)")
 	_disconnect_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ce = _disconnect_btn.pressed.connect(_on_disconnect_pressed)
 	action_row.add_child(_disconnect_btn)
 
-	_quit_btn = UiThemeScript.make_button("退出游戏")
+	_quit_btn = UiTheme.make_button("退出游戏")
 	_quit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ce = _quit_btn.pressed.connect(_on_quit_pressed)
 	action_row.add_child(_quit_btn)
 
-
 func _on_fullscreen_toggled(toggled_on: bool) -> void:
 	if _bl_check != null:
 		_bl_check.disabled = toggled_on
-
 
 func _capture_ui_state() -> Dictionary:
 	return {
@@ -169,12 +164,10 @@ func _capture_ui_state() -> Dictionary:
 		"showNet": _net_check.button_pressed,
 	}
 
-
 func has_unsaved_changes() -> bool:
 	if _initial_state.is_empty():
 		return false
 	return _capture_ui_state() != _initial_state
-
 
 func _reset_confirmations() -> void:
 	_close_confirm_pending = false
@@ -188,37 +181,32 @@ func _reset_confirmations() -> void:
 		_quit_btn.text = "退出游戏"
 	if _hint_lbl != null:
 		_hint_lbl.text = ""
-		_hint_lbl.visible = false
-
 
 func _set_hint(msg: String) -> void:
 	if _hint_lbl == null:
 		return
 	_hint_lbl.text = msg
-	_hint_lbl.visible = msg != ""
-
 
 func open_panel(in_game: bool = false, show_fps: bool = false, show_ping: bool = false, show_net: bool = false) -> void:
-	SettingsScript.ensure_loaded()
-	_fs_check.button_pressed = SettingsScript.get_int("fullscreen", 0) == 1
-	_bl_check.button_pressed = SettingsScript.get_int("borderless", 0) == 1
+	ClientSettings.ensure_loaded()
+	_fs_check.button_pressed = ClientSettings.get_int("fullscreen", 0) == 1
+	_bl_check.button_pressed = ClientSettings.get_int("borderless", 0) == 1
 	_bl_check.disabled = _fs_check.button_pressed
-	_ekey_check.button_pressed = SettingsScript.get_int("eKeyForRightClick", 0) == 1
-	_tut_check.button_pressed = SettingsScript.get_int("tutorialEnabled", 1) == 1
-	_nochat_check.button_pressed = SettingsScript.get_int("noChat", 0) == 1
-	_hideui_check.button_pressed = SettingsScript.get_int("hideGameUI", 0) == 1
-	_mute_check.button_pressed = SettingsScript.get_int("soundEffectsOff", 0) == 1
-	_fps_check.button_pressed = SettingsScript.get_int("showFps", 1 if show_fps else 0) == 1
-	_ping_check.button_pressed = SettingsScript.get_int("showPing", 1 if show_ping else 0) == 1
-	_net_check.button_pressed = SettingsScript.get_int("showNet", 1 if show_net else 0) == 1
-	var sfx: float = SettingsScript.get_float("soundEffectsLoudness", 1.0)
+	_ekey_check.button_pressed = ClientSettings.get_int("eKeyForRightClick", 0) == 1
+	_tut_check.button_pressed = ClientSettings.get_int("tutorialEnabled", 1) == 1
+	_nochat_check.button_pressed = ClientSettings.get_int("noChat", 0) == 1
+	_hideui_check.button_pressed = ClientSettings.get_int("hideGameUI", 0) == 1
+	_mute_check.button_pressed = ClientSettings.get_int("soundEffectsOff", 0) == 1
+	_fps_check.button_pressed = ClientSettings.get_int("showFps", 1 if show_fps else 0) == 1
+	_ping_check.button_pressed = ClientSettings.get_int("showPing", 1 if show_ping else 0) == 1
+	_net_check.button_pressed = ClientSettings.get_int("showNet", 1 if show_net else 0) == 1
+	var sfx: float = ClientSettings.get_float("soundEffectsLoudness", 1.0)
 	_sfx_slider.value = sfx
 	_sfx_lbl.text = "音效音量: %d%%" % roundi(sfx * 100.0)
 	_disconnect_btn.visible = in_game
 	_initial_state = _capture_ui_state()
 	_reset_confirmations()
 	visible = true
-
 
 func close_panel(force: bool = false) -> void:
 	if not visible:
@@ -234,7 +222,6 @@ func close_panel(force: bool = false) -> void:
 	visible = false
 	closed.emit()
 
-
 func _on_disconnect_pressed() -> void:
 	if not _disconnect_confirm_pending:
 		_reset_confirmations()
@@ -245,7 +232,6 @@ func _on_disconnect_pressed() -> void:
 		return
 	close_panel(true)
 	disconnect_requested.emit()
-
 
 func _on_quit_pressed() -> void:
 	if not _quit_confirm_pending:
@@ -258,21 +244,23 @@ func _on_quit_pressed() -> void:
 	_reset_confirmations()
 	quit_game_requested.emit()
 
-
 func _on_save_pressed() -> void:
-	SettingsScript.set_value("fullscreen", 1 if _fs_check.button_pressed else 0, false)
-	SettingsScript.set_value("borderless", 1 if _bl_check.button_pressed else 0, false)
-	SettingsScript.set_value("eKeyForRightClick", 1 if _ekey_check.button_pressed else 0, false)
-	SettingsScript.set_value("tutorialEnabled", 1 if _tut_check.button_pressed else 0, false)
-	SettingsScript.set_value("noChat", 1 if _nochat_check.button_pressed else 0, false)
-	SettingsScript.set_value("hideGameUI", 1 if _hideui_check.button_pressed else 0, false)
-	SettingsScript.set_value("soundEffectsOff", 1 if _mute_check.button_pressed else 0, false)
-	SettingsScript.set_value("soundEffectsLoudness", _sfx_slider.value, false)
-	SettingsScript.set_value("showFps", 1 if _fps_check.button_pressed else 0, false)
-	SettingsScript.set_value("showPing", 1 if _ping_check.button_pressed else 0, false)
-	SettingsScript.set_value("showNet", 1 if _net_check.button_pressed else 0, false)
-	var _save_err: Error = SettingsScript.save()
-	SettingsScript.apply_runtime()
+	ClientSettings.set_value("fullscreen", 1 if _fs_check.button_pressed else 0, false)
+	ClientSettings.set_value("borderless", 1 if _bl_check.button_pressed else 0, false)
+	ClientSettings.set_value("eKeyForRightClick", 1 if _ekey_check.button_pressed else 0, false)
+	ClientSettings.set_value("tutorialEnabled", 1 if _tut_check.button_pressed else 0, false)
+	ClientSettings.set_value("noChat", 1 if _nochat_check.button_pressed else 0, false)
+	ClientSettings.set_value("hideGameUI", 1 if _hideui_check.button_pressed else 0, false)
+	ClientSettings.set_value("soundEffectsOff", 1 if _mute_check.button_pressed else 0, false)
+	ClientSettings.set_value("soundEffectsLoudness", _sfx_slider.value, false)
+	ClientSettings.set_value("showFps", 1 if _fps_check.button_pressed else 0, false)
+	ClientSettings.set_value("showPing", 1 if _ping_check.button_pressed else 0, false)
+	ClientSettings.set_value("showNet", 1 if _net_check.button_pressed else 0, false)
+	var save_err: Error = ClientSettings.save()
+	if save_err != OK:
+		_set_hint("保存设置失败 (错误码 %d)，请检查写入权限" % save_err)
+		return
+	ClientSettings.apply_runtime()
 	_initial_state = _capture_ui_state()
 	mute_changed.emit(_mute_check.button_pressed)
 	sfx_volume_changed.emit(_sfx_slider.value)

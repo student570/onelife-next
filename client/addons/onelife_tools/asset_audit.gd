@@ -3,14 +3,10 @@ class_name AssetAudit
 extends RefCounted
 ## Read-only structural audit of a loaded client catalog (+ optional animation bundle).
 
-const AnimLoaderScript := preload("res://scripts/assets/animation_bundle_loader.gd")
-
 const MAX_DEPTH: int = 8
-
 
 static func _dict_has_id(d: Dictionary, oid: int) -> bool:
 	return d.has(oid) or d.has(str(oid))
-
 
 static func _dict_get_id(d: Dictionary, oid: int) -> Variant:
 	if d.has(oid):
@@ -20,8 +16,7 @@ static func _dict_get_id(d: Dictionary, oid: int) -> Variant:
 		return d[ks]
 	return null
 
-
-static func run(loader: AssetBundleLoader, anim_loader: AnimLoaderScript, assets_root: String) -> Dictionary:
+static func run(loader: AssetBundleLoader, anim_loader: AnimationBundleLoader, assets_root: String) -> Dictionary:
 	var errors: Array[String] = []
 	var stats: Dictionary = {
 		"schema_version": 0,
@@ -58,7 +53,6 @@ static func run(loader: AssetBundleLoader, anim_loader: AnimLoaderScript, assets
 	_check_sounds(loader, assets_root, errors)
 	_check_animations(loader, anim_loader, errors)
 	return {"stats": stats, "errors": errors}
-
 
 static func _check_dummies(loader: AssetBundleLoader, errors: Array[String]) -> void:
 	for oid_v: Variant in loader.dummy_overrides.keys():
@@ -112,13 +106,11 @@ static func _check_dummies(loader: AssetBundleLoader, errors: Array[String]) -> 
 						if idx < 0 or idx >= layer_count:
 							errors.append("dummy_hidden_layer_oob:%d:%d" % [oid, idx])
 
-
 static func _check_atlas_pages(loader: AssetBundleLoader, assets_root: String, errors: Array[String]) -> void:
 	for i: int in range(loader.atlas_pages.size()):
 		var rel: String = str(loader.atlas_pages[i])
 		if rel == "" or not FileAccess.file_exists(assets_root.path_join(rel)):
 			errors.append("atlas_page_missing:%d:%s" % [i, rel])
-
 
 static func _check_atlas_entries(loader: AssetBundleLoader, errors: Array[String]) -> void:
 	for sid_v: Variant in loader.atlas_entries.keys():
@@ -134,7 +126,6 @@ static func _check_atlas_entries(loader: AssetBundleLoader, errors: Array[String
 		var h: float = float(entry.get("height", entry.get("h", 0.0)))
 		if w <= 0.0 or h <= 0.0:
 			errors.append("atlas_entry_size_invalid:%s" % str(sid_v))
-
 
 static func _check_sprite_refs(loader: AssetBundleLoader, errors: Array[String]) -> void:
 	for oid_v: Variant in loader.base_objects.keys():
@@ -154,13 +145,11 @@ static func _check_sprite_refs(loader: AssetBundleLoader, errors: Array[String])
 			if sid > 0 and not _dict_has_id(loader.sprites, sid):
 				errors.append("sprite_missing:%d:%d" % [int(oid_v), sid])
 
-
 static func _check_ground_textures(loader: AssetBundleLoader, assets_root: String, errors: Array[String]) -> void:
 	for biome_v: Variant in loader.ground_textures.keys():
 		var rel: String = str(loader.ground_textures[biome_v])
 		if rel == "" or not FileAccess.file_exists(assets_root.path_join(rel)):
 			errors.append("ground_texture_missing:%s:%s" % [str(biome_v), rel])
-
 
 static func _check_sounds(loader: AssetBundleLoader, assets_root: String, errors: Array[String]) -> void:
 	for sid_v: Variant in loader.sounds.keys():
@@ -174,9 +163,8 @@ static func _check_sounds(loader: AssetBundleLoader, assets_root: String, errors
 		elif not FileAccess.file_exists(assets_root.path_join(rel)):
 			errors.append("sound_file_missing:%s:%s" % [str(sid_v), rel])
 
-
 static func _check_animations(
-	loader: AssetBundleLoader, anim_loader: AnimLoaderScript, errors: Array[String]
+	loader: AssetBundleLoader, anim_loader: AnimationBundleLoader, errors: Array[String]
 ) -> void:
 	if anim_loader == null or not anim_loader.loaded:
 		return
@@ -201,11 +189,10 @@ static func _check_animations(
 				var tr_v: Variant = tracks[ti]
 				if tr_v is Array:
 					var tr_arr: Array = tr_v
-					if tr_arr.size() != AnimLoaderScript.EXPECTED_TRACK_FIELD_COUNT:
+					if tr_arr.size() != AnimationBundleLoader.EXPECTED_TRACK_FIELD_COUNT:
 						errors.append("anim_track_length_invalid:%d:%d" % [oid, ti])
 				else:
 					errors.append("anim_track_invalid:%d:%d" % [oid, ti])
-
 
 static func format_report(result: Dictionary) -> Array[String]:
 	var lines: Array[String] = []

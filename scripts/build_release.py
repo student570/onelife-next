@@ -134,6 +134,7 @@ def prepare_export_workspace(
     workspace_dir: Path,
     *,
     default_ws_url: str | None = None,
+    update_manifest_url: str | None = None,
 ) -> Path:
     """Create an isolated Godot export workspace with assets & importer='keep' sidecars."""
     src_client = client_dir.resolve()
@@ -161,6 +162,12 @@ def prepare_export_workspace(
     if validated_ws_url is not None:
         endpoint_file = ws / "assets" / "client_endpoint.txt"
         endpoint_file.write_text(validated_ws_url + "\n", encoding="utf-8")
+    if update_manifest_url is not None and update_manifest_url.strip():
+        cfg_file = ws / "assets" / "client_config.json"
+        cfg_file.write_text(
+            json.dumps({"update_manifest_url": update_manifest_url.strip()}, indent=2) + "\n",
+            encoding="utf-8",
+        )
     leaks = scan_forbidden_files(ws, label="export_workspace")
     if leaks:
         raise ValueError("; ".join(leaks))
@@ -320,6 +327,83 @@ def write_manifest_and_sums(
     return manifest_path, sums_path
 
 
+def write_update_manifest(
+    output_dir: Path,
+    *,
+    version: str,
+    min_compatible_version: str,
+    engine_version: str,
+    preset: str,
+    r2_prefix: str,
+    r2_public_base_url: str,
+    summary: AssetSummary,
+    assets_dir: Path,
+    pck_path: Path | None = None,
+    full_package_filename: str = "",
+    changelog: list[str] | None = None,
+) -> Path:
+    """Write Cloudflare R2 incremental update_manifest.json with per-file SHA-256 hashes."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_url = r2_public_base_url.rstrip("/")
+    platform_key = "windows" if preset == "Windows Desktop" else "linux"
+
+    def _join_url(r2_key: str) -> str:
+        return f"{base_url}/{r2_key}" if base_url else r2_key
+
+    platform_entry: dict[str, Any] = {}
+    if pck_path is not None and pck_path.is_file():
+        pck_rel = pck_path.relative_to(output_dir).as_posix()
+        pck_key = f"{r2_prefix}/{pck_rel}"
+        platform_entry["pck"] = {
+            "path": "OneLifeNext.pck",
+            "filename": pck_rel,
+            "size": pck_path.stat().st_size,
+            "sha256": _sha256_file(pck_path),
+            "r2_key": pck_key,
+            "url": _join_url(pck_key),
+        }
+    if full_package_filename:
+        full_key = f"{r2_prefix}/{full_package_filename}"
+        platform_entry["full_package_url"] = _join_url(full_key)
+
+    asset_entries: list[dict[str, Any]] = []
+    for asset_file in sorted(assets_dir.rglob("*")):
+        if not asset_file.is_file():
+            continue
+        rel = asset_file.relative_to(assets_dir).as_posix()
+        digest = _sha256_file(asset_file)
+        r2_key = f"assets/blobs/{digest[:2]}/{digest}"
+        asset_entries.append(
+            {
+                "path": rel,
+                "size": asset_file.stat().st_size,
+                "sha256": digest,
+                "r2_key": r2_key,
+                "url": _join_url(r2_key),
+            }
+        )
+
+    update_manifest = {
+        "schema_version": 1,
+        "client_version": version,
+        "min_compatible_version": min_compatible_version,
+        "protocol_version": PROTOCOL_VERSION,
+        "asset_schema_version": ASSET_SCHEMA_VERSION,
+        "data_version": summary.data_version,
+        "engine_version": engine_version,
+        "r2_public_base_url": base_url,
+        "changelog": list(changelog or []),
+        "platforms": {platform_key: platform_entry},
+        "assets": asset_entries,
+    }
+    out_path = output_dir / "update_manifest.json"
+    out_path.write_text(
+        json.dumps(update_manifest, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return out_path
+
+
 def _run_export(
     args: argparse.Namespace,
     client_dir: Path,
@@ -346,11 +430,16 @@ def _run_export(
 
     with tempfile.TemporaryDirectory(prefix="onelife_export_") as tmp:
         try:
+            r2_base = str(getattr(args, "r2_public_url", "") or "").strip().rstrip("/")
+
+            manifest_url = f"{r2_base}/updates/update_manifest.json" if r2_base else None
+
             ws = prepare_export_workspace(
                 client_dir,
                 assets_dir,
                 Path(tmp) / "client_ws",
                 default_ws_url=args.default_ws_url,
+                update_manifest_url=manifest_url,
             )
         except (FileNotFoundError, ValueError, OSError) as exc:
             print(f"[SECURITY ERROR] {exc}")
@@ -431,6 +520,27 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--default-ws-url",
         default=None,
         help="Optional default ws:///wss:// URL written to assets/client_endpoint.txt",
+    )
+    p.add_argument(
+        "--r2-public-url",
+        default="",
+        help="Public Cloudflare R2 base URL for incremental update_manifest.json",
+    )
+    p.add_argument(
+        "--min-client-version",
+        default=None,
+        help="Minimum compatible client version (defaults to --version)",
+    )
+    p.add_argument(
+        "--engine-version",
+        default="4.3-stable",
+        help="Target Godot engine version string for update_manifest.json",
+    )
+    p.add_argument(
+        "--changelog",
+        action="append",
+        default=[],
+        help="Changelog bullet line (repeatable) embedded in update_manifest.json",
     )
     return p.parse_args(argv)
 
@@ -529,7 +639,29 @@ def main(argv: list[str] | None = None) -> int:
         summary=summary,
         artifact_paths=artifact_paths,
     )
-    print(f"[RELEASE OK] mode={mode} manifest={manifest_path} sums={sums_path}")
+    pck_found = next((ap for ap in artifact_paths if ap.suffix == ".pck"), None)
+    arch_found = next(
+        (ap.name for ap in artifact_paths if ap.name.endswith((".zip", ".tar.gz"))),
+        "",
+    )
+    update_manifest_path = write_update_manifest(
+        output_dir,
+        version=args.version,
+        min_compatible_version=args.min_client_version or args.version,
+        engine_version=args.engine_version,
+        preset=args.preset,
+        r2_prefix=r2_prefix,
+        r2_public_base_url=args.r2_public_url,
+        summary=summary,
+        assets_dir=assets_dir,
+        pck_path=pck_found,
+        full_package_filename=arch_found,
+        changelog=list(args.changelog),
+    )
+    print(
+        f"[RELEASE OK] mode={mode} manifest={manifest_path} "
+        f"update_manifest={update_manifest_path} sums={sums_path}"
+    )
     return 0
 
 
