@@ -5,8 +5,7 @@
 本规划在 [001.md](file:///home/antigravity/001.md)、[002.md](file:///home/antigravity/002.md)、[003.md](file:///home/antigravity/003.md) 与 [999.txt](file:///home/antigravity/999.txt) 基础上，按最终确认的 **8 条架构与验收硬修订** 锁定执行方案，采用 **“独立干净 Monorepo（`onelife-next/`）+ 资产先行编译 + 绞杀者模式（Strangler Fig）分阶段重写”**：
 
 1. **彻底淘汰旧底层与过渡包袱**：100% 淘汰 [minorGems](file:///home/antigravity/student570/minorGems) 与旧版 C++98 巨石文件（3.5 万行 `server.cpp`、1.07 万行 `map.cpp`、2.78 万行 `LivingLifePage.cpp`、1.8 万行 `Editor*Page.cpp`）。**彻底移除 `8005` 端口旧版 v441 文本 TCP 兼容桥（`legacy_tcp_bridge.py`）**，不让旧 C++ 文本协议污染新服务端设计。
-2. **只读保留外部旧库参照**：[OneLife](file:///home/antigravity/student570/OneLife)、[minorGems](file:///home/antigravity/student570/minorGems)、[OneLifeData7](file:///home/antigravity/student570/OneLifeData7) 保持为外部只读目录；严禁修改 `../OneLifeData7`，严禁将其 2 万+ 原始文件或 C++ 历史复制到 `onelife-next/`。通过 `provenance.lock.json` 记录三库 commit hash、资产溯源与许可记录，待 Phase 3 功能对齐验收后再归档旧库。
-3. **100% 线上特性与美术资产零删减**：完整保留 `002.md`（白名单/封禁热更新、`soul_id` 18 岁机制、社交 `1/2/2/2` 与金婚、5 管理员与 VOG、全量中文词典、Web 门户 `:8006/:8007` API 契约、Cloudflare R2 备份）与 `003.md`（`sprites_hd` 2,437 张 PNG + 414 张 `multiplicativeBlend` 清洗、8 张 `ground_*.tga`、深胡桃木 `#16100b` / 琥珀金 `#ffa826` UI 主题、绘本后处理）。
+2. **100% 线上特性与美术资产零删减**：完整保留 `002.md`（白名单/封禁热更新、`soul_id` 18 岁机制、社交 `1/2/2/2` 与金婚、5 管理员与 VOG、全量中文词典、Web 门户 `:8006/:8007` API 契约、Cloudflare R2 备份）与 `003.md`（`sprites_hd` 2,437 张 PNG + 414 张 `multiplicativeBlend` 清洗、8 张 `ground_*.tga`、深胡桃木 `#16100b` / 琥珀金 `#ffa826` UI 主题、绘本后处理）。
 
 ---
 
