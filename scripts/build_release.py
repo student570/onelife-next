@@ -52,7 +52,9 @@ PLATFORM_SLUGS: dict[str, str] = {
     "Linux/X11": "linux-x86_64",
     "Windows Desktop": "windows-x86_64",
 }
-_KEEP_IMPORT_EXTS: frozenset[str] = frozenset({".png", ".wav", ".ogg", ".ttf", ".ttc", ".otf"})
+_KEEP_IMPORT_EXTS: frozenset[str] = frozenset(
+    {".png", ".svg", ".wav", ".ogg", ".ttf", ".ttc", ".otf"}
+)
 _KEEP_IMPORT_SIDECAR: str = '[remap]\n\nimporter="keep"\n'
 _REPRODUCIBLE_ZIP_DATE: tuple[int, int, int, int, int, int] = (1980, 1, 1, 0, 0, 0)
 _SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -135,6 +137,7 @@ def prepare_export_workspace(
     *,
     default_ws_url: str | None = None,
     update_manifest_url: str | None = None,
+    client_version: str | None = None,
 ) -> Path:
     """Create an isolated Godot export workspace with assets & importer='keep' sidecars."""
     src_client = client_dir.resolve()
@@ -162,10 +165,15 @@ def prepare_export_workspace(
     if validated_ws_url is not None:
         endpoint_file = ws / "assets" / "client_endpoint.txt"
         endpoint_file.write_text(validated_ws_url + "\n", encoding="utf-8")
+    cfg_payload: dict[str, str] = {}
     if update_manifest_url is not None and update_manifest_url.strip():
+        cfg_payload["update_manifest_url"] = update_manifest_url.strip()
+    if client_version is not None and client_version.strip():
+        cfg_payload["client_version"] = client_version.strip()
+    if cfg_payload:
         cfg_file = ws / "assets" / "client_config.json"
         cfg_file.write_text(
-            json.dumps({"update_manifest_url": update_manifest_url.strip()}, indent=2) + "\n",
+            json.dumps(cfg_payload, indent=2) + "\n",
             encoding="utf-8",
         )
     leaks = scan_forbidden_files(ws, label="export_workspace")
@@ -440,6 +448,7 @@ def _run_export(
                 Path(tmp) / "client_ws",
                 default_ws_url=args.default_ws_url,
                 update_manifest_url=manifest_url,
+                client_version=args.version,
             )
         except (FileNotFoundError, ValueError, OSError) as exc:
             print(f"[SECURITY ERROR] {exc}")

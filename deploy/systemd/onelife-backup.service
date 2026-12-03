@@ -13,7 +13,7 @@ Group=onelife
 WorkingDirectory=/opt/onelife-next
 # 本地 accounts.tsv 带时间戳轮转备份解耦到 ExecStartPre，确保即使 R2 远端失败仍保留本地备份
 ExecStartPre=/usr/bin/install -d -m 700 /opt/onelife-next/data/backups
-ExecStartPre=/bin/sh -c 'if [ -f /opt/onelife-next/data/accounts.tsv ]; then ts=$(date -u +%%Y%%m%%dT%%H%%M%%SZ); tmp="/opt/onelife-next/data/backups/.accounts.tsv.${ts}.tmp"; dst="/opt/onelife-next/data/backups/accounts.tsv.${ts}.bak"; /usr/bin/install -m 600 /opt/onelife-next/data/accounts.tsv "${tmp}" && mv -f "${tmp}" "${dst}" && ls -1t /opt/onelife-next/data/backups/accounts.tsv.*.bak | tail -n +25 | xargs -r rm -f; fi'
+ExecStartPre=/bin/sh -c 'if [ -f /opt/onelife-next/data/accounts.tsv ]; then ts=$$(date -u +%%Y%%m%%dT%%H%%M%%SZ); tmp="/opt/onelife-next/data/backups/.accounts.tsv.$${ts}.tmp"; dst="/opt/onelife-next/data/backups/accounts.tsv.$${ts}.bak"; /usr/bin/install -m 600 /opt/onelife-next/data/accounts.tsv "$${tmp}" && mv -f "$${tmp}" "$${dst}" && ls -1t /opt/onelife-next/data/backups/accounts.tsv.*.bak | tail -n +25 | xargs -r rm -f; fi'
 # /opt/onelife-next/data/r2_backup.json 必须设置 chmod 600，包含 R2 凭据与 db_path/status_path（零环境变量）
 ExecStart=/opt/onelife-next/.venv/bin/python -m onelife_server.persistence.r2_backup \
   --config /opt/onelife-next/data/r2_backup.json

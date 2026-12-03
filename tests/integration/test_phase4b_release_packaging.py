@@ -255,13 +255,24 @@ def test_prepare_export_workspace_isolates_and_adds_keep_sidecars(tmp_path: Path
     """prepare_export_workspace must inject assets + importer='keep' and exclude dev dirs."""
     assets_dir = tmp_path / "assets"
     _create_synthetic_client_assets(assets_dir)
-    ws = _prepare_export_workspace(CLIENT_DIR, assets_dir, tmp_path / "ws")
+    (assets_dir / "ui" / "icons").mkdir(parents=True, exist_ok=True)
+    (assets_dir / "ui" / "icons" / "bell.svg").write_text("<svg/>", encoding="utf-8")
+    ws = _BUILD_MOD.prepare_export_workspace(
+        CLIENT_DIR,
+        assets_dir,
+        tmp_path / "ws",
+        update_manifest_url="https://cdn.example.com/updates/update_manifest.json",
+        client_version="0.4.6",
+    )
 
     assert (ws / "assets" / "client_catalog.msgpack").is_file()
+    cfg = json.loads((ws / "assets" / "client_config.json").read_text(encoding="utf-8"))
+    assert cfg["client_version"] == "0.4.6"
     for rel in (
         "atlases/atlas_0.png.import",
         "ground/g0.png.import",
         "audio/sounds/100.wav.import",
+        "ui/icons/bell.svg.import",
     ):
         sidecar = ws / "assets" / rel
         assert sidecar.is_file(), f"Missing keep sidecar: {sidecar}"

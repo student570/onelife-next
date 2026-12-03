@@ -39,11 +39,26 @@ func _ready() -> void:
 	var _ce: int = _http.request_completed.connect(_on_request_completed)
 
 
+static func _read_bundled_client_config() -> Dictionary:
+	for cfg_path: String in ["res://assets/client_config.json", "res://client_config.json"]:
+		if FileAccess.file_exists(cfg_path):
+			var raw: String = FileAccess.get_file_as_string(cfg_path)
+			var parsed: Variant = JSON.parse_string(raw)
+			if parsed is Dictionary:
+				var d: Dictionary = parsed
+				return d
+	return {}
+
+
 static func get_local_client_version() -> String:
 	var local_meta: Dictionary = load_local_manifest()
 	var override_ver: String = str(local_meta.get("client_version", "")).strip_edges()
 	if override_ver != "":
 		return override_ver
+	var cfg: Dictionary = _read_bundled_client_config()
+	var bundled_ver: String = str(cfg.get("client_version", "")).strip_edges()
+	if bundled_ver != "":
+		return bundled_ver
 	return str(ProjectSettings.get_setting("application/config/version", "0.4.0")).strip_edges()
 
 
@@ -96,16 +111,8 @@ static func get_configured_manifest_url() -> String:
 	var from_settings: String = ClientSettings.get_string("updateManifestUrl", "").strip_edges()
 	if from_settings != "":
 		return from_settings
-	for cfg_path: String in ["res://assets/client_config.json", "res://client_config.json"]:
-		if FileAccess.file_exists(cfg_path):
-			var raw: String = FileAccess.get_file_as_string(cfg_path)
-			var parsed: Variant = JSON.parse_string(raw)
-			if parsed is Dictionary:
-				var d: Dictionary = parsed
-				var url_val: String = str(d.get("update_manifest_url", "")).strip_edges()
-				if url_val != "":
-					return url_val
-	return ""
+	var cfg: Dictionary = _read_bundled_client_config()
+	return str(cfg.get("update_manifest_url", "")).strip_edges()
 
 
 static func compare_semver(a: String, b: String) -> int:
@@ -149,6 +156,24 @@ static func is_safe_rel_path(rel_path: String) -> bool:
 	return true
 
 
+static func _resolve_local_pck_sha256(local_pck_path: String, cur_ver: String) -> String:
+	if FileAccess.file_exists(local_pck_path):
+		return compute_file_sha256(local_pck_path)
+	if local_pck_path == ACTIVE_PCK_PATH:
+		var exe_path: String = OS.get_executable_path()
+		if exe_path != "":
+			var exe_dir: String = exe_path.get_base_dir()
+			var candidates: PackedStringArray = [
+				exe_path.get_basename() + ".pck",
+				exe_dir.path_join("OneLifeNext-%s.pck" % cur_ver),
+				exe_dir.path_join("OneLifeNext.pck"),
+			]
+			for cand: String in candidates:
+				if FileAccess.file_exists(cand):
+					return compute_file_sha256(cand)
+	return ""
+
+
 static func compute_delta_plan(
 	manifest: Dictionary,
 	local_version: String = "",
@@ -188,7 +213,7 @@ static func compute_delta_plan(
 				var pck_url: String = str(pck_d.get("url", "")).strip_edges()
 				var pck_size: int = int(pck_d.get("size", 0))
 				if pck_sha != "" and pck_url != "":
-					var cur_pck_sha: String = compute_file_sha256(local_pck_path)
+					var cur_pck_sha: String = _resolve_local_pck_sha256(local_pck_path, cur_ver)
 					if cur_pck_sha != pck_sha:
 						delta_files.append({
 							"kind": "pck",

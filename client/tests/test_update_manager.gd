@@ -85,6 +85,41 @@ func _initialize() -> void:
 	if int(plan.get("total_download_bytes", 0)) != 1280:
 		_fail("expected 1280 delta bytes, got %d" % int(plan.get("total_download_bytes", -1)))
 
+	# 3b. Matching local PCK & asset should report up-to-date (no redundant download)
+	var up_to_date_pck: String = tmp_base.path_join("current.pck")
+	var fpck: FileAccess = FileAccess.open(up_to_date_pck, FileAccess.WRITE)
+	fpck.store_string("pck-bytes")
+	fpck.close()
+	var pck_sha_ok: String = UpdateManager.compute_file_sha256(up_to_date_pck)
+	var up_to_date_manifest: Dictionary = {
+		"client_version": "0.4.6",
+		"min_compatible_version": "0.4.6",
+		"engine_version": "4.3-stable",
+		"platforms": {
+			"linux": {
+				"pck": {
+					"path": "OneLifeNext.pck",
+					"size": 9,
+					"sha256": pck_sha_ok,
+					"url": "https://cdn.example.com/releases/0.4.6/linux/OneLifeNext.pck",
+				},
+			},
+		},
+		"assets": [
+			{
+				"path": "same.bin",
+				"size": 15,
+				"sha256": same_sha,
+				"url": "https://cdn.example.com/assets/same.bin",
+			},
+		],
+	}
+	var up_plan: Dictionary = UpdateManager.compute_delta_plan(
+		up_to_date_manifest, "0.4.6", "4.3-stable", "linux", tmp_base, tmp_overlay, up_to_date_pck
+	)
+	if bool(up_plan.get("has_update", true)):
+		_fail("matching version, PCK, and asset must report has_update=false")
+
 	# 4. UpdateModal UI smoke test
 	var modal: UpdateModal = UpdateModal.new()
 	root.add_child(modal)
