@@ -4,7 +4,7 @@ extends PanelContainer
 
 const MAX_LOG_LINES: int = 200
 const MAX_HISTORY: int = 50
-const DANGEROUS_CMDS: Array[String] = ["/ban", "/kill", "/kick", "/wipe"]
+const DANGEROUS_CMDS: Array[String] = ["/ban", "/kick"]
 
 signal admin_cmd_requested(raw_command: String)
 

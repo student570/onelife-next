@@ -179,13 +179,17 @@ def test_admin_safety_bounds_spawn_timer_tp_aoi_and_ban_kick_cleanup(tmp_path: P
         ]
         assert len(bad_resps) == 5 and all(not m.ok for m in bad_resps)
 
-        # /tp generates target AOI chunks; /spawn registers decay timer
+        # /tp generates target AOI chunks; /spawn registers decay timer on empty tile
         engine.enqueue_command(1, AdminCommand(raw_command="/tp 100 100"))
+        engine.step_once()
+        assert engine.grid.has_chunk((3, 3))
+        from onelife_server.world.chunk_grid import TileState
+
+        engine.grid.set_tile(gm.x + 1, gm.y, TileState(object_id=0))
         engine.enqueue_command(1, AdminCommand(raw_command="/spawn 20"))
         engine.enqueue_command(1, AdminCommand(raw_command="/vog"))
         b_ok = engine.step_once()
-        assert engine.grid.has_chunk((3, 3))
-        assert engine.grid.get_tile(101, 100).decay_eta_ms > 0
+        assert engine.grid.get_tile(gm.x + 1, gm.y).decay_eta_ms > 0
         assert any(
             isinstance(decode_server_msg(r), VogStateUpdate)
             for r in b_ok.per_session_packets.get(1, ())

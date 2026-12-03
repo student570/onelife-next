@@ -28,16 +28,21 @@ class PlayerEntity:
     held_object_id: int = 0
     held_contained_ids: tuple[int, ...] = ()
     held_contained_etas_ms: tuple[int, ...] = ()
+    held_contained_sub_ids: tuple[tuple[int, ...], ...] = ()
+    held_contained_sub_etas_ms: tuple[tuple[int, ...], ...] = ()
     held_decay_eta_ms: int = 0
     held_decay_time_stretch: float = 1.0
     held_metadata_id: int = 0
     mounted_object_id: int = 0
     mounted_contained_ids: tuple[int, ...] = ()
     mounted_contained_etas_ms: tuple[int, ...] = ()
+    mounted_contained_sub_ids: tuple[tuple[int, ...], ...] = ()
+    mounted_contained_sub_etas_ms: tuple[tuple[int, ...], ...] = ()
     mounted_decay_eta_ms: int = 0
     mounted_metadata_id: int = 0
     mounted_decay_time_stretch: float = 1.0
     speed_mult: float = 1.0
+    effective_speed_mult: float = 1.0
     last_move_ms: int = 0
     move_budget_tiles: float = 8.0
     role: RoleLevel = RoleLevel.PLAYER
@@ -47,6 +52,7 @@ class PlayerEntity:
     food: int = 18
     max_food: int = 18
     yum_bonus: int = 0
+    yum_chain: int = 0
     eaten_food_ids: set[int] = field(default_factory=set)
     last_ate_id: int = 0
     craving_id: int = 0
@@ -59,6 +65,8 @@ class PlayerEntity:
     starving_since_ms: int = 0
     clothing_slots: dict[str, int] = field(default_factory=dict)
     clothing_decay_etas_ms: dict[str, int] = field(default_factory=dict)
+    clothing_contained: dict[str, list[int]] = field(default_factory=dict)
+    clothing_contained_etas_ms: dict[str, list[int]] = field(default_factory=dict)
     is_eve: bool = True
     mother_entity_id: int | None = None
     mother_name: str = ""
@@ -72,6 +80,8 @@ class PlayerEntity:
     cursed: bool = False
     bleeding_until_ms: int = 0
     bleed_lethal_at_ms: int = 0
+    fever_until_ms: int = 0
+    fever_object_id: int = 0
     hazard_immune_until_ms: int = 0
     alcohol_until_ms: int = 0
     emote: str = ""
@@ -92,6 +102,7 @@ class PlayerEntity:
     last_sent_home: tuple[int, int, bool] = (0, 0, False)
     last_sent_bleeding: bool = False
     last_sent_dying: bool = False
+    last_sent_fever: bool = False
     env_cache_x: int = 0
     env_cache_y: int = 0
     env_cache_ms: int = -1
@@ -112,6 +123,7 @@ class PlayerEntity:
         self.last_sent_home = (0, 0, False)
         self.last_sent_bleeding = False
         self.last_sent_dying = False
+        self.last_sent_fever = False
         self.env_cache_ms = -1
 
     def to_delta(self, *, now_ms: int | None = None) -> EntityDelta:
@@ -125,6 +137,7 @@ class PlayerEntity:
             if (now_ms is None or self.emote_until_ms <= 0 or now_ms < self.emote_until_ms)
             else ""
         )
+        has_fever = self.fever_until_ms > now_ms if now_ms is not None else self.fever_until_ms > 0
         return EntityDelta(
             entity_id=self.entity_id,
             object_id=self.object_id,
@@ -133,9 +146,7 @@ class PlayerEntity:
             facing=self.facing,
             age=self.age,
             held_object_id=self.held_object_id,
-            clothing_ids=tuple(
-                self.clothing_slots[k] for k in CLOTHING_SLOT_ORDER if k in self.clothing_slots
-            ),
+            clothing_ids=tuple(self.clothing_slots.get(k, 0) for k in CLOTHING_SLOT_ORDER),
             name=self.character_name.upper()[:32],
             soul_id=self.soul_id if self.age >= SOUL_REVEAL_AGE else None,
             cursed=self.cursed,
@@ -145,19 +156,30 @@ class PlayerEntity:
             emote=active_emote,
             held_player_id=self.held_player_id,
             carried_by_entity_id=self.carried_by_entity_id,
+            speed_mult=self.effective_speed_mult,
+            clothing_contained=tuple(
+                tuple(self.clothing_contained.get(k, ())) for k in CLOTHING_SLOT_ORDER
+            ),
+            mounted_contained_ids=self.mounted_contained_ids,
+            held_contained_sub_ids=self.held_contained_sub_ids,
+            fever=has_fever,
+            leader_entity_id=self.leader_entity_id,
         )
 
 
 class EntityTable:
     """Tracks live player entities by entity_id and session_id."""
 
-    def __init__(self) -> None:
-        self._next_entity_id: int = 1
+    def __init__(self, *, next_entity_id: int = 1) -> None:
+        self._next_entity_id: int = max(1, int(next_entity_id))
         self._entities: dict[int, PlayerEntity] = {}
         self._session_to_entity: dict[int, int] = {}
 
     def peek_next_id(self) -> int:
         return self._next_entity_id
+
+    def set_next_id(self, next_id: int) -> None:
+        self._next_entity_id = max(self._next_entity_id, int(next_id))
 
     def spawn_player(
         self,

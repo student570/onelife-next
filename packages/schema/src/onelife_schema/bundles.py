@@ -218,6 +218,7 @@ class ServerObjectDef(msgspec.Struct, frozen=True):
     may_have_metadata: bool = False
     force_biome: int = -1
     normal_only: bool = False
+    side_access: bool = False
 
 
 class ServerWorldBundle(msgspec.Struct, frozen=True):
@@ -278,6 +279,7 @@ class ClientBaseObjectDef(msgspec.Struct, frozen=True):
     body_indices: tuple[int, ...] = ()
     back_foot_indices: tuple[int, ...] = ()
     front_foot_indices: tuple[int, ...] = ()
+    slots_locked: bool = False
 
 
 def validate_client_base_object_consistency(obj: ClientBaseObjectDef) -> None:
@@ -331,6 +333,7 @@ class ClientCatalogBundle(msgspec.Struct, frozen=True):
     i18n: I18nBundle
     transitions: tuple[tuple[int, int, int, int], ...] = ()
     content_settings: dict[str, str] = msgspec.field(default_factory=dict)
+    music: dict[str, str] = msgspec.field(default_factory=dict)
 
 
 # --- 3. Client Animations Bundle (Compact animation-only tracks) ---

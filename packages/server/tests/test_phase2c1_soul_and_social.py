@@ -162,6 +162,7 @@ def test_soul_age_18_gate_awaken_and_i_am(tmp_path: Path) -> None:
             clock_fn=lambda: clk[0],
         )
         eve, _ = engine.spawn_player_session(1, "eve", soul_id="EveSoul")
+        eve.is_eve = False
         eve.age = 17.5
         eve.food = 18
         assert eve.to_delta().soul_id is None

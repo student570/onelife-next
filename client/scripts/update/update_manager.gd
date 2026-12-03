@@ -359,9 +359,7 @@ func _on_request_completed(result: int, response_code: int, _headers: PackedStri
 			return
 		var manifest: Dictionary = parsed
 		var plan: Dictionary = compute_delta_plan(manifest)
-		if _force_prompt:
-			plan["forced"] = true
-		if bool(plan.get("has_update", false)) or _force_prompt:
+		if bool(plan.get("has_update", false)):
 			update_available.emit(plan)
 		else:
 			update_not_needed.emit()
@@ -447,7 +445,7 @@ func _apply_staged_files() -> void:
 	_mode = ""
 	_download_queue.clear()
 	_staged_files.clear()
-	update_completed.emit(has_pck or true)
+	update_completed.emit(has_pck)
 
 
 func _rollback_backups(backups: Array[Dictionary]) -> void:

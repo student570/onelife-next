@@ -168,6 +168,8 @@ def decode_client_catalog(
             validate_safe_rel_path(page_path, f"{artifact_name}.atlas_pages[{page_idx}]")
         for ground_key, tex_path in bundle.ground_textures.items():
             validate_safe_rel_path(tex_path, f"{artifact_name}.ground_textures[{ground_key!r}]")
+        for music_key, music_path in bundle.music.items():
+            validate_safe_rel_path(music_path, f"{artifact_name}.music[{music_key!r}]")
         for sound_id, sound in bundle.sounds.items():
             if sound.sound_id != sound_id:
                 raise ValueError(

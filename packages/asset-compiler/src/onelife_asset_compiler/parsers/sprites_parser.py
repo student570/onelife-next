@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from onelife_schema.assets import SpriteMeta
+from PIL import Image
 
 
 def _compute_remappable(tag: str) -> tuple[bool, bool]:
@@ -16,7 +17,9 @@ def _compute_remappable(tag: str) -> tuple[bool, bool]:
     return True, True
 
 
-def parse_sprite_txt(sprite_id: int, text: str, has_hd_png: bool) -> SpriteMeta:
+def parse_sprite_txt(
+    sprite_id: int, text: str, has_hd_png: bool, *, hd_scale: float = 1.0
+) -> SpriteMeta:
     """Parse one sprites/<id>.txt payload matching spriteBank.cpp lines 599-661."""
     tokens = text.split()
     tag = "tag"
@@ -54,6 +57,7 @@ def parse_sprite_txt(sprite_id: int, text: str, has_hd_png: bool) -> SpriteMeta:
         remap_target=remap_target,
         author_tag=author_tag,
         has_hd_png=has_hd_png,
+        hd_scale=hd_scale,
     )
 
 
@@ -86,8 +90,16 @@ def load_all_sprites(data_dir: Path) -> tuple[dict[int, SpriteMeta], list[str]]:
             errors.append(f"Duplicate sprite id {sprite_id} in {txt_path.name}")
             continue
         try:
+            hd_scale = 1.0
+            if has_hd and has_tga:
+                with Image.open(hd_dir / f"{sprite_id}.png") as hd_im:
+                    hd_w = hd_im.size[0]
+                with Image.open(sprites_dir / f"{sprite_id}.tga") as tga_im:
+                    tga_w = tga_im.size[0]
+                if tga_w > 0:
+                    hd_scale = hd_w / float(tga_w)
             text = txt_path.read_text(encoding="utf-8")
-            sprites[sprite_id] = parse_sprite_txt(sprite_id, text, has_hd)
+            sprites[sprite_id] = parse_sprite_txt(sprite_id, text, has_hd, hd_scale=hd_scale)
         except (ValueError, UnicodeDecodeError, OSError) as exc:
             errors.append(f"Failed to parse sprite {txt_path.name}: {exc}")
             continue

@@ -55,6 +55,7 @@ class SpriteMeta(msgspec.Struct, frozen=True):
     remap_target: bool = True
     author_tag: str | None = None
     has_hd_png: bool = False
+    hd_scale: float = 1.0
 
 
 class SpriteLayer(msgspec.Struct, frozen=True):
@@ -301,6 +302,7 @@ class AtlasEntry(msgspec.Struct, frozen=True):
     u1: float
     v1: float
     source_kind: str
+    scale: float = 1.0
 
 
 def validate_atlas_entry(entry: AtlasEntry) -> None:
@@ -338,6 +340,8 @@ def validate_atlas_entry(entry: AtlasEntry) -> None:
         )
     if not entry.source_kind.strip():
         raise ValueError(f"AtlasEntry(sprite_id={entry.sprite_id}): source_kind must be non-empty")
+    if isinstance(entry.scale, bool) or not math.isfinite(entry.scale) or entry.scale <= 0.0:
+        raise ValueError(f"AtlasEntry(sprite_id={entry.sprite_id}): invalid scale={entry.scale}")
 
 
 class SoundAsset(msgspec.Struct, frozen=True):

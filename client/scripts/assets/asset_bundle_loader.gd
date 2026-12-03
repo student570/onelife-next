@@ -8,6 +8,27 @@ const MAX_INHERITANCE_DEPTH: int = 8
 const ASSET_BUNDLE_MAX_NODES: int = 8000000
 const FALLBACK_PALETTE_SLOTS: int = 64
 
+signal catalog_load_progress(stage: String, progress: float)
+signal catalog_load_completed(result: Dictionary)
+signal animations_load_completed(result: Dictionary)
+signal bundle_load_completed(result: Dictionary)
+
+
+class _AsyncTaskSlot:
+	extends RefCounted
+	var task_id: int = -1
+	var kind: String = ""
+	var path: String = ""
+	var assets_root: String = ""
+	var bundle_id: int = 0
+	var stage: String = "queued"
+	var progress: float = 0.0
+	var last_emitted_stage: String = ""
+	var done: bool = false
+	var payload: Dictionary = {}
+	var mutex: Mutex = Mutex.new()
+
+
 var loaded: bool = false
 var schema_version: int = 0
 var data_version: int = 0
@@ -18,9 +39,12 @@ var atlas_entries: Dictionary = {}
 var atlas_pages: Array = []
 var ground_textures: Dictionary = {}
 var sounds: Dictionary = {}
+var music: Dictionary = {}
+var catalog_generation: int = 0
 var i18n_objects_chinese: Dictionary = {}
 var transitions: Array = []
 var animations_bundle_path: String = ""
+var animation_loader: AnimationBundleLoader = null
 
 var _texture_cache: Dictionary = {}
 var _sprite_cache: Dictionary = {}
@@ -31,23 +55,26 @@ var _resolved_cache: Dictionary = {}
 var _search_index: Array[Dictionary] = []
 var _recipes_by_oid: Dictionary = {}
 var _assets_root: String = ""
+var _async_tasks: Array[_AsyncTaskSlot] = []
+var _next_bundle_id: int = 1
+var _active_bundles: Dictionary = {}
 
 
-func _to_dict(v: Variant) -> Dictionary:
+static func _to_dict(v: Variant) -> Dictionary:
 	if v is Dictionary:
 		var d: Dictionary = v
 		return d
 	return {}
 
 
-func _to_arr(v: Variant) -> Array:
+static func _to_arr(v: Variant) -> Array:
 	if v is Array:
 		var a: Array = v
 		return a
 	return []
 
 
-func _normalize_int_keys(raw: Dictionary) -> Dictionary:
+static func _normalize_int_keys(raw: Dictionary) -> Dictionary:
 	var out: Dictionary = {}
 	for k: Variant in raw.keys():
 		if typeof(k) == TYPE_INT:
@@ -57,6 +84,16 @@ func _normalize_int_keys(raw: Dictionary) -> Dictionary:
 		else:
 			out[k] = raw[k]
 	return out
+
+
+func _ensure_animation_loader() -> AnimationBundleLoader:
+	if animation_loader == null:
+		animation_loader = AnimationBundleLoader.new()
+	return animation_loader
+
+
+func get_animation_loader() -> AnimationBundleLoader:
+	return _ensure_animation_loader()
 
 
 func get_assets_root() -> String:
@@ -69,9 +106,68 @@ func clear_runtime_texture_caches() -> void:
 	_atlas_page_cache.clear()
 	_ground_cache.clear()
 	_fallback_cache.clear()
+	catalog_generation += 1
 
 
-func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
+static func decode_catalog_payload(catalog_path: String, progress_slot: _AsyncTaskSlot = null) -> Dictionary:
+	## Thread-safe off-main-thread file read + MsgPack decode + pure data normalization.
+	if progress_slot != null:
+		progress_slot.mutex.lock()
+		progress_slot.stage = "reading"
+		progress_slot.progress = 0.1
+		progress_slot.mutex.unlock()
+	if not FileAccess.file_exists(catalog_path):
+		return {"ok": false, "error": "catalog_not_found:" + catalog_path}
+	var raw: PackedByteArray = FileAccess.get_file_as_bytes(catalog_path)
+	if raw.is_empty():
+		return {"ok": false, "error": "empty_catalog:" + catalog_path}
+	if progress_slot != null:
+		progress_slot.mutex.lock()
+		progress_slot.stage = "decoding"
+		progress_slot.progress = 0.3
+		progress_slot.mutex.unlock()
+	var dec: MsgPack.DecodeResult = MsgPack.decode(raw, MsgPack.DEFAULT_MAX_DEPTH, ASSET_BUNDLE_MAX_NODES)
+	if not dec.ok:
+		return {"ok": false, "error": "catalog_decode_failed:" + dec.error}
+	if typeof(dec.value) != TYPE_DICTIONARY:
+		return {"ok": false, "error": "catalog_must_be_map"}
+
+	var root: Dictionary = dec.value
+	var schema_ver: int = int(root.get("schema_version", -1))
+	if schema_ver != GeneratedProtocol.ASSET_SCHEMA_VERSION:
+		return {"ok": false, "error": "schema_version_mismatch:%d" % schema_ver}
+
+	if progress_slot != null:
+		progress_slot.mutex.lock()
+		progress_slot.stage = "indexing"
+		progress_slot.progress = 0.75
+		progress_slot.mutex.unlock()
+
+	var parsed_music: Dictionary = {}
+	var raw_music: Dictionary = _to_dict(root.get("music", {}))
+	for mk: Variant in raw_music.keys():
+		var rel_m: String = str(raw_music[mk]).strip_edges()
+		if rel_m != "" and _is_safe_rel_path(rel_m):
+			parsed_music[str(mk)] = rel_m
+	var i18n_dict: Dictionary = _to_dict(root.get("i18n", {}))
+	return {
+		"ok": true,
+		"schema_version": schema_ver,
+		"data_version": int(root.get("data_version", 0)),
+		"base_objects": _normalize_int_keys(_to_dict(root.get("base_objects", {}))),
+		"dummy_overrides": _normalize_int_keys(_to_dict(root.get("dummy_overrides", {}))),
+		"sprites": _normalize_int_keys(_to_dict(root.get("sprites", {}))),
+		"atlas_entries": _normalize_int_keys(_to_dict(root.get("atlas_entries", {}))),
+		"atlas_pages": _to_arr(root.get("atlas_pages", [])).duplicate(),
+		"ground_textures": _normalize_int_keys(_to_dict(root.get("ground_textures", {}))),
+		"sounds": _normalize_int_keys(_to_dict(root.get("sounds", {}))),
+		"music": parsed_music,
+		"i18n_objects_chinese": _normalize_int_keys(_to_dict(i18n_dict.get("objects_chinese", {}))),
+		"transitions": _to_arr(root.get("transitions", [])).duplicate(),
+	}
+
+
+func _apply_decoded_catalog(payload: Dictionary, assets_root: String) -> Dictionary:
 	_assets_root = assets_root
 	clear_runtime_texture_caches()
 	_resolved_cache.clear()
@@ -84,41 +180,30 @@ func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
 	atlas_pages.clear()
 	ground_textures.clear()
 	sounds.clear()
+	music.clear()
 	i18n_objects_chinese.clear()
 	transitions.clear()
 	schema_version = 0
 	data_version = 0
 	loaded = false
 
-	if not FileAccess.file_exists(catalog_path):
-		return {"ok": false, "error": "catalog_not_found:" + catalog_path}
-	var raw: PackedByteArray = FileAccess.get_file_as_bytes(catalog_path)
-	if raw.is_empty():
-		return {"ok": false, "error": "empty_catalog:" + catalog_path}
-	var dec: MsgPack.DecodeResult = MsgPack.decode(raw, MsgPack.DEFAULT_MAX_DEPTH, ASSET_BUNDLE_MAX_NODES)
-	if not dec.ok:
-		return {"ok": false, "error": "catalog_decode_failed:" + dec.error}
-	if typeof(dec.value) != TYPE_DICTIONARY:
-		return {"ok": false, "error": "catalog_must_be_map"}
+	if not bool(payload.get("ok", false)):
+		return {"ok": false, "error": str(payload.get("error", "catalog_decode_failed"))}
 
-	var root: Dictionary = dec.value
-	var schema_ver: int = int(root.get("schema_version", -1))
-	if schema_ver != GeneratedProtocol.ASSET_SCHEMA_VERSION:
-		return {"ok": false, "error": "schema_version_mismatch:%d" % schema_ver}
-
-	schema_version = schema_ver
-	data_version = int(root.get("data_version", 0))
-	base_objects = _normalize_int_keys(_to_dict(root.get("base_objects", {})))
-	dummy_overrides = _normalize_int_keys(_to_dict(root.get("dummy_overrides", {})))
-	sprites = _normalize_int_keys(_to_dict(root.get("sprites", {})))
-	atlas_entries = _normalize_int_keys(_to_dict(root.get("atlas_entries", {})))
-	atlas_pages = _to_arr(root.get("atlas_pages", [])).duplicate()
-	ground_textures = _normalize_int_keys(_to_dict(root.get("ground_textures", {})))
-	sounds = _normalize_int_keys(_to_dict(root.get("sounds", {})))
-	var i18n_dict: Dictionary = _to_dict(root.get("i18n", {}))
-	i18n_objects_chinese = _normalize_int_keys(_to_dict(i18n_dict.get("objects_chinese", {})))
-	transitions = _to_arr(root.get("transitions", [])).duplicate()
+	schema_version = int(payload.get("schema_version", 0))
+	data_version = int(payload.get("data_version", 0))
+	base_objects = _to_dict(payload.get("base_objects", {}))
+	dummy_overrides = _to_dict(payload.get("dummy_overrides", {}))
+	sprites = _to_dict(payload.get("sprites", {}))
+	atlas_entries = _to_dict(payload.get("atlas_entries", {}))
+	atlas_pages = _to_arr(payload.get("atlas_pages", []))
+	ground_textures = _to_dict(payload.get("ground_textures", {}))
+	sounds = _to_dict(payload.get("sounds", {}))
+	music = _to_dict(payload.get("music", {}))
+	i18n_objects_chinese = _to_dict(payload.get("i18n_objects_chinese", {}))
+	transitions = _to_arr(payload.get("transitions", []))
 	loaded = true
+	catalog_generation += 1
 
 	_build_search_and_recipe_indices()
 
@@ -129,6 +214,222 @@ func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
 		"base_count": base_objects.size(),
 		"dummy_count": dummy_overrides.size(),
 	}
+
+
+func load_catalog(catalog_path: String, assets_root: String = "") -> Dictionary:
+	var payload: Dictionary = AssetBundleLoader.decode_catalog_payload(catalog_path)
+	return _apply_decoded_catalog(payload, assets_root)
+
+
+func load_animations(anim_path: String) -> Dictionary:
+	animations_bundle_path = anim_path
+	return _ensure_animation_loader().load_animations(anim_path)
+
+
+static func _worker_decode_catalog(slot: _AsyncTaskSlot) -> void:
+	var payload: Dictionary = AssetBundleLoader.decode_catalog_payload(slot.path, slot)
+	slot.mutex.lock()
+	slot.payload = payload
+	slot.stage = "decoded" if bool(payload.get("ok", false)) else "failed"
+	slot.progress = 0.95
+	slot.done = true
+	slot.mutex.unlock()
+
+
+static func _worker_decode_animations(slot: _AsyncTaskSlot) -> void:
+	slot.mutex.lock()
+	slot.stage = "decoding"
+	slot.progress = 0.25
+	slot.mutex.unlock()
+	var payload: Dictionary = AnimationBundleLoader.decode_animations_payload(slot.path)
+	slot.mutex.lock()
+	slot.payload = payload
+	slot.stage = "decoded" if bool(payload.get("ok", false)) else "failed"
+	slot.progress = 0.95
+	slot.done = true
+	slot.mutex.unlock()
+
+
+func _should_use_threaded(force_threaded: bool) -> bool:
+	return force_threaded or DisplayServer.get_name() != "headless"
+
+
+func _enqueue_catalog_task(catalog_path: String, assets_root: String, bundle_id: int) -> int:
+	var slot: _AsyncTaskSlot = _AsyncTaskSlot.new()
+	slot.kind = "catalog"
+	slot.path = catalog_path
+	slot.assets_root = assets_root
+	slot.bundle_id = bundle_id
+	slot.stage = "queued"
+	slot.progress = 0.0
+	slot.last_emitted_stage = "queued"
+	catalog_load_progress.emit("queued", 0.0)
+	var task_id: int = WorkerThreadPool.add_task(
+		AssetBundleLoader._worker_decode_catalog.bind(slot),
+		false,
+		"AssetBundleLoader.catalog",
+	)
+	if task_id < 0:
+		var fallback_res: Dictionary = load_catalog(catalog_path, assets_root)
+		catalog_load_progress.emit("completed" if bool(fallback_res.get("ok", false)) else "failed", 1.0)
+		catalog_load_completed.emit(fallback_res)
+		_record_bundle_part(bundle_id, "catalog", fallback_res)
+		return -1
+	slot.task_id = task_id
+	_async_tasks.append(slot)
+	return task_id
+
+
+func _enqueue_animations_task(anim_path: String, bundle_id: int) -> int:
+	animations_bundle_path = anim_path
+	var slot: _AsyncTaskSlot = _AsyncTaskSlot.new()
+	slot.kind = "animations"
+	slot.path = anim_path
+	slot.bundle_id = bundle_id
+	slot.stage = "queued"
+	slot.progress = 0.0
+	var task_id: int = WorkerThreadPool.add_task(
+		AssetBundleLoader._worker_decode_animations.bind(slot),
+		false,
+		"AssetBundleLoader.animations",
+	)
+	if task_id < 0:
+		var fallback_res: Dictionary = load_animations(anim_path)
+		animations_load_completed.emit(fallback_res)
+		_record_bundle_part(bundle_id, "animations", fallback_res)
+		return -1
+	slot.task_id = task_id
+	_async_tasks.append(slot)
+	return task_id
+
+
+func load_catalog_async(catalog_path: String, assets_root: String = "", force_threaded: bool = false) -> int:
+	if not _should_use_threaded(force_threaded):
+		catalog_load_progress.emit("loading", 0.0)
+		var res: Dictionary = load_catalog(catalog_path, assets_root)
+		catalog_load_progress.emit("completed" if bool(res.get("ok", false)) else "failed", 1.0)
+		catalog_load_completed.emit(res)
+		return -1
+	return _enqueue_catalog_task(catalog_path, assets_root, 0)
+
+
+func load_animations_async(anim_path: String, force_threaded: bool = false) -> int:
+	animations_bundle_path = anim_path
+	if not _should_use_threaded(force_threaded):
+		var res: Dictionary = load_animations(anim_path)
+		animations_load_completed.emit(res)
+		return -1
+	return _enqueue_animations_task(anim_path, 0)
+
+
+func load_bundle_async(
+	catalog_path: String,
+	anim_path: String,
+	assets_root: String = "",
+	force_threaded: bool = false,
+) -> void:
+	if not _should_use_threaded(force_threaded):
+		catalog_load_progress.emit("loading", 0.0)
+		var cat_res: Dictionary = load_catalog(catalog_path, assets_root)
+		catalog_load_progress.emit("completed" if bool(cat_res.get("ok", false)) else "failed", 1.0)
+		catalog_load_completed.emit(cat_res)
+		var anim_res: Dictionary = load_animations(anim_path)
+		animations_load_completed.emit(anim_res)
+		bundle_load_completed.emit({
+			"ok": bool(cat_res.get("ok", false)) and bool(anim_res.get("ok", false)),
+			"catalog": cat_res,
+			"animations": anim_res,
+		})
+		return
+	var bid: int = _next_bundle_id
+	_next_bundle_id += 1
+	_active_bundles[bid] = {
+		"catalog_done": false,
+		"anim_done": false,
+		"catalog_result": {},
+		"anim_result": {},
+	}
+	var _cat_tid: int = _enqueue_catalog_task(catalog_path, assets_root, bid)
+	var _anim_tid: int = _enqueue_animations_task(anim_path, bid)
+
+
+func _record_bundle_part(bundle_id: int, kind: String, result: Dictionary) -> void:
+	if bundle_id <= 0 or not _active_bundles.has(bundle_id):
+		return
+	var bstate: Dictionary = _to_dict(_active_bundles[bundle_id])
+	if kind == "catalog":
+		bstate["catalog_done"] = true
+		bstate["catalog_result"] = result
+	elif kind == "animations":
+		bstate["anim_done"] = true
+		bstate["anim_result"] = result
+	_active_bundles[bundle_id] = bstate
+	if bool(bstate.get("catalog_done", false)) and bool(bstate.get("anim_done", false)):
+		var _erased: bool = _active_bundles.erase(bundle_id)
+		var cat_r: Dictionary = _to_dict(bstate.get("catalog_result", {}))
+		var anim_r: Dictionary = _to_dict(bstate.get("anim_result", {}))
+		bundle_load_completed.emit({
+			"ok": bool(cat_r.get("ok", false)) and bool(anim_r.get("ok", false)),
+			"catalog": cat_r,
+			"animations": anim_r,
+		})
+
+
+func _commit_completed_slot(slot: _AsyncTaskSlot) -> void:
+	slot.mutex.lock()
+	var payload: Dictionary = slot.payload
+	slot.payload = {}
+	slot.mutex.unlock()
+	if slot.kind == "catalog":
+		var res: Dictionary = _apply_decoded_catalog(payload, slot.assets_root)
+		catalog_load_progress.emit("completed" if bool(res.get("ok", false)) else "failed", 1.0)
+		catalog_load_completed.emit(res)
+		_record_bundle_part(slot.bundle_id, "catalog", res)
+	elif slot.kind == "animations":
+		var res_a: Dictionary = _ensure_animation_loader().apply_decoded_animations(payload)
+		animations_load_completed.emit(res_a)
+		_record_bundle_part(slot.bundle_id, "animations", res_a)
+
+
+func poll_async_tasks() -> int:
+	if _async_tasks.is_empty():
+		return 0
+	var remaining: Array[_AsyncTaskSlot] = []
+	var completed: Array[_AsyncTaskSlot] = []
+	for slot: _AsyncTaskSlot in _async_tasks:
+		if slot.task_id >= 0 and WorkerThreadPool.is_task_completed(slot.task_id):
+			var _wait_err: Error = WorkerThreadPool.wait_for_task_completion(slot.task_id)
+			slot.task_id = -1
+			completed.append(slot)
+		else:
+			if slot.kind == "catalog":
+				slot.mutex.lock()
+				var cur_stage: String = slot.stage
+				var cur_prog: float = slot.progress
+				slot.mutex.unlock()
+				if cur_stage != slot.last_emitted_stage:
+					slot.last_emitted_stage = cur_stage
+					catalog_load_progress.emit(cur_stage, cur_prog)
+			remaining.append(slot)
+	_async_tasks = remaining
+	for done_slot: _AsyncTaskSlot in completed:
+		_commit_completed_slot(done_slot)
+	return _async_tasks.size()
+
+
+func is_loading_async() -> bool:
+	return not _async_tasks.is_empty()
+
+
+func wait_all_async() -> void:
+	while not _async_tasks.is_empty():
+		var pending: Array[_AsyncTaskSlot] = _async_tasks.duplicate()
+		_async_tasks.clear()
+		for slot: _AsyncTaskSlot in pending:
+			if slot.task_id >= 0:
+				var _wait_err: Error = WorkerThreadPool.wait_for_task_completion(slot.task_id)
+				slot.task_id = -1
+			_commit_completed_slot(slot)
 
 
 func _build_search_and_recipe_indices() -> void:
@@ -142,7 +443,14 @@ func _build_search_and_recipe_indices() -> void:
 		if oid <= 0:
 			continue
 		seen_oids[oid] = true
-		var raw_en: String = str(_to_dict(base_objects[oid_v]).get("name", "")).to_lower()
+		var bobj: Dictionary = _to_dict(base_objects[oid_v])
+		var btags: Dictionary = _to_dict(bobj.get("tags", {}))
+		var raw_en_str: String = str(bobj.get("base_name", ""))
+		if raw_en_str == "":
+			raw_en_str = str(btags.get("base_name", ""))
+		if raw_en_str == "":
+			raw_en_str = str(bobj.get("name", ""))
+		var raw_en: String = raw_en_str.to_lower()
 		_search_index.append({
 			"oid": oid,
 			"name_lower": get_object_display_name(oid).to_lower(),
@@ -156,10 +464,17 @@ func _build_search_and_recipe_indices() -> void:
 		if oid <= 0 or seen_oids.has(oid):
 			continue
 		var ov: Dictionary = _to_dict(dummy_overrides[oid])
-		if bool(ov.get("is_variable_hidden", false)):
+		var dkind: String = str(ov.get("dummy_kind", ""))
+		if bool(ov.get("is_variable_hidden", false)) or bool(ov.get("is_use_dummy", false)) or dkind == "use":
 			continue
 		seen_oids[oid] = true
-		var ov_en: String = str(ov.get("name", "")).to_lower()
+		var ov_en_str: String = str(ov.get("base_name", ""))
+		if ov_en_str == "":
+			var resolved_ov: Dictionary = resolve_object(oid)
+			ov_en_str = str(resolved_ov.get("base_name", ""))
+		if ov_en_str == "":
+			ov_en_str = str(ov.get("name", ""))
+		var ov_en: String = ov_en_str.to_lower()
 		_search_index.append({
 			"oid": oid,
 			"name_lower": get_object_display_name(oid).to_lower(),
@@ -207,10 +522,10 @@ func search_objects(query: String, limit: int = 24) -> Array[int]:
 
 func get_recipes_for(oid: int, limit: int = 16) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
-	if limit <= 0 or not _recipes_by_oid.has(oid):
+	if limit == 0 or not _recipes_by_oid.has(oid):
 		return out
 	var bucket: Array = _to_arr(_recipes_by_oid[oid])
-	var count: int = mini(bucket.size(), limit)
+	var count: int = bucket.size() if limit < 0 else mini(bucket.size(), limit)
 	for i: int in range(count):
 		out.append(_to_dict(bucket[i]))
 	return out
@@ -268,16 +583,21 @@ func resolve_object(object_id: int, visited: Dictionary = {}, depth: int = 0) ->
 			# Return raw base definition for dummy_override inheritance so use_appear layers remain visible unless hidden by dummy.
 			return bdef
 		var out_base: Dictionary = bdef
+		var has_use_appear: bool = false
 		if int(bdef.get("num_uses", 1)) > 1 and bdef.has("layers"):
 			var raw_layers: Array = _to_arr(bdef["layers"])
-			var has_use_appear: bool = false
 			for lv: Variant in raw_layers:
 				var ld: Dictionary = _to_dict(lv)
 				if bool(ld.get("use_appear", false)) and not bool(ld.get("skip_drawing", false)):
 					has_use_appear = true
 					break
+		var needs_slots_locked: bool = not bdef.has("slots_locked")
+		if has_use_appear or needs_slots_locked:
+			out_base = bdef.duplicate(true)
+			if needs_slots_locked:
+				var btags: Dictionary = _to_dict(out_base.get("tags", {}))
+				out_base["slots_locked"] = bool(btags.get("slots_locked", false))
 			if has_use_appear:
-				out_base = bdef.duplicate(true)
 				var patched_layers: Array = _to_arr(out_base["layers"])
 				for li: int in range(patched_layers.size()):
 					var ld2: Dictionary = _to_dict(patched_layers[li])
@@ -313,6 +633,10 @@ func resolve_object(object_id: int, visited: Dictionary = {}, depth: int = 0) ->
 	if ov.has("is_variable_hidden"):
 		tags["is_variable_hidden"] = bool(ov.get("is_variable_hidden", false))
 	merged["tags"] = tags
+	if ov.has("slots_locked"):
+		merged["slots_locked"] = bool(ov.get("slots_locked", false))
+	elif not merged.has("slots_locked"):
+		merged["slots_locked"] = bool(tags.get("slots_locked", false))
 
 	var mc_ov: Variant = ov.get("map_chance_override", null)
 	if mc_ov != null:
@@ -381,6 +705,33 @@ func get_ground_texture(biome_id: int) -> Texture2D:
 	var fb: Texture2D = _get_fallback_texture(-(biome_id + 1))
 	_ground_cache[biome_id] = fb
 	return fb
+
+
+func get_music_paths() -> Array[String]:
+	var out: Array[String] = []
+	var seen: Dictionary = {}
+	for mk: Variant in music.keys():
+		var p: String = str(music[mk]).strip_edges()
+		if p != "" and not seen.has(p):
+			seen[p] = true
+			out.append(p)
+	out.sort()
+	return out
+
+
+func get_sprite_scale(sprite_id: int) -> float:
+	if atlas_entries.has(sprite_id):
+		var entry: Dictionary = _to_dict(atlas_entries[sprite_id])
+		if entry.has("scale"):
+			var sc: float = float(entry.get("scale", 1.0))
+			if sc > 0.0:
+				return sc
+	var smeta: Dictionary = get_sprite_meta(sprite_id)
+	if smeta.has("hd_scale"):
+		var hs: float = float(smeta.get("hd_scale", 1.0))
+		if hs > 0.0:
+			return hs
+	return 1.0
 
 
 func get_sprite_meta(sprite_id: int) -> Dictionary:

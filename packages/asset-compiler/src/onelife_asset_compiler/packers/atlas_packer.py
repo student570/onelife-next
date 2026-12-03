@@ -20,10 +20,45 @@ def _resolve_sprite_path(data_dir: Path, sprite_id: int) -> tuple[Path, str]:
     return tga_path, "sprites_tga"
 
 
-def _load_sprite_image(data_dir: Path, sprite_id: int) -> tuple[Image.Image, str]:
+def _sanitize_multiplicative_tga(im: Image.Image) -> Image.Image:
+    """Set RGB=(255, 255, 255) on fully transparent (alpha == 0) pixels to prevent dark halos."""
+    _, _, _, alpha = im.split()
+    zero_alpha_lut = [255 if i == 0 else 0 for i in range(256)]
+    zero_alpha_mask = alpha.point(zero_alpha_lut)  # pyright: ignore[reportUnknownMemberType]
+    white = Image.new("RGBA", im.size, (255, 255, 255, 0))
+    try:
+        return Image.composite(white, im, zero_alpha_mask)
+    finally:
+        white.close()
+
+
+def _compute_sprite_scale(
+    data_dir: Path, sprite_id: int, width: int, src_kind: str, meta: SpriteMeta
+) -> float:
+    if src_kind != "sprites_hd":
+        return 1.0
+    tga_path = data_dir / "sprites" / f"{sprite_id}.tga"
+    if tga_path.is_file():
+        with Image.open(tga_path) as tga_probe:
+            tga_w = tga_probe.size[0]
+        if tga_w > 0:
+            return width / float(tga_w)
+    return meta.hd_scale if meta.hd_scale > 0.0 else 1.0
+
+
+def _load_sprite_image(
+    data_dir: Path, sprite_id: int, *, multiplicative_blend: bool = False
+) -> tuple[Image.Image, str]:
     path, src_kind = _resolve_sprite_path(data_dir, sprite_id)
     with Image.open(path) as raw_im:
-        return raw_im.convert("RGBA"), src_kind
+        rgba = raw_im.convert("RGBA")
+    if multiplicative_blend and src_kind == "sprites_tga":
+        try:
+            cleaned = _sanitize_multiplicative_tga(rgba)
+        finally:
+            rgba.close()
+        return cleaned, src_kind
+    return rgba, src_kind
 
 
 def _convert_ground_textures(data_dir: Path, out_dir: Path) -> dict[str, str]:
@@ -137,12 +172,15 @@ def pack_texture_atlases(
                     y1 = min(ATLAS_SIZE, cur_y + h + pad)
                     cur_page.paste((255, 255, 255, 0), (x0, y0, x1, y1))
 
-                im, _ = _load_sprite_image(data_dir, sid)
+                im, _ = _load_sprite_image(
+                    data_dir, sid, multiplicative_blend=sprites[sid].multiplicative_blend
+                )
                 try:
                     cur_page.paste(im, (cur_x, cur_y))
                 finally:
                     im.close()
 
+                scale = _compute_sprite_scale(data_dir, sid, w, src_kind, sprites[sid])
                 atlas_entries[sid] = AtlasEntry(
                     sprite_id=sid,
                     atlas_index=page_idx,
@@ -155,6 +193,7 @@ def pack_texture_atlases(
                     u1=(cur_x + w) / float(ATLAS_SIZE),
                     v1=(cur_y + h) / float(ATLAS_SIZE),
                     source_kind=src_kind,
+                    scale=scale,
                 )
                 cur_x += w + PADDING
                 if h > shelf_h:

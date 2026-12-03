@@ -16,6 +16,7 @@ import anyio
 import msgspec
 from onelife_schema import (
     SERVER_WORLD_SCHEMA_VERSION,
+    AdminCommand,
     CategoryDef,
     ChunkDeltaBatch,
     DeathSummary,
@@ -158,31 +159,35 @@ def _spawn_server(
     *,
     seconds_per_year: float,
     base_hunger_interval_sec: float = 15.0,
+    accounts_tsv: Path | None = None,
 ) -> subprocess.Popen[str]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "onelife_server.cli",
+        "--world",
+        str(world_path),
+        "--db",
+        str(db_path),
+        "--ws-host",
+        "127.0.0.1",
+        "--ws-port",
+        str(ws_port),
+        "--admin-host",
+        "127.0.0.1",
+        "--admin-port",
+        str(admin_port),
+        "--tick-hz",
+        "20",
+        "--seconds-per-year",
+        str(seconds_per_year),
+        "--base-hunger-interval-sec",
+        str(base_hunger_interval_sec),
+    ]
+    if accounts_tsv is not None:
+        cmd.extend(["--accounts-tsv", str(accounts_tsv)])
     return subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "onelife_server.cli",
-            "--world",
-            str(world_path),
-            "--db",
-            str(db_path),
-            "--ws-host",
-            "127.0.0.1",
-            "--ws-port",
-            str(ws_port),
-            "--admin-host",
-            "127.0.0.1",
-            "--admin-port",
-            str(admin_port),
-            "--tick-hz",
-            "20",
-            "--seconds-per-year",
-            str(seconds_per_year),
-            "--base-hunger-interval-sec",
-            str(base_hunger_interval_sec),
-        ],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -316,15 +321,25 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
     # Cold Restart -> verify held Stone (33) & Grave (87) near (5, 5) and decay to 88
     ws_2 = _free_tcp_port()
     adm_2 = _free_tcp_port()
-    proc_2 = _spawn_server(world_path, db_path, ws_2, adm_2, seconds_per_year=60.0)
+    obs_tsv = tmp_path / "obs_lifecycle.tsv"
+    obs_tsv.write_text("observer\tk_obs\tadmin\tactive\t\t\t0\n", encoding="utf-8")
+    proc_2 = _spawn_server(
+        world_path, db_path, ws_2, adm_2, seconds_per_year=60.0, accounts_tsv=obs_tsv
+    )
     try:
         _wait_for_health("127.0.0.1", adm_2)
 
         async def _verify_grave_and_decay() -> None:
             bot_c = HeadlessBot("127.0.0.1", ws_2)
             await bot_c.connect()
-            auth_c, _ = await bot_c.login("observer")
-            assert auth_c.ok is True
+            auth_c, welcome = await bot_c.login("observer", key="k_obs")
+            assert auth_c.ok is True and welcome is not None
+            if (5, 5) not in bot_c.known_tiles:
+                await bot_c.send_msg(AdminCommand(raw_command="/tp 5 5"))
+                deadline_sync = anyio.current_time() + 2.0
+                while anyio.current_time() < deadline_sync and (5, 5) not in bot_c.known_tiles:
+                    with anyio.move_on_after(0.2):
+                        await bot_c.recv_msg(timeout_sec=0.5)
 
             # Held Stone (33) at (5, 5) and Grave (87) at adjacent spiral tile
             nearby = {

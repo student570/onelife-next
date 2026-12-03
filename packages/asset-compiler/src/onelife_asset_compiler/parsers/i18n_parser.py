@@ -70,7 +70,14 @@ def _extract_printf_tokens(value: str) -> list[str]:
     return [tok for tok in _PRINTF_RE.findall(value) if tok != "%%"]
 
 
-def _read_text_safe(path: Path, errors: list[str]) -> str | None:
+def _read_text_safe(
+    path: Path,
+    errors: list[str],
+    *,
+    allow_missing: bool = False,
+) -> str | None:
+    if allow_missing and not path.exists():
+        return None
     try:
         return path.read_text(encoding="utf-8-sig")
     except (FileNotFoundError, UnicodeDecodeError, OSError) as exc:
@@ -78,20 +85,25 @@ def _read_text_safe(path: Path, errors: list[str]) -> str | None:
         return None
 
 
-def load_i18n_bundle(lang_dir: Path) -> tuple[I18nBundle, list[str]]:
+def load_i18n_bundle(
+    lang_dir: Path | None,
+    *,
+    allow_missing: bool = False,
+) -> tuple[I18nBundle, list[str]]:
     """Load English/Chinese UI tables and Chinese object dictionary, verifying parity."""
     errors: list[str] = []
-    if not lang_dir.is_dir():
-        errors.append(f"Missing language directory: {lang_dir}")
+    if lang_dir is None or not lang_dir.is_dir():
+        if not allow_missing:
+            errors.append(f"Missing language directory: {lang_dir}")
         return I18nBundle(english_ui={}, chinese_ui={}, objects_chinese={}), errors
 
     en_path = lang_dir / "English.txt"
     zh_path = lang_dir / "Chinese.txt"
     obj_zh_path = lang_dir / "objects_Chinese.txt"
 
-    en_text = _read_text_safe(en_path, errors)
-    zh_text = _read_text_safe(zh_path, errors)
-    obj_zh_text = _read_text_safe(obj_zh_path, errors)
+    en_text = _read_text_safe(en_path, errors, allow_missing=allow_missing)
+    zh_text = _read_text_safe(zh_path, errors, allow_missing=allow_missing)
+    obj_zh_text = _read_text_safe(obj_zh_path, errors, allow_missing=allow_missing)
 
     en_table = (
         parse_translation_table(en_text, errors=errors, source_name="English.txt")

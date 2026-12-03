@@ -2,7 +2,7 @@ extends SceneTree
 ## Headless verification for Phase 3B-1.5:
 ## - SpriteMeta center_anchor_x/y + multiplicative/additive CanvasItemMaterial + pool reset
 ## - 12+ layer z_index == 0, 1:1 source index + Rest Pose cache, age_start/age_end filtering
-## - Real ChunkDeltaBatch biome_quads 4-quadrant tiling, null-loader guard, facing scale preservation
+## - Real ChunkDeltaBatch biome_quads/biome_grid GroundRenderer 1-sprite-per-chunk tiling, null-loader guard, facing scale preservation
 
 var _done: bool = false
 
@@ -115,7 +115,7 @@ func _run_tests() -> bool:
 		push_error("Age 25.0 should only show layer 1")
 		return false
 
-	# 8. Real server ChunkDeltaBatch biome_quads 4-quadrant tiling + clear_world()
+	# 8. Real server ChunkDeltaBatch GroundRenderer 1-sprite-per-chunk + clear_world()
 	var wv: WorldView = WorldView.new()
 	wv.asset_loader = loader
 	root.add_child(wv)
@@ -126,12 +126,12 @@ func _run_tests() -> bool:
 		return false
 	var chunk_dict: Dictionary = dec.value
 	wv.apply_chunk_delta(chunk_dict)
-	if wv._quad_nodes.size() != 4:
-		push_error("Expected 4 biome quadrant nodes, got %d" % wv._quad_nodes.size())
+	if wv._ground_renderer.get_chunk_count() != 1:
+		push_error("Expected 1 ground chunk sprite, got %d" % wv._ground_renderer.get_chunk_count())
 		return false
 	wv.clear_world()
-	if not wv._quad_nodes.is_empty() or not wv._quad_biomes.is_empty() or wv._camera.position != Vector2.ZERO:
-		push_error("clear_world() did not reset quads/camera")
+	if wv._ground_renderer.get_chunk_count() != 0 or wv._camera.position != Vector2.ZERO:
+		push_error("clear_world() did not reset ground chunks/camera")
 		return false
 
 	wv.free()

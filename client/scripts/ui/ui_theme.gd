@@ -4,6 +4,7 @@ extends RefCounted
 
 const COLOR_WALNUT: Color = Color(0.137, 0.102, 0.078, 0.92)
 const COLOR_WALNUT_SOFT: Color = Color(0.137, 0.102, 0.078, 0.78)
+const COLOR_WALNUT_DEEP: Color = Color(0.095, 0.070, 0.052, 0.94)
 const COLOR_WALNUT_BTN: Color = Color(0.200, 0.145, 0.105, 0.95)
 const COLOR_WALNUT_HOVER: Color = Color(0.280, 0.205, 0.145, 0.98)
 const COLOR_WALNUT_PRESSED: Color = Color(0.115, 0.082, 0.058, 0.98)
@@ -15,6 +16,9 @@ const COLOR_GOLD: Color = Color(1.0, 0.843, 0.350, 1.0)
 const COLOR_CRIMSON: Color = Color(0.920, 0.320, 0.280, 1.0)
 const COLOR_MINT: Color = Color(0.520, 0.860, 0.560, 1.0)
 const COLOR_MUTED: Color = Color(0.760, 0.700, 0.610, 1.0)
+const COLOR_FROST: Color = Color(0.550, 0.820, 1.0, 1.0)
+const COLOR_SHADOW: Color = Color(0.030, 0.020, 0.012, 0.85)
+const COLOR_CARD_SHADOW: Color = Color(0.020, 0.012, 0.008, 0.58)
 
 static var _font: Font = null
 static var _wood_tex: Texture2D = null
@@ -90,11 +94,70 @@ static func _make_button_style(bg: Color, border: Color, border_width: int = 1) 
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(border_width)
-	sb.set_corner_radius_all(4)
+	sb.set_corner_radius_all(5)
 	sb.content_margin_left = 8.0
 	sb.content_margin_right = 8.0
 	sb.content_margin_top = 4.0
 	sb.content_margin_bottom = 4.0
+	return sb
+
+
+static func make_progressbar_bg_style() -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color(0.085, 0.062, 0.045, 0.90)
+	sb.border_color = Color(0.420, 0.310, 0.190, 0.75)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(3)
+	return sb
+
+
+static func make_progressbar_fill_style(fill_color: Color = COLOR_AMBER) -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = fill_color
+	sb.set_corner_radius_all(3)
+	return sb
+
+
+static func make_slider_track_style(bg: Color = Color(0.10, 0.075, 0.055, 0.95)) -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = Color(0.45, 0.33, 0.20, 0.80)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(3)
+	sb.content_margin_top = 3.0
+	sb.content_margin_bottom = 3.0
+	return sb
+
+
+static func make_card_style(
+	bg: Color = COLOR_WALNUT,
+	border: Color = COLOR_AMBER,
+	border_width: int = 2,
+	radius: int = 8,
+	shadow_size: int = 10,
+) -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(border_width)
+	sb.set_corner_radius_all(radius)
+	sb.set_content_margin_all(10)
+	sb.shadow_color = COLOR_CARD_SHADOW
+	sb.shadow_size = shadow_size
+	sb.shadow_offset = Vector2(0.0, 4.0)
+	return sb
+
+
+static func make_slot_style(active: bool = false, radius: int = 6) -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color(0.210, 0.150, 0.100, 0.94) if active else Color(0.115, 0.085, 0.062, 0.86)
+	sb.border_color = COLOR_GOLD if active else Color(0.480, 0.355, 0.220, 0.72)
+	sb.set_border_width_all(2 if active else 1)
+	sb.set_corner_radius_all(radius)
+	sb.set_content_margin_all(4)
+	if active:
+		sb.shadow_color = Color(0.851, 0.608, 0.220, 0.28)
+		sb.shadow_size = 4
 	return sb
 
 
@@ -113,6 +176,9 @@ static func get_theme() -> Theme:
 
 	t.set_font("font", "Label", font)
 	t.set_color("font_color", "Label", COLOR_CREAM)
+	t.set_color("font_shadow_color", "Label", COLOR_SHADOW)
+	t.set_constant("shadow_offset_x", "Label", 1)
+	t.set_constant("shadow_offset_y", "Label", 1)
 
 	t.set_font("font", "Button", font)
 	t.set_color("font_color", "Button", COLOR_CREAM)
@@ -124,7 +190,7 @@ static func get_theme() -> Theme:
 	t.set_stylebox("pressed", "Button", btn_pressed)
 	t.set_stylebox("disabled", "Button", btn_disabled)
 
-	var le_normal: StyleBoxFlat = _make_button_style(Color(0.095, 0.070, 0.052, 0.95), COLOR_AMBER, 1)
+	var le_normal: StyleBoxFlat = _make_button_style(COLOR_WALNUT_DEEP, COLOR_AMBER, 1)
 	var le_focus: StyleBoxFlat = _make_button_style(Color(0.125, 0.092, 0.068, 0.98), COLOR_GOLD, 2)
 	t.set_font("font", "LineEdit", font)
 	t.set_color("font_color", "LineEdit", COLOR_CREAM)
@@ -158,6 +224,13 @@ static func get_theme() -> Theme:
 	t.set_font("font", "PopupMenu", font)
 	t.set_color("font_color", "PopupMenu", COLOR_CREAM)
 	t.set_color("font_hover_color", "PopupMenu", COLOR_GOLD)
+
+	t.set_stylebox("background", "ProgressBar", make_progressbar_bg_style())
+	t.set_stylebox("fill", "ProgressBar", make_progressbar_fill_style(COLOR_AMBER))
+
+	t.set_stylebox("slider", "HSlider", make_slider_track_style())
+	t.set_stylebox("grabber_area", "HSlider", make_slider_track_style(COLOR_AMBER))
+	t.set_stylebox("grabber_area_highlight", "HSlider", make_slider_track_style(COLOR_GOLD))
 
 	_theme = t
 	return _theme
@@ -199,8 +272,16 @@ static func make_label(txt: String = "", color: Color = COLOR_CREAM, font_size: 
 	var lbl: Label = Label.new()
 	lbl.text = txt
 	lbl.add_theme_color_override("font_color", color)
+	lbl.add_theme_color_override("font_shadow_color", COLOR_SHADOW)
+	lbl.add_theme_constant_override("shadow_offset_x", 1)
+	lbl.add_theme_constant_override("shadow_offset_y", 1)
 	lbl.add_theme_font_size_override("font_size", font_size)
 	lbl.add_theme_font_override("font", _ensure_font())
+	return lbl
+
+
+static func make_section_header(txt: String) -> Label:
+	var lbl: Label = make_label(txt, COLOR_GOLD, 13)
 	return lbl
 
 

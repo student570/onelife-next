@@ -2,7 +2,8 @@
 class_name LayeredAnimator
 extends RefCounted
 ## Evaluates OneLife CompactAnimationDef (23-float64 tracks) over LayeredObjectView rest poses.
-## Matches OneLife/gameSource/animationBank.cpp (rotCenterOffset, rigid-body parent orbit, hardened fade).
+## Matches OneLife/gameSource/animationBank.cpp (rotCenterOffset, rigid-body parent orbit, hardened fade,
+## slot_tracks following, and frame-triggered animation sounds).
 
 const ANIM_GROUND: int = 0
 const ANIM_HELD: int = 1
@@ -52,6 +53,7 @@ static var _acc_dpos: PackedVector2Array = PackedVector2Array()
 static var _acc_drot: PackedFloat64Array = PackedFloat64Array()
 static var _world_fade: PackedFloat64Array = PackedFloat64Array()
 
+
 static func _ensure_buffers(count: int) -> void:
 	if count > _buf_cap:
 		_buf_cap = maxi(count, 32)
@@ -72,6 +74,7 @@ static func _ensure_buffers(count: int) -> void:
 		_local_fade[i] = 1.0
 		_resolved_flag[i] = 0
 
+
 static func process_frame_time(frame_time: float, start_pause: float, dur: float, pause: float) -> float:
 	if is_nan(frame_time) or is_inf(frame_time):
 		return 0.0
@@ -89,11 +92,13 @@ static func process_frame_time(frame_time: float, start_pause: float, dur: float
 			return num_blocks * dur + in_block
 	return t
 
+
 static func get_osc_offset(frame_time: float, offset: float, osc_per_sec: float, amp: float, phase: float) -> float:
 	if amp == 0.0:
 		return offset
 	var cyc: float = fposmod(frame_time * osc_per_sec + phase, 1.0)
 	return offset + amp * sin(cyc * TAU)
+
 
 static func eval_track(track: Array, elapsed_sec: float, h_flip: bool = false) -> Dictionary:
 	if track.size() < 23:
@@ -143,6 +148,7 @@ static func eval_track(track: Array, elapsed_sec: float, h_flip: bool = false) -
 		"fade": fade,
 	}
 
+
 static func _eval_track_into(idx: int, track: Array, elapsed_sec: float, h_flip: bool) -> void:
 	if track.size() < 23:
 		return
@@ -189,43 +195,127 @@ static func _eval_track_into(idx: int, track: Array, elapsed_sec: float, h_flip:
 	_local_drot[idx] = drot
 	_local_fade[idx] = fade
 
+
 static func apply(view: LayeredObjectView, anim_def: Dictionary, elapsed_sec: float) -> void:
 	if view == null or anim_def.is_empty():
 		return
 	var source_count: int = view.get_source_layer_count()
-	if source_count <= 0:
-		return
-	_ensure_buffers(source_count)
+	if source_count > 0:
+		_ensure_buffers(source_count)
 
-	var tracks_v: Variant = anim_def.get("sprite_tracks", [])
-	var tracks: Array = tracks_v if tracks_v is Array else []
-	var track_limit: int = mini(tracks.size(), source_count)
-	for i: int in range(track_limit):
-		var t_v: Variant = tracks[i]
-		if t_v is Array:
-			var tr: Array = t_v
-			var rest_i: Dictionary = view.get_layer_rest_pose(i)
-			var h_flip_i: bool = bool(rest_i.get("h_flip", false))
-			_eval_track_into(i, tr, elapsed_sec, h_flip_i)
+		var tracks_v: Variant = anim_def.get("sprite_tracks", [])
+		var tracks: Array = tracks_v if tracks_v is Array else []
+		var track_limit: int = mini(tracks.size(), source_count)
+		for i: int in range(track_limit):
+			var t_v: Variant = tracks[i]
+			if t_v is Array:
+				var tr: Array = t_v
+				var rest_i: Dictionary = view.get_layer_rest_pose(i)
+				var h_flip_i: bool = bool(rest_i.get("h_flip", false))
+				_eval_track_into(i, tr, elapsed_sec, h_flip_i)
 
-	# Compute and cache live poses for ALL source layers (including hidden bones) so clothing anchors can read them.
-	for i: int in range(source_count):
-		var rest: Dictionary = view.get_layer_rest_pose(i)
-		if rest.is_empty():
+		# Compute and cache live poses for ALL source layers (including hidden bones) so clothing/hand/slot anchors can read them.
+		for i: int in range(source_count):
+			var rest: Dictionary = view.get_layer_rest_pose(i)
+			if rest.is_empty():
+				continue
+			_resolve_world_transform(view, i, source_count, 0)
+			var wpos: Vector2 = _world_pos[i]
+			var wrot: float = _world_rot[i]
+			var wfade: float = _world_fade[i]
+			view.set_layer_live_pose(i, wpos, wrot, wfade)
+
+			var sp: Sprite2D = view.get_layer_sprite_by_source_index(i)
+			if sp == null or not is_instance_valid(sp):
+				continue
+			var r_mod: Color = rest.get("modulate", Color.WHITE)
+			sp.position = wpos
+			sp.rotation = wrot
+			sp.modulate = Color(r_mod.r, r_mod.g, r_mod.b, r_mod.a * wfade)
+
+	# Apply slot_tracks and parent-layer rigid-body orbit to contained slot views.
+	var slot_count: int = view.get_slot_count()
+	if slot_count > 0:
+		var slot_tracks_v: Variant = anim_def.get("slot_tracks", [])
+		var slot_tracks: Array = slot_tracks_v if slot_tracks_v is Array else []
+		for si: int in range(slot_count):
+			var sv: Node2D = view.get_slot_view(si)
+			if sv == null or not is_instance_valid(sv):
+				continue
+			var srest: Dictionary = view.get_slot_rest_pose(si)
+			if srest.is_empty():
+				continue
+			var rest_pos: Vector2 = srest.get("position", Vector2.ZERO)
+			var rest_rot: float = float(srest.get("rotation", 0.0))
+			var local_dpos: Vector2 = Vector2.ZERO
+			var local_drot: float = 0.0
+			var local_fade: float = 1.0
+			var track_idx: int = int(srest.get("slot_index", si))
+			if track_idx >= 0 and track_idx < slot_tracks.size() and slot_tracks[track_idx] is Array:
+				var strack: Array = slot_tracks[track_idx]
+				var seval: Dictionary = eval_track(strack, elapsed_sec, false)
+				local_dpos = Vector2(float(seval["dx"]), float(seval["dy"]))
+				local_drot = float(seval["drot"])
+				local_fade = float(seval["fade"])
+			var world_pos: Vector2 = rest_pos + local_dpos
+			var world_rot: float = rest_rot + local_drot
+			var world_fade: float = local_fade
+			var parent_layer: int = int(srest.get("parent_layer", -1))
+			if parent_layer >= 0 and parent_layer < source_count and _resolved_flag[parent_layer] == 1:
+				var p_rest: Dictionary = view.get_layer_rest_pose(parent_layer)
+				if not p_rest.is_empty():
+					var p_rest_pos: Vector2 = p_rest.get("position", Vector2.ZERO)
+					var p_acc_drot: float = _acc_drot[parent_layer]
+					var p_acc_dpos: Vector2 = _acc_dpos[parent_layer]
+					var child_offset: Vector2 = (rest_pos + local_dpos) - p_rest_pos
+					world_pos = p_rest_pos + child_offset.rotated(p_acc_drot) + p_acc_dpos
+					world_rot = rest_rot + p_acc_drot + local_drot
+					world_fade = _world_fade[parent_layer] * local_fade
+			sv.position = world_pos
+			sv.rotation = world_rot
+			sv.modulate = Color(1.0, 1.0, 1.0, clampf(world_fade, 0.0, 1.0))
+
+
+static func collect_triggered_sounds(
+	anim_def: Dictionary,
+	prev_sec: float,
+	curr_sec: float,
+	render_age: float = -1.0,
+) -> Array[String]:
+	var triggered: Array[String] = []
+	if anim_def.is_empty() or curr_sec <= prev_sec:
+		return triggered
+	var sounds_v: Variant = anim_def.get("sounds", [])
+	if not (sounds_v is Array):
+		return triggered
+	var sounds: Array = sounds_v
+	for s_v: Variant in sounds:
+		if not (s_v is Dictionary):
 			continue
-		_resolve_world_transform(view, i, source_count, 0)
-		var wpos: Vector2 = _world_pos[i]
-		var wrot: float = _world_rot[i]
-		var wfade: float = _world_fade[i]
-		view.set_layer_live_pose(i, wpos, wrot, wfade)
-
-		var sp: Sprite2D = view.get_layer_sprite_by_source_index(i)
-		if sp == null or not is_instance_valid(sp):
+		var snd: Dictionary = s_v
+		var spec: String = str(snd.get("sound_spec", "")).strip_edges()
+		if spec == "":
 			continue
-		var r_mod: Color = rest.get("modulate", Color.WHITE)
-		sp.position = wpos
-		sp.rotation = wrot
-		sp.modulate = Color(r_mod.r, r_mod.g, r_mod.b, r_mod.a * wfade)
+		if render_age >= 0.0:
+			var a_start: float = float(snd.get("age_start", -1.0))
+			var a_end: float = float(snd.get("age_end", -1.0))
+			if a_start >= 0.0 and render_age < a_start:
+				continue
+			if a_end >= 0.0 and a_end < 60.0 and render_age >= a_end:
+				continue
+		var rps: float = float(snd.get("repeat_per_sec", 0.0))
+		var phase: float = float(snd.get("repeat_phase", 0.0))
+		if rps <= 0.0:
+			var fire_at: float = maxf(0.0, phase)
+			if prev_sec <= fire_at and curr_sec > fire_at:
+				triggered.append(spec)
+		else:
+			var prev_cycle: int = int(floor(prev_sec * rps + phase))
+			var curr_cycle: int = int(floor(curr_sec * rps + phase))
+			if curr_cycle > prev_cycle:
+				triggered.append(spec)
+	return triggered
+
 
 static func _resolve_world_transform(
 	view: LayeredObjectView,
@@ -281,6 +371,7 @@ static func _resolve_world_transform(
 	_acc_drot[idx] = acc_drot
 	_world_fade[idx] = world_fade
 	_resolved_flag[idx] = 1
+
 
 static func stop_and_reset(view: LayeredObjectView) -> void:
 	if view == null:

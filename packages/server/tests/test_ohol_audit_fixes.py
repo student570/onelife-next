@@ -52,6 +52,7 @@ def _obj(
     containable: bool = True,
     contain_size: float = 1.0,
     deadly_distance: int = 0,
+    permanent: bool = False,
     home_marker: bool = False,
     writable: bool = False,
     yum_parent_id: int = -1,
@@ -69,7 +70,7 @@ def _obj(
         raw_description=name,
         base_name=name,
         biomes=(0,),
-        permanent=False,
+        permanent=permanent,
         min_pickup_age=0,
         max_pickup_age=-1,
         containable=containable,
@@ -416,7 +417,7 @@ def test_baby_carry_nursing_speech_cap_appearance_and_kinship(tmp_path: Path) ->
 
 def test_animal_ai_bleeding_heal_curse_persistence_and_reconnect(tmp_path: Path) -> None:
     """Pitfalls #2, #6, #7, #8: Animal AI, bleeding/heal, FORGIVE fix, persistence & reconnect."""
-    wolf = _obj(77, "Wolf", deadly_distance=1)
+    wolf = _obj(77, "Wolf", deadly_distance=1, permanent=True)
     bandage = _obj(88, "Bandage")
     sign = _obj(89, "Signpost", writable=True)
     rock = _obj(90, "Rock", writable=False)
@@ -466,11 +467,12 @@ def test_animal_ai_bleeding_heal_curse_persistence_and_reconnect(tmp_path: Path)
         assert p1.emote == "happy"
         assert eng._advanced.read_metadata(eng.grid, p1.x, p1.y) == "TOWN HALL"  # pyright: ignore[reportPrivateUsage]
 
-        # 3. Animal AI moves wolf + triggers bleeding + bandage /heal cures it
-        eng.schedule_tile_with_decay(0, 1, 77, now_ms=100_000)
+        # 3. Animal AI moves wolf to orthogonal neighbor (0, 1) + triggers bleeding + /heal cures it
+        p1.hazard_immune_until_ms = 0
+        eng.schedule_tile_with_decay(-1, 1, 77, now_ms=100_000)
         clk[0] = 102.0
         eng.step_once()
-        assert eng.grid.get_tile(1, 1).object_id == 77
+        assert eng.grid.get_tile(0, 1).object_id == 77
         assert p1.bleeding_until_ms > 102_000
         p1.held_object_id = 88
         eng.enqueue_command(1, SayChat(text="/heal"))
@@ -502,7 +504,7 @@ def test_animal_ai_bleeding_heal_curse_persistence_and_reconnect(tmp_path: Path)
     try:
         metas, curses = worker2.load_advanced_state()
         assert "TOWN HALL" in metas.values()
-        assert ("SOUL_B", "SOUL_A") in curses
+        assert ("soul_b", "soul_a") in curses
     finally:
         worker2.shutdown_and_flush()
 
@@ -512,7 +514,7 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
     from onelife_schema import ChunkDeltaBatch, PlayerStatsUpdate, decode_server_msg
 
     home_obj = _obj(487, "Home Marker", home_marker=True)
-    wolf = _obj(77, "Wolf", deadly_distance=1)
+    wolf = _obj(77, "Wolf", deadly_distance=1, permanent=True)
     spear = _obj(60, "Spear")
     target_boar = _obj(61, "Boar")
     grave = _obj(87, "Grave", death_marker=True)
@@ -559,6 +561,11 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
         eng.grid.set_tile(1, 1, TileState(object_id=61))
         eng.enqueue_command(1, TileAction(seq=2, action="use", x=1, y=1))
         eng.step_once()
+        for _ in range(40):
+            if eng.grid.get_tile(3, 1).object_id == 61:
+                break
+            clk[0] += 0.25
+            eng.step_once()
         assert eng.grid.get_tile(1, 1).object_id == 0
         assert eng.grid.get_tile(3, 1).object_id == 61
 
@@ -573,6 +580,9 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
         eng.grid.set_tile(64, 1, TileState(object_id=0))
         eng.schedule_tile_with_decay(63, 0, 77, now_ms=102_000)
         clk[0] = 104.0
+        eng.step_once()
+        assert eng.grid.get_tile(64, 0).object_id == 77
+        clk[0] = 104.3
         eng.step_once()
         assert eng.grid.get_tile(65, 0).object_id == 77
 
@@ -605,7 +615,7 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
 
 def test_cr_batch_fixes_immunity_mount_decay_craving_carry_and_lazy_reload(tmp_path: Path) -> None:
     """Verify CR-001..CR-009: immunity, mount decay, craving dedup, carry detach & chunk load."""
-    wolf_far = _obj(78, "FarWolf", deadly_distance=3)
+    wolf_far = _obj(78, "FarWolf", deadly_distance=3, permanent=True)
     bandage = _obj(88, "Bandage")
     cart = _obj(40, "Cart", rideable=True, num_slots=2, speed_mult=1.5)
     broken_cart = _obj(41, "BrokenCart", rideable=False, num_slots=0)
@@ -658,6 +668,8 @@ def test_cr_batch_fixes_immunity_mount_decay_craving_carry_and_lazy_reload(tmp_p
         assert eng.grid.get_tile(1, 0).floor_id == 0
 
         # CR-002: deadly_distance=3 triggers bleeding, and /heal grants 3s immunity
+        eng.grid.set_tile(1, 0, TileState(object_id=0))
+        p1.hazard_immune_until_ms = 0
         eng.grid.set_tile(3, 0, TileState(object_id=78))
         eng.step_once()
         assert p1.bleeding_until_ms > 100_000

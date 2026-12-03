@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Protocol
 
 import msgspec
@@ -57,6 +57,8 @@ def compute_effective_speed_mult(
 ) -> float:
     """Combine clothing/mount speed_mult, optional age curve, and social bro speed_bonus (+8%)."""
     safe_base = _finite_or(base_speed_mult, 1.0)
+    if safe_base <= 0.0:
+        return 0.0
     safe_bonus = _finite_or(social_speed_bonus, 0.0)
     age_mult = compute_age_speed_mult(age) if age is not None else 1.0
     return max(0.1, min(10.0, safe_base)) * age_mult * (1.0 + max(0.0, min(1.0, safe_bonus)))
@@ -106,8 +108,15 @@ def is_tile_blocked(
     world_objects: Mapping[int, ServerObjectDef],
     *,
     max_wide_radius: int = MAX_WIDE_BLOCK_RADIUS,
+    gate_passable_fn: Callable[[int, int], bool | None] | None = None,
 ) -> bool:
     """Check if `(x, y)` is blocked directly or by neighbor `left/right_blocking_radius`."""
+    if gate_passable_fn is not None:
+        gate_ok = gate_passable_fn(x, y)
+        if gate_ok is True:
+            return False
+        if gate_ok is False:
+            return True
     cur = tiles.get((x, y))
     if (
         cur is not None
@@ -147,6 +156,7 @@ def is_path_blocked(
     world_objects: Mapping[int, ServerObjectDef],
     *,
     max_wide_radius: int = MAX_WIDE_BLOCK_RADIUS,
+    gate_passable_fn: Callable[[int, int], bool | None] | None = None,
 ) -> bool:
     """Check if Bresenham path from `(x0, y0)` to `(x1, y1)` hits a wall or diagonal corner."""
     steps = iter_line_steps(x0, y0, x1, y1)
@@ -154,14 +164,51 @@ def is_path_blocked(
         return True
     prev_x, prev_y = x0, y0
     for sx, sy in steps:
-        if is_tile_blocked(sx, sy, tiles, world_objects, max_wide_radius=max_wide_radius):
+        if is_tile_blocked(
+            sx,
+            sy,
+            tiles,
+            world_objects,
+            max_wide_radius=max_wide_radius,
+            gate_passable_fn=gate_passable_fn,
+        ):
             return True
         if sx != prev_x and sy != prev_y:
             if is_tile_blocked(
-                sx, prev_y, tiles, world_objects, max_wide_radius=max_wide_radius
+                sx,
+                prev_y,
+                tiles,
+                world_objects,
+                max_wide_radius=max_wide_radius,
+                gate_passable_fn=gate_passable_fn,
             ) and is_tile_blocked(
-                prev_x, sy, tiles, world_objects, max_wide_radius=max_wide_radius
+                prev_x,
+                sy,
+                tiles,
+                world_objects,
+                max_wide_radius=max_wide_radius,
+                gate_passable_fn=gate_passable_fn,
             ):
+                return True
+        prev_x, prev_y = sx, sy
+    return False
+
+
+def is_path_blocked_by_gate(
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    gate_passable_fn: Callable[[int, int], bool | None],
+) -> bool:
+    """Return True if any step along `(x0, y0) -> (x1, y1)` is denied by a property gate."""
+    steps = iter_line_steps(x0, y0, x1, y1)
+    prev_x, prev_y = x0, y0
+    for sx, sy in steps:
+        if gate_passable_fn(sx, sy) is False:
+            return True
+        if sx != prev_x and sy != prev_y:
+            if gate_passable_fn(sx, prev_y) is False and gate_passable_fn(prev_x, sy) is False:
                 return True
         prev_x, prev_y = sx, sy
     return False
@@ -197,9 +244,18 @@ def validate_player_move(
             new_last_move_ms=last_move_ms,
         )
 
+    effective_tps = compute_effective_speed_tps(speed_mult, social_speed_bonus, age=age)
+    if effective_tps <= 0.0:
+        return MoveValidationResult(
+            allowed=False,
+            new_x=cur_x,
+            new_y=cur_y,
+            new_facing=cur_facing,
+            new_budget_tiles=move_budget_tiles,
+            new_last_move_ms=last_move_ms,
+        )
     safe_budget = max(0.0, _finite_or(move_budget_tiles, 0.0))
     effective_now_ms = max(last_move_ms, now_ms)
-    effective_tps = compute_effective_speed_tps(speed_mult, social_speed_bonus, age=age)
     max_budget = max(MIN_MOVE_BUDGET_TILES, effective_tps * MOVE_BURST_WINDOW_SEC)
     if last_move_ms <= 0:
         refilled = max_budget

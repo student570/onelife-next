@@ -8,6 +8,7 @@ import math
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import cast
 from urllib.parse import quote
@@ -17,6 +18,8 @@ import msgspec
 MAX_LEADERBOARD_LIMIT: int = 100
 MAX_HISTORY_PAGE_SIZE: int = 100
 MAX_AUDIT_LIMIT: int = 200
+DEFAULT_MAX_EVENT_SCAN_ROWS: int = 10_000
+_SQL_BATCH_SIZE: int = 500
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +42,22 @@ def _as_int(val: object, default: int = 0) -> int:
 class ReadOnlyPortalDB:
     """Queries game SQLite WAL database strictly in read-only URI mode."""
 
-    def __init__(self, db_path: Path, *, backup_status_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        backup_status_path: Path | None = None,
+        max_event_scan_rows: int = DEFAULT_MAX_EVENT_SCAN_ROWS,
+    ) -> None:
         self._db_path = db_path
         self._backup_status_path = backup_status_path
+        self._max_event_scan_rows = max(1, int(max_event_scan_rows))
         self._lb_lock = threading.Lock()
         self._lb_snapshot: tuple[float, dict[str, object]] | None = None
+
+    @property
+    def max_event_scan_rows(self) -> int:
+        return self._max_event_scan_rows
 
     def connect_ro(self) -> sqlite3.Connection | None:
         if not self._db_path.is_file():
@@ -65,52 +79,126 @@ class ReadOnlyPortalDB:
                     pass
             return None
 
-    def _read_events(
-        self, event_type: str, *, limit: int | None = None
+    def _decode_event_rows(
+        self,
+        event_type: str,
+        rows: list[tuple[object, object, object]],
     ) -> list[tuple[int, int, dict[str, object]]]:
+        out: list[tuple[int, int, dict[str, object]]] = []
+        for seq_raw, ts_raw, payload in rows:
+            if not isinstance(payload, (bytes, bytearray)):
+                continue
+            try:
+                decoded: object = msgspec.msgpack.decode(bytes(payload))
+            except msgspec.DecodeError as exc:
+                logger.warning(
+                    "Skipping corrupt %s event payload seq=%s: %s", event_type, seq_raw, exc
+                )
+                continue
+            if isinstance(decoded, dict):
+                raw_map = cast(dict[object, object], decoded)
+                out.append(
+                    (_as_int(seq_raw), _as_int(ts_raw), {str(k): v for k, v in raw_map.items()})
+                )
+        return out
+
+    def _read_events(
+        self,
+        event_type: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[tuple[int, int, dict[str, object]]]:
+        safe_offset = max(0, int(offset))
+        if safe_offset >= self._max_event_scan_rows:
+            return []
+        remaining_cap = self._max_event_scan_rows - safe_offset
+        effective_limit = remaining_cap if limit is None else max(0, min(int(limit), remaining_cap))
+        if effective_limit == 0:
+            return []
+
         conn = self.connect_ro()
         if conn is None:
             return []
         try:
-            if limit is not None:
-                rows = conn.execute(
-                    "SELECT seq, ts_ms, payload FROM append_events "
-                    "WHERE event_type = ? ORDER BY seq DESC LIMIT ?",
-                    (event_type, max(0, limit)),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT seq, ts_ms, payload FROM append_events "
-                    "WHERE event_type = ? ORDER BY seq DESC",
-                    (event_type,),
-                ).fetchall()
+            rows = conn.execute(
+                "SELECT seq, ts_ms, payload FROM append_events "
+                "WHERE event_type = ? ORDER BY seq DESC LIMIT ? OFFSET ?",
+                (event_type, effective_limit, safe_offset),
+            ).fetchall()
         except sqlite3.Error as exc:
             logger.warning("Failed to query append_events (%s): %s", event_type, exc)
             return []
         finally:
             conn.close()
 
-        out: list[tuple[int, int, dict[str, object]]] = []
-        for seq, ts_ms, payload in rows:
-            try:
-                decoded: object = msgspec.msgpack.decode(bytes(payload))
-            except msgspec.DecodeError as exc:
-                logger.warning("Skipping corrupt %s event payload seq=%s: %s", event_type, seq, exc)
-                continue
-            if isinstance(decoded, dict):
-                raw_map = cast(dict[object, object], decoded)
-                out.append((int(seq), int(ts_ms), {str(k): v for k, v in raw_map.items()}))
-        return out
+        return self._decode_event_rows(event_type, rows)
 
-    def _count_events(self, event_type: str) -> int:
+    def _iter_events(
+        self,
+        event_type: str,
+        *,
+        max_rows: int | None = None,
+        batch_size: int = _SQL_BATCH_SIZE,
+    ) -> Iterator[tuple[int, int, dict[str, object]]]:
+        """Stream append_events via keyset-paginated SQL batches bounded by max_event_scan_rows."""
+        row_cap = (
+            self._max_event_scan_rows
+            if max_rows is None
+            else max(0, min(int(max_rows), self._max_event_scan_rows))
+        )
+        if row_cap == 0:
+            return
+        safe_batch = max(1, min(int(batch_size), row_cap))
+        conn = self.connect_ro()
+        if conn is None:
+            return
+        scanned = 0
+        last_seq: int | None = None
+        try:
+            while scanned < row_cap:
+                fetch_n = min(safe_batch, row_cap - scanned)
+                if last_seq is None:
+                    rows = conn.execute(
+                        "SELECT seq, ts_ms, payload FROM append_events "
+                        "WHERE event_type = ? ORDER BY seq DESC LIMIT ?",
+                        (event_type, fetch_n),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT seq, ts_ms, payload FROM append_events "
+                        "WHERE event_type = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+                        (event_type, last_seq, fetch_n),
+                    ).fetchall()
+                if not rows:
+                    break
+                scanned += len(rows)
+                last_seq = _as_int(rows[-1][0])
+                yield from self._decode_event_rows(event_type, rows)
+                if len(rows) < fetch_n:
+                    break
+        except sqlite3.Error as exc:
+            logger.warning("Failed to stream append_events (%s): %s", event_type, exc)
+        finally:
+            conn.close()
+
+    def _count_events(self, event_type: str, *, cap: int | None = None) -> int:
         conn = self.connect_ro()
         if conn is None:
             return 0
         try:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM append_events WHERE event_type = ?",
-                (event_type,),
-            ).fetchone()
+            if cap is not None:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM ("
+                    "SELECT 1 FROM append_events WHERE event_type = ? LIMIT ?"
+                    ")",
+                    (event_type, max(0, int(cap))),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM append_events WHERE event_type = ?",
+                    (event_type,),
+                ).fetchone()
             return int(row[0]) if row is not None else 0
         except sqlite3.Error as exc:
             logger.warning("Failed to count append_events (%s): %s", event_type, exc)
@@ -143,11 +231,10 @@ class ReadOnlyPortalDB:
             ):
                 return self._slice_leaderboard_snapshot(self._lb_snapshot[1], capped)
 
-        life_rows = self._read_events("life_history")
-        rel_rows = self._read_events("relation_history")
-
         soul_life: dict[str, dict[str, object]] = {}
-        for _seq, _ts_ms, rec in life_rows:
+        life_count = 0
+        for _seq, _ts_ms, rec in self._iter_events("life_history"):
+            life_count += 1
             soul_id = rec.get("soul_id")
             if not isinstance(soul_id, str) or not soul_id.strip():
                 continue
@@ -195,7 +282,9 @@ class ReadOnlyPortalDB:
 
         bond_stats: dict[str, dict[str, object]] = {}
         partners_by_soul: dict[str, set[str]] = {}
-        for _seq, _ts_ms, rec in rel_rows:
+        rel_count = 0
+        for _seq, _ts_ms, rec in self._iter_events("relation_history"):
+            rel_count += 1
             soul_a = rec.get("soul_a")
             soul_b = rec.get("soul_b")
             a_norm = soul_a.strip().lower() if isinstance(soul_a, str) and soul_a.strip() else ""
@@ -257,9 +346,9 @@ class ReadOnlyPortalDB:
             "evergreen": evergreen,
             "bonds": bonds,
             "summary": {
-                "totalLives": len(life_rows),
+                "totalLives": life_count,
                 "totalSouls": len(soul_life),
-                "totalRelations": len(rel_rows),
+                "totalRelations": rel_count,
             },
         }
         with self._lb_lock:
@@ -274,7 +363,7 @@ class ReadOnlyPortalDB:
             return False
         if a_low == b_low:
             return True
-        for _seq, _ts_ms, rec in self._read_events("relation_history"):
+        for _seq, _ts_ms, rec in self._iter_events("relation_history"):
             sa = rec.get("soul_a")
             sb = rec.get("soul_b")
             sa_low = sa.strip().lower() if isinstance(sa, str) else ""
@@ -282,6 +371,29 @@ class ReadOnlyPortalDB:
             if (sa_low == a_low and sb_low == b_low) or (sa_low == b_low and sb_low == a_low):
                 return True
         return False
+
+    def _format_life_item(self, seq: int, rec: dict[str, object]) -> dict[str, object]:
+        return {
+            "lifeId": seq,
+            "soulId": rec.get("soul_id"),
+            "characterName": str(rec.get("character_name", "")),
+            "isEve": bool(rec.get("is_eve", False)),
+            "age": _as_int(rec.get("age_years")),
+            "deathTs": _as_int(rec.get("ts_ms")),
+            "deathX": _as_int(rec.get("death_x")),
+            "deathY": _as_int(rec.get("death_y")),
+            "cause": str(rec.get("cause", "")),
+            "lineageEveId": _as_int(rec.get("lineage_eve_id")),
+        }
+
+    def _format_rel_item(self, rec: dict[str, object]) -> dict[str, object]:
+        return {
+            "ts": _as_int(rec.get("ts_ms")),
+            "soulA": rec.get("soul_a"),
+            "soulB": rec.get("soul_b"),
+            "type": str(rec.get("bond_type", "")),
+            "event": str(rec.get("event", "")),
+        }
 
     def query_history(
         self,
@@ -296,73 +408,70 @@ class ReadOnlyPortalDB:
     ) -> dict[str, object]:
         safe_page = max(1, page)
         safe_size = max(1, min(page_size, MAX_HISTORY_PAGE_SIZE))
+        start = (safe_page - 1) * safe_size
+        end = start + safe_size
         q_low = q.strip().lower()
         soul_low = soul_id.strip().lower() if soul_id else ""
-
-        filtered_items: list[dict[str, object]] = []
-        for seq, _ts_ms, rec in self._read_events("life_history"):
-            rec_soul = rec.get("soul_id")
-            rec_soul_str = rec_soul.strip() if isinstance(rec_soul, str) else ""
-            char_name = str(rec.get("character_name", ""))
-            age = _as_int(rec.get("age_years"))
-            is_eve = bool(rec.get("is_eve", False))
-            if soul_low and rec_soul_str.lower() != soul_low:
-                continue
-            if age < min_age:
-                continue
-            if eve_only and not is_eve:
-                continue
-            if q_low and q_low not in rec_soul_str.lower() and q_low not in char_name.lower():
-                continue
-            filtered_items.append(
-                {
-                    "lifeId": seq,
-                    "soulId": rec.get("soul_id"),
-                    "characterName": char_name,
-                    "isEve": is_eve,
-                    "age": age,
-                    "deathTs": _as_int(rec.get("ts_ms")),
-                    "deathX": _as_int(rec.get("death_x")),
-                    "deathY": _as_int(rec.get("death_y")),
-                    "cause": str(rec.get("cause", "")),
-                    "lineageEveId": _as_int(rec.get("lineage_eve_id")),
-                }
-            )
-
-        total = len(filtered_items)
-        start = (safe_page - 1) * safe_size
-        page_items = filtered_items[start : start + safe_size]
-
         rel_soul_low = relations_soul_id.strip().lower() if relations_soul_id else ""
-        filtered_rels: list[dict[str, object]] = []
-        for _seq, _ts_ms, rec in self._read_events("relation_history"):
-            sa = rec.get("soul_a")
-            sb = rec.get("soul_b")
-            sa_low = sa.strip().lower() if isinstance(sa, str) else ""
-            sb_low = sb.strip().lower() if isinstance(sb, str) else ""
-            if soul_low and soul_low not in (sa_low, sb_low):
-                continue
-            if rel_soul_low and rel_soul_low not in (sa_low, sb_low):
-                continue
-            if q_low and q_low not in sa_low and q_low not in sb_low:
-                continue
-            filtered_rels.append(
-                {
-                    "ts": _as_int(rec.get("ts_ms")),
-                    "soulA": sa,
-                    "soulB": sb,
-                    "type": str(rec.get("bond_type", "")),
-                    "event": str(rec.get("event", "")),
-                }
-            )
+
+        page_items: list[dict[str, object]] = []
+        if not soul_low and not q_low and min_age <= 0 and not eve_only:
+            total = self._count_events("life_history", cap=self._max_event_scan_rows)
+            for seq, _ts_ms, rec in self._read_events(
+                "life_history", limit=safe_size, offset=start
+            ):
+                page_items.append(self._format_life_item(seq, rec))
+        else:
+            total = 0
+            for seq, _ts_ms, rec in self._iter_events("life_history"):
+                rec_soul = rec.get("soul_id")
+                rec_soul_str = rec_soul.strip() if isinstance(rec_soul, str) else ""
+                char_name = str(rec.get("character_name", ""))
+                age = _as_int(rec.get("age_years"))
+                is_eve = bool(rec.get("is_eve", False))
+                if soul_low and rec_soul_str.lower() != soul_low:
+                    continue
+                if age < min_age:
+                    continue
+                if eve_only and not is_eve:
+                    continue
+                if q_low and q_low not in rec_soul_str.lower() and q_low not in char_name.lower():
+                    continue
+                if start <= total < end:
+                    page_items.append(self._format_life_item(seq, rec))
+                total += 1
+
+        page_rels: list[dict[str, object]] = []
+        if not soul_low and not rel_soul_low and not q_low:
+            rel_total = self._count_events("relation_history", cap=self._max_event_scan_rows)
+            for _seq, _ts_ms, rec in self._read_events(
+                "relation_history", limit=safe_size, offset=start
+            ):
+                page_rels.append(self._format_rel_item(rec))
+        else:
+            rel_total = 0
+            for _seq, _ts_ms, rec in self._iter_events("relation_history"):
+                sa = rec.get("soul_a")
+                sb = rec.get("soul_b")
+                sa_low = sa.strip().lower() if isinstance(sa, str) else ""
+                sb_low = sb.strip().lower() if isinstance(sb, str) else ""
+                if soul_low and soul_low not in (sa_low, sb_low):
+                    continue
+                if rel_soul_low and rel_soul_low not in (sa_low, sb_low):
+                    continue
+                if q_low and q_low not in sa_low and q_low not in sb_low:
+                    continue
+                if start <= rel_total < end:
+                    page_rels.append(self._format_rel_item(rec))
+                rel_total += 1
 
         return {
             "total": total,
-            "relationsTotal": len(filtered_rels),
+            "relationsTotal": rel_total,
             "page": safe_page,
             "pageSize": safe_size,
             "items": page_items,
-            "relations": filtered_rels[start : start + safe_size],
+            "relations": page_rels,
         }
 
     def get_player_stats(self, soul_id: str | None) -> dict[str, object]:
@@ -373,7 +482,7 @@ class ReadOnlyPortalDB:
         max_age = 0
         total_years = 0
         eves = 0
-        for _seq, _ts_ms, rec in self._read_events("life_history"):
+        for _seq, _ts_ms, rec in self._iter_events("life_history"):
             rs = rec.get("soul_id")
             if not isinstance(rs, str) or rs.strip().lower() != low:
                 continue

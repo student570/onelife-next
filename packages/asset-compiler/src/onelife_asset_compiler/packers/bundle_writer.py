@@ -114,6 +114,7 @@ def _to_server_object(obj: ObjectDef) -> ServerObjectDef:
         may_have_metadata=obj.tags.may_have_metadata,
         force_biome=obj.tags.force_biome,
         normal_only=obj.tags.normal_only,
+        side_access=obj.tags.side_access,
     )
 
 
@@ -158,6 +159,7 @@ def _split_client_objects(
                 body_indices=obj.body_indices,
                 back_foot_indices=obj.back_foot_indices,
                 front_foot_indices=obj.front_foot_indices,
+                slots_locked=obj.slots_locked,
             )
 
     for oid, obj in sorted(objects.items()):
@@ -189,6 +191,7 @@ def _split_client_objects(
                 raw_description=obj.tags.raw_description,
                 base_name=obj.tags.base_name,
                 is_variable_hidden=obj.tags.is_variable_hidden,
+                map_chance_override=0.0,
             )
 
     return base_objects, dummy_overrides
@@ -309,6 +312,38 @@ def _collect_built_artifact_rels(
     return sorted(rel for rel in rels if (out_dir / rel).is_file())
 
 
+def _enrich_dummy_chinese_names(
+    objects: dict[int, ObjectDef],
+    base_zh: dict[int, str],
+) -> dict[int, str]:
+    """Propagate parent Chinese names to synthesized useDummy and variableDummy objects."""
+    enriched: dict[int, str] = dict(base_zh)
+    for oid, obj in sorted(objects.items()):
+        if oid in enriched:
+            continue
+        if obj.is_use_dummy and obj.use_dummy_parent > 0:
+            parent_zh = enriched.get(obj.use_dummy_parent)
+            if parent_zh:
+                enriched[oid] = parent_zh
+        elif obj.is_variable_dummy and obj.variable_dummy_parent > 0:
+            parent_zh = enriched.get(obj.variable_dummy_parent)
+            if not parent_zh:
+                continue
+            if obj.tags.is_variable_hidden:
+                enriched[oid] = parent_zh
+            else:
+                parent_obj = objects.get(obj.variable_dummy_parent)
+                suffix = ""
+                if parent_obj is not None:
+                    # Extract the substituted label (e.g. "- A" or "- 01") if present
+                    parent_base = parent_obj.tags.base_name
+                    child_base = obj.tags.base_name
+                    if " - " in child_base and " - " not in parent_base:
+                        suffix = child_base[child_base.rfind(" - ") :]
+                enriched[oid] = f"{parent_zh}{suffix}" if suffix else parent_zh
+    return dict(sorted(enriched.items()))
+
+
 def write_compiled_bundle(
     out_dir: Path,
     *,
@@ -329,6 +364,7 @@ def write_compiled_bundle(
     i18n: I18nBundle,
     quirks_applied: int,
     content_settings: dict[str, str] | None = None,
+    music: dict[str, str] | None = None,
 ) -> SplitAssetManifest:
     """Serialize 3 consumer-isolated MessagePack bundles, SQLite catalog, and manifest.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -353,10 +389,11 @@ def write_compiled_bundle(
     sorted_ground_heat = dict(sorted(ground_heat.items()))
     sorted_sounds = dict(sorted(sounds.items()))
     sorted_content_settings = dict(sorted((content_settings or {}).items()))
+    sorted_music = dict(sorted((music or {}).items()))
     sorted_i18n = I18nBundle(
         english_ui=dict(sorted(i18n.english_ui.items())),
         chinese_ui=dict(sorted(i18n.chinese_ui.items())),
-        objects_chinese=dict(sorted(i18n.objects_chinese.items())),
+        objects_chinese=_enrich_dummy_chinese_names(sorted_objects, i18n.objects_chinese),
     )
 
     sqlite_path = out_dir / "world_data.sqlite"
@@ -395,6 +432,7 @@ def write_compiled_bundle(
         i18n=sorted_i18n,
         transitions=client_transitions,
         content_settings=sorted_content_settings,
+        music=sorted_music,
     )
     assert_int64_recursive(client_catalog, "client_catalog")
     (out_dir / "client_catalog.msgpack").write_bytes(msgspec.msgpack.encode(client_catalog))
@@ -486,6 +524,7 @@ def write_compiled_bundle(
             "atlas_pages": len(atlas_pages),
             "ground_textures": len(sorted_ground_textures),
             "sounds": len(sorted_sounds),
+            "music": len(sorted_music),
         },
         quirks_applied=quirks_applied,
         artifacts=artifacts,

@@ -160,6 +160,40 @@ def _expand_categories(
                             )
                         )
 
+    # Pass 2: expand (member_A, cat_T) category-expanded rules across cat_T members
+    # to produce the full Cartesian product for dual-normal-category transitions.
+    pass2_target_uses: dict[int, list[TransitionRule]] = {}
+    for parent_id, cat in categories.items():
+        if cat.is_pattern or cat.is_probability_set:
+            continue
+        pass2_target_uses[parent_id] = [
+            tr
+            for idx in bank.get_uses_indices(parent_id)
+            if (tr := bank.get_record(idx)).source_kind == "category"
+            and tr.target == parent_id
+            and tr.actor != parent_id
+        ]
+
+    for o_id in sorted(objects):
+        for parent_id in reverse_cat_map.get(o_id, []):
+            target_rules = pass2_target_uses.get(parent_id)
+            if not target_rules:
+                continue
+            for tr in target_rules:
+                if bank.get_trans(tr.actor, o_id, tr.last_use_actor, tr.last_use_target) is None:
+                    new_target = o_id if tr.new_target == parent_id else tr.new_target
+                    new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
+                    bank.upsert(
+                        msgspec.structs.replace(
+                            tr,
+                            target=o_id,
+                            new_actor=new_actor,
+                            new_target=new_target,
+                            comment="",
+                            source_kind="category",
+                        )
+                    )
+
 
 def _expand_patterns(
     bank: TransitionBank,
@@ -234,8 +268,14 @@ def _expand_generic_use(bank: TransitionBank, objects: dict[int, ObjectDef]) -> 
                         and not tr.no_use_actor
                     ):
                         if generic.last_use_actor:
+                            last_use_allowed = (
+                                tr.reverse_use_actor
+                                or obj.num_uses <= 1
+                                or (1.0 / float(obj.num_uses) >= tr.actor_min_use_fraction)
+                            )
                             if (
-                                bank.get_trans(tr.actor, tr.target, True, tr.last_use_target)
+                                last_use_allowed
+                                and bank.get_trans(tr.actor, tr.target, True, tr.last_use_target)
                                 is None
                             ):
                                 to_add.append(
@@ -257,7 +297,16 @@ def _expand_generic_use(bank: TransitionBank, objects: dict[int, ObjectDef]) -> 
                         and not tr.no_use_target
                     ):
                         if generic.last_use_actor:
-                            if bank.get_trans(tr.actor, tr.target, tr.last_use_actor, True) is None:
+                            last_use_allowed = (
+                                tr.reverse_use_target
+                                or obj.num_uses <= 1
+                                or (1.0 / float(obj.num_uses) >= tr.target_min_use_fraction)
+                            )
+                            if (
+                                last_use_allowed
+                                and bank.get_trans(tr.actor, tr.target, tr.last_use_actor, True)
+                                is None
+                            ):
                                 to_add.append(
                                     msgspec.structs.replace(
                                         tr,

@@ -14,7 +14,12 @@ from typing import cast
 import msgspec
 from onelife_schema import RoleLevel
 
-from onelife_server.auth.account_store import AccountRecord, AccountStore
+from onelife_server.auth.account_store import (
+    AccountExistsError,
+    AccountRecord,
+    AccountStore,
+    SoulAlreadyBoundError,
+)
 from onelife_server.persistence.sqlite_writer import AppendEvent, PersistenceWorker
 
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -119,20 +124,15 @@ def _handle_activate(
     if _has_control_chars(email, soul_id, key, note):
         return 400, {"error": "invalid_control_characters"}
 
-    ctx.account_store.reload_if_changed()
-    existing = ctx.account_store.get_by_identifier(email)
-    if existing is not None and existing.status != "pending":
-        return 409, {"error": "account_already_exists"}
-
     try:
-        rec = ctx.account_store.upsert_account(
+        rec = ctx.account_store.activate_account(
             email,
             key,
-            role=RoleLevel.PLAYER,
-            status="active",
             soul_id=soul_id,
             note=note,
         )
+    except AccountExistsError:
+        return 409, {"error": "account_already_exists"}
     except ValueError as exc:
         return 400, {"error": str(exc)}
     if not _record_audit(ctx.persistence, "activate", {"email": rec.email, "soul_id": rec.soul_id}):
@@ -166,19 +166,19 @@ def _handle_bind_soul(
     if _has_control_chars(identifier, soul_id):
         return 400, {"error": "invalid_control_characters"}
 
-    rec = ctx.account_store.get_by_identifier(identifier)
-    if rec is None:
-        return 404, {"error": "account_not_found"}
-    if rec.soul_id is not None:
-        return 409, {"error": "soul_already_bound"}
     try:
-        updated = ctx.account_store.bind_soul_id(rec.email, soul_id)
+        updated = ctx.account_store.bind_soul_id(identifier, soul_id, allow_overwrite=False)
     except KeyError:
         return 404, {"error": "account_not_found"}
+    except SoulAlreadyBoundError:
+        return 409, {"error": "soul_already_bound"}
     except ValueError as exc:
         return 400, {"error": str(exc)}
+    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
     if not _record_audit(
-        ctx.persistence, "bind_soul", {"email": updated.email, "soul_id": updated.soul_id}
+        ctx.persistence,
+        "bind_soul",
+        {"actor": actor, "email": updated.email, "soul_id": updated.soul_id},
     ):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "email": updated.email, "soulId": updated.soul_id}
@@ -192,7 +192,7 @@ def _handle_account_upsert(
         return 503, {"error": "persistence_backpressure"}
 
     raw_email = _get_str(data, "email")
-    raw_key = _get_str(data, "key")
+    raw_key = _get_str(data, "key", "")
     raw_role = _get_str(data, "role", "player")
     raw_status = _get_str(data, "status", "active")
     raw_note = _get_str(data, "note", "")
@@ -207,8 +207,10 @@ def _handle_account_upsert(
 
     email = raw_email.strip().lower()
     key = raw_key.strip()
-    if not email or not key:
+    prev_rec = ctx.account_store.get_by_identifier(email) if email else None
+    if not email or (not key and prev_rec is None):
         return 400, {"error": "email_and_key_required"}
+    effective_key = key if key else (prev_rec.key if prev_rec is not None else "")
 
     role_raw = raw_role.strip().lower()
     if role_raw not in ("admin", "player"):
@@ -231,11 +233,21 @@ def _handle_account_upsert(
     if _has_control_chars(email, key, note, soul_id):
         return 400, {"error": "invalid_control_characters"}
 
-    prev_rec = ctx.account_store.get_by_identifier(email)
+    raw_create_only = data.get("createOnly", False)
+    if not isinstance(raw_create_only, bool):
+        return 400, {"error": "invalid_field_type"}
     try:
         rec = ctx.account_store.upsert_account(
-            email, key, role=role, status=status, soul_id=soul_id, note=note
+            email,
+            effective_key,
+            role=role,
+            status=status,
+            soul_id=soul_id,
+            note=note,
+            create_only=raw_create_only,
         )
+    except AccountExistsError:
+        return 409, {"error": "account_already_exists"}
     except ValueError as exc:
         return 400, {"error": str(exc)}
     demoted_from_admin = (
@@ -247,10 +259,11 @@ def _handle_account_upsert(
         ctx.kick_account_fn(rec.email, rec.soul_id)
         if prev_rec is not None and prev_rec.soul_id and prev_rec.soul_id != rec.soul_id:
             ctx.kick_account_fn(rec.email, prev_rec.soul_id)
+    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
     if not _record_audit(
         ctx.persistence,
         "account_upsert",
-        {"email": rec.email, "role": str(rec.role), "status": rec.status},
+        {"actor": actor, "email": rec.email, "role": str(rec.role), "status": rec.status},
     ):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "account": _account_dict(rec)}
@@ -311,7 +324,8 @@ def _handle_account_delete(
         return 404, {"error": "account_not_found"}
     if ctx.kick_account_fn is not None:
         ctx.kick_account_fn(email, rec_before.soul_id if rec_before is not None else None)
-    if not _record_audit(ctx.persistence, "account_delete", {"email": email}):
+    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
+    if not _record_audit(ctx.persistence, "account_delete", {"actor": actor, "email": email}):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "email": email}
 
@@ -390,7 +404,10 @@ def _handle_portal_modules_post(
     with ctx.portal_lock:
         ctx.portal_modules[:] = normalized
         modules_snapshot = list(ctx.portal_modules)
-    if not _record_audit(ctx.persistence, "portal_modules_update", {"count": len(normalized)}):
+    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
+    if not _record_audit(
+        ctx.persistence, "portal_modules_update", {"actor": actor, "count": len(normalized)}
+    ):
         return 503, {"error": "persistence_backpressure"}
     return 200, {"ok": True, "modules": modules_snapshot}
 

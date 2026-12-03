@@ -3,11 +3,14 @@
 Strictly matches `../OneLife/gameSource/transitionBank.cpp`, `../OneLife/gameSource/objectBank.cpp`,
 `../OneLife/gameSource/categoryBank.cpp`, and `../OneLife/server/server.cpp`:
 1. Consumes pre-expanded `ServerWorldBundle.transitions` directly (never re-expands categories).
-2. Dual last-use fallback order: `(True, True) -> (True, False) -> (False, True) -> (False, False)`.
+2. Dual last-use fallback order: `(True, True) -> (True, False) -> (False, True) -> (False, False)`,
+   plus full-state `num_uses > 1` base-object `LT=True` / `reverseUse` fallback.
 3. Default `-2` and bare-hand `0` fallbacks also respect `last_use_target` (`0_*_LT.txt`).
-4. `actor_change_chance` / `target_change_chance`: `chance <= 0.0 or rng.random() >= chance`.
-5. `probSet`: `rng.random()` is consumed ONLY when target/actor is a confirmed `is_probability_set`.
-6. Splits `can_pickup_age()` (held transitions) from `can_pickup_ground_object()` (ground pickup)
+4. Empty-ground (`target_id == 0`) blocks PvP `(actor, 0, LA=True)` rules and only falls back to
+   `(actor, -1, False, False)` when `new_target > 0` (placement), never generic-consume/refill.
+5. `actor_change_chance` / `target_change_chance`: `chance <= 0.0 or rng.random() >= chance`.
+6. `probSet`: `rng.random()` is consumed ONLY when target/actor is a confirmed `is_probability_set`.
+7. Splits `can_pickup_age()` (held transitions) from `can_pickup_ground_object()` (ground pickup)
    and enforces `DEFAULT_ACTION_AGE (3.0)` when `new_actor == 0` (`server.cpp:27486-27490`).
 """
 
@@ -144,6 +147,11 @@ def pick_from_prob_set(
     return last_valid_oid
 
 
+def _is_full_multi_use_base(obj: ServerObjectDef | None) -> bool:
+    """Return True if `obj` is a full-state base object with `num_uses > 1`."""
+    return obj is not None and not obj.is_use_dummy and obj.num_uses > 1
+
+
 def _lookup_with_last_use_fallback(
     by_key: Mapping[TransitionKey, TransitionRule],
     actor_id: int,
@@ -152,7 +160,7 @@ def _lookup_with_last_use_fallback(
     last_use_target: bool,
 ) -> TransitionRule | None:
     if last_use_actor and last_use_target:
-        candidates = (
+        candidates: tuple[TransitionKey, ...] = (
             (actor_id, target_id, True, True),
             (actor_id, target_id, True, False),
             (actor_id, target_id, False, True),
@@ -178,6 +186,50 @@ def _lookup_with_last_use_fallback(
     return None
 
 
+def _lookup_full_base_lt_fallback(
+    by_key: Mapping[TransitionKey, TransitionRule],
+    actor_id: int,
+    target_id: int,
+    *,
+    last_use_actor: bool,
+    last_use_target: bool,
+    actor_full_base: bool,
+    target_full_base: bool,
+) -> TransitionRule | None:
+    """Fallback lookup for `reverseUse + _LT/_LA` terminal rules on `num_uses > 1` base objects.
+
+    Only applies to concrete targets (`target_id > 0`) so empty-ground / weapon rules are never
+    inadvertently matched.
+    """
+    if target_id <= 0:
+        return None
+
+    if not last_use_target:
+        lt_keys: tuple[TransitionKey, ...] = (
+            ((actor_id, target_id, True, True), (actor_id, target_id, False, True))
+            if last_use_actor
+            else ((actor_id, target_id, False, True),)
+        )
+        for key in lt_keys:
+            cand = by_key.get(key)
+            if cand is not None and (target_full_base or cand.reverse_use_target):
+                return cand
+
+    if actor_id > 0 and not last_use_actor and actor_full_base:
+        la_keys: list[TransitionKey] = []
+        if last_use_target:
+            la_keys.append((actor_id, target_id, True, True))
+        la_keys.append((actor_id, target_id, True, False))
+        if not last_use_target and target_full_base:
+            la_keys.append((actor_id, target_id, True, True))
+        for key in la_keys:
+            cand = by_key.get(key)
+            if cand is not None and cand.reverse_use_actor:
+                return cand
+
+    return None
+
+
 def lookup_transition(
     index: TransitionIndex,
     actor_id: int,
@@ -185,7 +237,9 @@ def lookup_transition(
     *,
     last_use_actor: bool = False,
     last_use_target: bool = False,
+    actor_obj: ServerObjectDef | None = None,
     target_obj: ServerObjectDef | None = None,
+    allow_person_target: bool = False,
 ) -> tuple[TransitionRule | None, bool]:
     """Lookup transition rule matching `server.cpp` & `transitionBank.cpp` priority.
 
@@ -193,34 +247,72 @@ def lookup_transition(
     """
     if actor_id < -1 or target_id < -1:
         return None, False
+
+    # Empty ground (`target_id == 0`) must never match `(actor, 0, LA=True)` PvP weapon/wound rules
+    eff_last_use_actor = False if (target_id == 0 and not allow_person_target) else last_use_actor
+    eff_last_use_target = False if target_id == 0 else last_use_target
+
     rule = _lookup_with_last_use_fallback(
-        index.by_key, actor_id, target_id, last_use_actor, last_use_target
+        index.by_key, actor_id, target_id, eff_last_use_actor, eff_last_use_target
     )
+    if (
+        rule is not None
+        and target_id == 0
+        and not allow_person_target
+        and rule.actor > 0
+        and rule.new_target == 0
+    ):
+        rule = None
     if rule is not None:
         return rule, False
+
+    target_full_base = _is_full_multi_use_base(target_obj)
+    actor_full_base = _is_full_multi_use_base(actor_obj)
+
+    if target_id > 0:
+        fb_rule = _lookup_full_base_lt_fallback(
+            index.by_key,
+            actor_id,
+            target_id,
+            last_use_actor=eff_last_use_actor,
+            last_use_target=eff_last_use_target,
+            actor_full_base=actor_full_base,
+            target_full_base=target_full_base,
+        )
+        if fb_rule is not None:
+            return fb_rule, False
+
     if actor_id < 0:
         return None, False
 
-    # Generic empty-ground use: (actor, -1) when target_id == 0
+    # Empty-ground placement fallback `(actor, -1, False, False)` ONLY when `new_target > 0`.
+    # Never fall back to generic consume / water-refill / tool-break `(actor, -1) -> (_, 0)` rules.
     if target_id == 0 and actor_id > 0:
-        generic_ground = _lookup_with_last_use_fallback(
-            index.by_key, actor_id, -1, last_use_actor, False
-        )
-        if generic_ground is not None:
+        generic_ground = index.by_key.get((actor_id, -1, False, False))
+        if generic_ground is not None and generic_ground.new_target > 0:
             return generic_ground, False
 
     # Default `-2` / bare-hand `0` fallback (`../OneLife/server/server.cpp:27350-27394`)
-    # Both branches also respect `last_use_target` (matching 78 real `0_*_LT.txt` rules).
+    # Both branches also respect `last_use_target` (matching 78 real `0_*_LT.txt` rules)
+    # and full-state `num_uses > 1` base-object `LT=True` fallback.
     if target_id > 0 and (actor_id != 0 or (target_obj is not None and target_obj.permanent)):
         default_rule = _lookup_with_last_use_fallback(
-            index.by_key, -2, target_id, False, last_use_target
+            index.by_key, -2, target_id, False, eff_last_use_target
         )
+        if default_rule is None and not eff_last_use_target:
+            cand_def = index.by_key.get((-2, target_id, False, True))
+            if cand_def is not None and (target_full_base or cand_def.reverse_use_target):
+                default_rule = cand_def
         if default_rule is not None:
             return default_rule, True
         if actor_id <= 0 or (target_obj is not None and target_obj.num_slots == 0):
             bare_rule = _lookup_with_last_use_fallback(
-                index.by_key, 0, target_id, False, last_use_target
+                index.by_key, 0, target_id, False, eff_last_use_target
             )
+            if bare_rule is None and not eff_last_use_target:
+                cand_bare = index.by_key.get((0, target_id, False, True))
+                if cand_bare is not None and (target_full_base or cand_bare.reverse_use_target):
+                    bare_rule = cand_bare
             if bare_rule is not None and bare_rule.new_actor == 0:
                 return bare_rule, True
 
@@ -228,10 +320,12 @@ def lookup_transition(
 
 
 def lookup_auto_decay(index: TransitionIndex, target_id: int) -> TransitionRule | None:
-    """Lookup auto-decay transition `(-1, target_id)`."""
+    """Lookup auto-decay transition `(-1, target_id)` with `LT=True` terminal fallback."""
     if target_id <= 0:
         return None
     rule = index.by_key.get((-1, target_id, False, False))
+    if rule is None:
+        rule = index.by_key.get((-1, target_id, False, True))
     if rule is None:
         return None
     if rule.auto_decay_seconds > 0 or rule.epoch_auto_decay > 0:
@@ -268,6 +362,7 @@ def evaluate_transition(
     player_age: float = 20.0,
     last_use_actor: bool = False,
     last_use_target: bool = False,
+    allow_person_target: bool = False,
 ) -> TransitionOutcome:
     """Purely evaluate a transition between `actor_id` and `target_id`."""
     if not math.isfinite(player_age) or player_age < 0.0:
@@ -287,7 +382,9 @@ def evaluate_transition(
         target_id,
         last_use_actor=last_use_actor,
         last_use_target=last_use_target,
+        actor_obj=actor_obj,
         target_obj=target_obj,
+        allow_person_target=allow_person_target,
     )
     if rule is None:
         return TransitionOutcome(

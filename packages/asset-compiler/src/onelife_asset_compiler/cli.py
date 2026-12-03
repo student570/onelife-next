@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, cast
 
+from onelife_schema.assets import I18nBundle
+
 from onelife_asset_compiler.expanders.object_expander import expand_objects
 from onelife_asset_compiler.expanders.transition_expander import expand_transitions
 from onelife_asset_compiler.packers.atlas_packer import pack_texture_atlases
@@ -147,7 +149,7 @@ def _atomic_swap_dir(staging_dir: Path, out_dir: Path) -> None:
 def compile_assets(
     *,
     data_dir: Path,
-    lang_dir: Path,
+    lang_dir: Path | None,
     ui_dir: Path | None,
     out_dir: Path,
     allowlist_path: Path | None,
@@ -155,9 +157,16 @@ def compile_assets(
     skip_media: bool = False,
     provenance_path: Path | None = None,
     audio_encoder: str = "auto",
+    no_allowlist: bool = False,
+    allow_missing_i18n: bool = False,
 ) -> int:
     try:
-        allowlist = load_quirks_allowlist(allowlist_path)
+        if no_allowlist:
+            allowlist = load_quirks_allowlist(None)
+        elif allowlist_path is not None:
+            allowlist = load_quirks_allowlist(allowlist_path)
+        else:
+            allowlist = load_quirks_allowlist(None, use_bundled_default=True)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"[FATAL] {exc}", file=sys.stderr)
         return 2
@@ -242,7 +251,7 @@ def compile_assets(
     categories, rev_cats, cat_err = load_all_categories(data_dir)
     authored_trans, tr_err = load_all_transitions(data_dir)
     animations, anim_err = load_all_animations(data_dir)
-    i18n, i18n_err = load_i18n_bundle(lang_dir)
+    i18n, i18n_err = load_i18n_bundle(lang_dir, allow_missing=allow_missing_i18n)
     content_settings, cs_err = load_content_settings(data_dir)
 
     parse_errors = spr_err + obj_err + cat_err + tr_err + anim_err + i18n_err + cs_err
@@ -277,9 +286,11 @@ def compile_assets(
         sound_ids_present=sound_ids_present,
         i18n=i18n,
         allowlist=allowlist,
+        authored_transitions=authored_trans,
         truncated_slot_parent_ids=obj_result.truncated_slot_parent_ids,
         data_version=data_version,
         source_commit=source_commit,
+        allow_missing_i18n=allow_missing_i18n,
     )
 
     if report.fatal_errors:
@@ -290,13 +301,25 @@ def compile_assets(
         _print_truncated("STRICT WARN", report.warnings, 30)
         return 3
 
+    effective_i18n = i18n
+    if allow_missing_i18n:
+        filled_zh = dict(i18n.objects_chinese)
+        for oid, obj in authored_objs.items():
+            if oid not in filled_zh:
+                filled_zh[oid] = obj.tags.base_name
+        effective_i18n = I18nBundle(
+            english_ui=i18n.english_ui,
+            chinese_ui=i18n.chinese_ui,
+            objects_chinese=filled_zh,
+        )
+
     out_resolved = out_dir.resolve()
     out_resolved.parent.mkdir(parents=True, exist_ok=True)
     staging_dir = Path(
         tempfile.mkdtemp(prefix=f".{out_resolved.name}.staging.", dir=out_resolved.parent)
     )
     try:
-        sound_assets, _ = transcode_audio_assets(
+        sound_assets, _, music_assets = transcode_audio_assets(
             data_dir,
             staging_dir,
             skip_transcode=skip_media,
@@ -327,9 +350,10 @@ def compile_assets(
             ground_textures=ground_textures,
             ground_heat=ground_heat,
             sounds=sound_assets,
-            i18n=i18n,
+            i18n=effective_i18n,
             quirks_applied=len(report.quirks_applied),
             content_settings=content_settings,
+            music=music_assets,
         )
 
         report_payload = {
@@ -375,10 +399,12 @@ def compile_assets(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OneLifeData7 offline asset compiler")
     parser.add_argument("--data-dir", type=Path, required=True)
-    parser.add_argument("--lang-dir", type=Path, required=True)
+    parser.add_argument("--lang-dir", type=Path, default=None)
     parser.add_argument("--ui-dir", type=Path, default=None)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--allowlist", type=Path, default=None)
+    parser.add_argument("--no-allowlist", action="store_true")
+    parser.add_argument("--allow-missing-i18n", action="store_true")
     parser.add_argument("--provenance", type=Path, default=None)
     parser.add_argument(
         "--audio-encoder",
@@ -388,6 +414,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--skip-media", action="store_true")
     args = parser.parse_args(argv)
+    if args.lang_dir is None and not args.allow_missing_i18n:
+        parser.error("--lang-dir is required unless --allow-missing-i18n is set")
     return compile_assets(
         data_dir=args.data_dir,
         lang_dir=args.lang_dir,
@@ -398,6 +426,8 @@ def main(argv: list[str] | None = None) -> int:
         skip_media=args.skip_media,
         provenance_path=args.provenance,
         audio_encoder=args.audio_encoder,
+        no_allowlist=args.no_allowlist,
+        allow_missing_i18n=args.allow_missing_i18n,
     )
 
 

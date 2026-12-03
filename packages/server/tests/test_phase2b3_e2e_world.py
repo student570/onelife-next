@@ -16,6 +16,7 @@ import anyio
 import msgspec
 from onelife_schema import (
     SERVER_WORLD_SCHEMA_VERSION,
+    AdminCommand,
     ChunkDeltaBatch,
     EntityDeltaBatch,
     PlayerStatsUpdate,
@@ -140,32 +141,40 @@ def _wait_for_health(host: str, port: int, timeout_sec: float = 10.0) -> dict[st
 
 
 def _spawn_server(
-    world_path: Path, db_path: Path, ws_port: int, admin_port: int
+    world_path: Path,
+    db_path: Path,
+    ws_port: int,
+    admin_port: int,
+    *,
+    accounts_tsv: Path | None = None,
 ) -> subprocess.Popen[str]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "onelife_server.cli",
+        "--world",
+        str(world_path),
+        "--db",
+        str(db_path),
+        "--ws-host",
+        "127.0.0.1",
+        "--ws-port",
+        str(ws_port),
+        "--admin-host",
+        "127.0.0.1",
+        "--admin-port",
+        str(admin_port),
+        "--tick-hz",
+        "20",
+        "--seconds-per-year",
+        "60.0",
+        "--base-hunger-interval-sec",
+        "30.0",
+    ]
+    if accounts_tsv is not None:
+        cmd.extend(["--accounts-tsv", str(accounts_tsv)])
     return subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "onelife_server.cli",
-            "--world",
-            str(world_path),
-            "--db",
-            str(db_path),
-            "--ws-host",
-            "127.0.0.1",
-            "--ws-port",
-            str(ws_port),
-            "--admin-host",
-            "127.0.0.1",
-            "--admin-port",
-            str(admin_port),
-            "--tick-hz",
-            "20",
-            "--seconds-per-year",
-            "60.0",
-            "--base-hunger-interval-sec",
-            "30.0",
-        ],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -261,12 +270,12 @@ def test_phase2b3_e2e_biome_clothing_container_and_cold_restart(tmp_path: Path) 
     finally:
         _stop_server(proc1)
 
-    # Verify SQLite v3 snapshot persisted lazy chunk (1, 0) & container (1, 0) with 2x stretched ETA
+    # Verify modified chunk (0, 0) persisted while unmodified natural chunk (1, 0) stays clean
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         row0 = conn.execute("SELECT payload FROM chunks WHERE cx=0 AND cy=0").fetchone()
         row1 = conn.execute("SELECT payload FROM chunks WHERE cx=1 AND cy=0").fetchone()
-        assert row0 is not None and row1 is not None
+        assert row0 is not None and row1 is None
         snap0 = msgspec.msgpack.decode(row0[0], type=ChunkSnapshot)
         tile_map = {(t[0], t[1]): t for t in snap0.tiles}
         assert (1, 0) in tile_map
@@ -281,13 +290,22 @@ def test_phase2b3_e2e_biome_clothing_container_and_cold_restart(tmp_path: Path) 
     # Cold Restart: wait for contained Berry(20) to decay to Rotten Berry(21) on schedule!
     ws_port2 = _free_tcp_port()
     admin_port2 = _free_tcp_port()
-    proc2 = _spawn_server(world_path, db_path, ws_port2, admin_port2)
+    obs_tsv = tmp_path / "obs_world.tsv"
+    obs_tsv.write_text("tok-ada-2b3\tk_obs\tadmin\tactive\t\t\t0\n", encoding="utf-8")
+    proc2 = _spawn_server(world_path, db_path, ws_port2, admin_port2, accounts_tsv=obs_tsv)
 
     async def _phase2() -> None:
         bot = HeadlessBot("127.0.0.1", ws_port2)
         await bot.connect()
         try:
-            await bot.login("tok-ada-2b3")
+            _, welcome = await bot.login("tok-ada-2b3", key="k_obs")
+            assert welcome is not None
+            if (1, 0) not in bot.known_tiles:
+                await bot.send_msg(AdminCommand(raw_command="/tp 1 0"))
+                deadline_sync = time.monotonic() + 3.0
+                while time.monotonic() < deadline_sync and (1, 0) not in bot.known_tiles:
+                    with anyio.move_on_after(0.25):
+                        await bot.recv_msg(timeout_sec=0.5)
             tile_1_0 = bot.known_tiles.get((1, 0))
             decayed_in_basket = tile_1_0 is not None and tile_1_0.contained_ids == (21,)
             deadline = time.monotonic() + 10.0

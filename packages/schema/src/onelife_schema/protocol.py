@@ -54,6 +54,11 @@ class TileDelta(msgspec.Struct, frozen=True):
     contained_ids: tuple[int, ...] = ()
     metadata_id: int = 0
     floor_id: int = 0
+    from_x: int | None = None
+    from_y: int | None = None
+    move_duration_ms: int = 0
+    facing: int = 0
+    contained_sub_ids: tuple[tuple[int, ...], ...] = ()
 
 
 class EntityDelta(msgspec.Struct, frozen=True):
@@ -74,6 +79,12 @@ class EntityDelta(msgspec.Struct, frozen=True):
     emote: str = ""
     held_player_id: int = 0
     carried_by_entity_id: int = 0
+    speed_mult: float = 1.0
+    clothing_contained: tuple[tuple[int, ...], ...] = ()
+    mounted_contained_ids: tuple[int, ...] = ()
+    held_contained_sub_ids: tuple[tuple[int, ...], ...] = ()
+    fever: bool = False
+    leader_entity_id: int = 0
 
 
 class SocialBondInfo(msgspec.Struct, frozen=True):
@@ -165,6 +176,7 @@ class ChunkDeltaBatch(msgspec.Struct, tag_field="t", tag="chunk_delta", frozen=T
     chunk_y: int
     tiles: tuple[TileDelta, ...]
     biome_quads: tuple[int, ...] = ()
+    biome_grid: bytes = b""
 
 
 class EntityDeltaBatch(msgspec.Struct, tag_field="t", tag="entity_delta", frozen=True):
@@ -186,6 +198,7 @@ class PlayerStatsUpdate(msgspec.Struct, tag_field="t", tag="stats_update", froze
     has_home: bool = False
     bleeding: bool = False
     dying: bool = False
+    fever: bool = False
 
 
 class SoulAwaken(msgspec.Struct, tag_field="t", tag="soul_awaken", frozen=True):

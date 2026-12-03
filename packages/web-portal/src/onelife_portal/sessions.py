@@ -8,8 +8,9 @@ import hmac
 import json
 import secrets
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 ADMIN_COOKIE_NAME: str = "ol_admin_sess"
 PLAYER_COOKIE_NAME: str = "ol_player_sess"
@@ -26,6 +27,7 @@ class PortalSession:
     exp: int
     jti: str = ""
     iat: int = 0
+    version: int = 0
 
 
 def _b64_encode(raw: bytes) -> str:
@@ -57,6 +59,7 @@ def issue_session_cookie(
     ttl_sec: int | None = None,
     now_sec: int | None = None,
     secure: bool = False,
+    version: int = 0,
 ) -> tuple[str, str]:
     """Issue a signed Set-Cookie header value with HttpOnly, SameSite, and optional Secure."""
     if kind not in ("admin", "player"):
@@ -65,6 +68,8 @@ def issue_session_cookie(
         raise ValueError("ttl_sec must be an int, not bool")
     if isinstance(now_sec, bool):
         raise ValueError("now_sec must be an int, not bool")
+    if isinstance(version, bool) or version < 0:
+        raise ValueError("version must be a non-negative int")
     effective_ttl = max(
         60,
         ttl_sec
@@ -77,7 +82,7 @@ def issue_session_cookie(
     exp = iat + effective_ttl
     jti = secrets.token_urlsafe(16)
     payload = json.dumps(
-        {"k": kind, "s": subject, "e": exp, "i": iat, "j": jti},
+        {"k": kind, "s": subject, "e": exp, "i": iat, "j": jti, "v": version},
         separators=(",", ":"),
     ).encode("utf-8")
     payload_b64 = _b64_encode(payload)
@@ -123,6 +128,7 @@ def verify_session_cookie(
     secret: str,
     now_sec: int | None = None,
     revoked_jtis: Collection[str] | None = None,
+    subject_min_versions: Mapping[str, int] | None = None,
 ) -> PortalSession | None:
     """Verify ONLY the matching cookie name, domain-separated signature, expiry, and revocation."""
     if expected_kind not in ("admin", "player"):
@@ -150,7 +156,6 @@ def verify_session_cookie(
         return None
     if not isinstance(raw_claims, dict):
         return None
-    from typing import cast
 
     claims = {str(k): v for k, v in cast(dict[object, object], raw_claims).items()}
     if claims.get("k") != expected_kind:
@@ -178,4 +183,19 @@ def verify_session_cookie(
     if not isinstance(raw_iat, int) or isinstance(raw_iat, bool):
         return None
 
-    return PortalSession(kind=expected_kind, subject=subject, exp=exp, jti=raw_jti, iat=raw_iat)
+    raw_ver = claims.get("v", 0)
+    if not isinstance(raw_ver, int) or isinstance(raw_ver, bool) or raw_ver < 0:
+        return None
+    if subject_min_versions is not None:
+        min_ver = subject_min_versions.get(subject.strip().lower(), 0)
+        if raw_ver < min_ver:
+            return None
+
+    return PortalSession(
+        kind=expected_kind,
+        subject=subject,
+        exp=exp,
+        jti=raw_jti,
+        iat=raw_iat,
+        version=raw_ver,
+    )

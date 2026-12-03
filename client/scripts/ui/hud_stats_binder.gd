@@ -1,0 +1,283 @@
+class_name HudStatsBinder
+extends RefCounted
+## Stateless formatting, stats binding, debug overlay, visibility, and session reset helpers for HudPanel.
+
+
+static func format_home_label(has_home: bool, hx: int, hy: int, tile: Vector2i) -> String:
+	if not has_home:
+		return "归巢: 无"
+	var dx: int = hx - tile.x
+	var dy: int = hy - tile.y
+	var dist_h: int = maxi(absi(dx), absi(dy))
+	if dist_h >= 10:
+		var arrows: Array[String] = ["↙", "↓", "↘", "←", "•", "→", "↖", "↑", "↗"]
+		var idx: int = (signi(dy) + 1) * 3 + (signi(dx) + 1)
+		return "归巢: %s (%d,%d) Δ(%+d,%+d)" % [arrows[idx], hx, hy, dx, dy]
+	return "归巢: 附近 (%d,%d) [%d格]" % [hx, hy, dist_h]
+
+
+static func age_stage_label(age: float) -> String:
+	if age < 3.0:
+		return "婴儿"
+	if age < 14.0:
+		return "幼童"
+	if age < 18.0:
+		return "少年"
+	if age < 40.0:
+		return "青年"
+	if age < 55.0:
+		return "中年"
+	return "老年"
+
+
+static func temp_stage_label(temp: float) -> String:
+	if temp < 0.2:
+		return "极冷"
+	if temp < 0.35:
+		return "偏冷"
+	if temp <= 0.65:
+		return "适温"
+	if temp <= 0.8:
+		return "偏热"
+	return "过热"
+
+
+static func net_dot_color(status_txt: String) -> Color:
+	var low: String = status_txt.to_lower()
+	if low in ["ready", "ws-ok", "ok"]:
+		return UiTheme.COLOR_MINT
+	if "disconnect" in low or "fail" in low or "err" in low or "lag" in low:
+		return UiTheme.COLOR_CRIMSON
+	return UiTheme.COLOR_AMBER
+
+
+static func refresh_condition(hud: HudPanel) -> void:
+	if hud._curse_lbl == null:
+		return
+	if hud._is_dying:
+		hud._curse_lbl.text = "濒死！立即进食或等待喂食"
+		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
+	elif hud._is_bleeding:
+		hud._curse_lbl.text = "流血中！请速用绷带/无菌羊毛垫 /heal"
+		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
+	elif hud._is_fever:
+		hud._curse_lbl.text = "黄热病/发烧！注意保暖进食"
+		hud._curse_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.16))
+	elif hud._is_cursed:
+		hud._curse_lbl.text = "诅咒: C+ (被诅咒)"
+		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
+	else:
+		hud._curse_lbl.text = "状态: 正常"
+		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
+
+
+static func refresh_lineage(hud: HudPanel) -> void:
+	var name_txt: String = (hud._char_name + " | ") if hud._char_name != "" else ""
+	var origin_txt: String = "夏娃始祖" if hud._is_eve else ("母亲: " + (hud._mother_name if hud._mother_name != "" else "未知"))
+	if hud._home_lbl != null:
+		hud._home_lbl.text = format_home_label(hud._has_home, hud._home_x, hud._home_y, hud._player_tile)
+	var soul_txt: String = " | 灵魂: " + hud._soul_id if hud._soul_id != "" else ""
+	if hud._lineage_label != null:
+		hud._lineage_label.text = "%s%s | 家族 #%d%s" % [name_txt, origin_txt, hud._lineage_eve_id, soul_txt]
+
+
+static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
+	var eid: int = int(msg.get("player_entity_id", 0))
+	hud._local_entity_id = eid
+	hud.login_screen.commit_pending_prefs()
+	var is_admin: bool = str(msg.get("role", "player")) == "admin"
+	for btn: Button in [hud._social_btn, hud._recipe_btn, hud._help_btn]:
+		btn.visible = true
+	hud._admin_btn.visible = is_admin
+	hud.admin_panel.set_admin_enabled(is_admin)
+	hud.recipe_panel.asset_loader = hud.asset_loader
+	hud.equipment_bar.asset_loader = hud.asset_loader
+	hud._is_eve = bool(msg.get("is_eve", false))
+	hud._mother_name = str(msg.get("mother_name", ""))
+	hud._lineage_eve_id = int(msg.get("lineage_eve_id", 0))
+	hud._has_home = bool(msg.get("has_home", false))
+	hud._home_x = int(msg.get("home_x", 0))
+	hud._home_y = int(msg.get("home_y", 0))
+	var w_soul: Variant = msg.get("soul_id", null)
+	if w_soul != null and str(w_soul) != "":
+		hud._soul_id = str(w_soul)
+	hud._player_tile = Vector2i(int(msg.get("birth_x", 0)), int(msg.get("birth_y", 0)))
+	hud.compass_widget.set_home(hud._has_home, hud._home_x, hud._home_y)
+	hud.compass_widget.set_player_tile(hud._player_tile)
+	hud.death_modal.reset()
+	hud.reconnect_modal.reset()
+	hud.set_logged_in(eid)
+	hud.refresh_debug_overlay(true)
+	refresh_lineage(hud)
+
+
+static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
+	hud._char_name = str(ed.get("name", ""))
+	var held_pid: int = int(ed.get("held_player_id", 0))
+	var held_oid: int = int(ed.get("held_object_id", 0))
+	var held_txt: String = "空"
+	if held_pid > 0:
+		var baby_name: String = str(ed.get("held_player_name", "")).strip_edges()
+		held_txt = ("婴儿 %s (#%d)" % [baby_name, held_pid]) if baby_name != "" else ("婴儿 #%d" % held_pid)
+	elif held_oid > 0:
+		held_txt = hud._resolve_food_name(held_oid)
+	hud._held_lbl.text = "手持: " + held_txt
+	hud.equipment_bar.asset_loader = hud.asset_loader
+	hud.equipment_bar.update_from_entity(ed)
+	hud.recipe_panel.set_held_object_id(held_oid)
+	hud._equip_lbl.text = "衣物: %d/6" % hud.equipment_bar.get_clothing_count()
+	hud._is_cursed = bool(ed.get("cursed", false))
+	if ed.has("fever"):
+		hud._is_fever = bool(ed.get("fever", false))
+	hud.status_vignette.update_state(hud._last_temperature, hud._is_dying, hud._is_bleeding, hud._is_fever)
+	refresh_condition(hud)
+	refresh_lineage(hud)
+
+
+static func refresh_debug(hud: HudPanel, force: bool) -> void:
+	if not hud._show_fps and not hud._show_ping and not hud._show_net:
+		hud._debug_accum = 0.0
+		hud._last_debug_refresh_ms = 0
+		hud._debug_lbl.text = ""
+		hud._debug_lbl.visible = false
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if not force and hud._last_debug_refresh_ms > 0 and (now_ms - hud._last_debug_refresh_ms) < int(HudPanel.DEBUG_REFRESH_INTERVAL * 1000.0):
+		return
+	hud._last_debug_refresh_ms = now_ms
+	if force:
+		hud._debug_accum = 0.0
+	var parts: PackedStringArray = []
+	if hud._show_fps:
+		parts.append("FPS: %d" % Engine.get_frames_per_second())
+	if hud._show_ping:
+		parts.append("Ping: %dms" % hud._last_ping_ms if hud._has_ping else "Ping: --")
+	if hud._show_net:
+		parts.append("Net: " + hud._net_status)
+	hud._debug_lbl.text = " | ".join(parts)
+	hud._debug_lbl.visible = not parts.is_empty()
+
+
+static func apply_visibility(hud: HudPanel) -> void:
+	var show_game: bool = hud._game_ui_active and ClientSettings.get_int("hideGameUI", 0) == 0
+	for c: Control in hud._hud_corners:
+		c.visible = show_game
+	hud._bc_v.visible = show_game
+	hud.equipment_bar.visible = show_game
+	hud.compass_widget.visible = show_game
+	if not show_game:
+		hud.compass_widget.close_minimap()
+	hud.status_vignette.visible = show_game
+	hud._tr_v.visible = show_game
+	hud._net_dot.visible = show_game
+	hud.chat_panel.set_no_chat(ClientSettings.get_int("noChat", 0) == 1)
+	hud.chat_panel.visible = show_game and hud._local_entity_id > 0
+	if not show_game or ClientSettings.get_int("tutorialEnabled", 1) == 0:
+		hud._hint_panel.visible = false
+
+
+static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
+	var age: float = float(msg.get("age", 0.0))
+	var food: int = int(msg.get("food", 0))
+	var max_food: int = int(msg.get("max_food", 0))
+	var temp: float = float(msg.get("temperature", 0.5))
+	var yum: int = int(msg.get("yum_bonus", 0))
+	if msg.has("has_home"):
+		hud._has_home = bool(msg.get("has_home", false))
+		hud._home_x = int(msg.get("home_x", hud._home_x)) if hud._has_home else 0
+		hud._home_y = int(msg.get("home_y", hud._home_y)) if hud._has_home else 0
+		if hud.compass_widget != null:
+			hud.compass_widget.set_home(hud._has_home, hud._home_x, hud._home_y)
+		refresh_lineage(hud)
+	hud._last_temperature = temp
+	hud._is_dying = bool(msg.get("dying", false))
+	hud._is_bleeding = bool(msg.get("bleeding", false))
+	if msg.has("fever"):
+		hud._is_fever = bool(msg.get("fever", false))
+	refresh_condition(hud)
+	hud.status_vignette.update_state(temp, hud._is_dying, hud._is_bleeding, hud._is_fever)
+	hud._temp_gauge.set_temperature(temp)
+	hud._food_bar.max_value = maxf(1.0, float(max_food))
+	hud._food_bar.value = float(food)
+	hud._food_bar.modulate = UiTheme.COLOR_CRIMSON if food <= 3 else Color.WHITE
+	for pi: int in range(hud._food_pips.size()):
+		hud._food_pips[pi].color = (UiTheme.COLOR_CRIMSON if food <= 3 else UiTheme.COLOR_AMBER) if pi < food else (Color(0.28, 0.20, 0.14, 0.85) if pi < max_food else Color(0.16, 0.12, 0.08, 0.35))
+	hud._yum_bar.value = minf(20.0, float(yum))
+	var state_tag: String = "饱足" if (max_food > 0 and food >= max_food) else ("饥饿!" if food <= 3 else "适中")
+	hud._food_lbl.text = "饱食: %d/%d (%s) | 美食: +%d" % [food, max_food, state_tag, yum]
+	var crave_name: String = hud._resolve_food_name(int(msg.get("craving_id", 0)))
+	hud._craving_lbl.text = "渴望: " + (crave_name if crave_name != "" else "无")
+	var ate_name: String = hud._resolve_food_name(int(msg.get("last_ate_id", 0)))
+	hud._last_ate_lbl.text = "上次进食: " + ate_name if ate_name != "" else ""
+	hud._last_ate_lbl.visible = ate_name != ""
+	hud._temp_lbl.text = "体温: %s (%.2f)" % [temp_stage_label(temp), temp]
+	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_FROST if temp < 0.25 else (Color(1.0, 0.52, 0.36) if temp > 0.75 else UiTheme.COLOR_CREAM))
+	hud.set_status("年龄: %.1f/60 (%s) | 位置: (%d,%d)" % [age, age_stage_label(age), hud._player_tile.x, hud._player_tile.y])
+
+
+static func reset_session(hud: HudPanel) -> void:
+	hud.social_panel.reset()
+	hud.chat_panel.reset()
+	hud.admin_panel.reset()
+	hud.recipe_panel.reset()
+	hud.keybinds_modal.reset()
+	hud.death_modal.reset()
+	hud.reconnect_modal.reset()
+	hud.equipment_bar.reset()
+	hud.compass_widget.reset()
+	hud.status_vignette.reset()
+	for btn: Button in [hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
+		btn.visible = false
+	hud._vog_banner.visible = false
+	for pip: ColorRect in hud._food_pips:
+		pip.color = Color(0.25, 0.18, 0.12, 0.7)
+	hud._food_bar.max_value = 20.0
+	hud._food_bar.value = 0.0
+	hud._food_bar.modulate = Color.WHITE
+	hud._yum_bar.value = 0.0
+	hud._temp_gauge.set_temperature(0.5)
+	hud._food_lbl.text = "饱食: 0/20 | +0"
+	hud._craving_lbl.text = "渴望: 无"
+	hud._temp_lbl.text = "体温: 适温 (0.50)"
+	hud._home_lbl.text = "归巢: 无"
+	hud._held_lbl.text = "手持: 空"
+	hud._equip_lbl.text = "衣物: 0/6"
+	hud._last_ate_lbl.text = ""
+	hud._last_ate_lbl.visible = false
+	hud._tooltip_lbl.text = ""
+	hud._tooltip_lbl.visible = false
+	hud._hint_idx = 0
+	hud._hint_lbl.text = HudPanel.HINTS[0]
+	hud._hint_panel.visible = false
+	hud._last_ping_ms = 0
+	hud._has_ping = false
+	hud._debug_accum = 0.0
+	hud._last_debug_refresh_ms = 0
+	hud.set_net_status("WS-OK")
+	ClientSettings.ensure_loaded()
+	hud._sync_flags_from_settings()
+	hud.refresh_debug_overlay(true)
+	if hud.settings_page.visible:
+		hud.settings_page.close_panel(true)
+	hud._reopen_login_after_settings = false
+	hud.login_screen.clear_secret_key()
+	hud.login_screen.clear_pending()
+	hud.login_screen.set_login_busy(false)
+	hud._local_entity_id = 0
+	hud._char_name = ""
+	hud._is_eve = false
+	hud._mother_name = ""
+	hud._lineage_eve_id = 0
+	hud._has_home = false
+	hud._home_x = 0
+	hud._home_y = 0
+	hud._soul_id = ""
+	hud._player_tile = Vector2i.ZERO
+	hud._is_cursed = false
+	hud._is_dying = false
+	hud._is_bleeding = false
+	hud._is_fever = false
+	hud._last_temperature = 0.5
+	refresh_condition(hud)
+	hud._lineage_label.text = "谱系: 未进入世界"
+	hud._update_modal_backdrop()

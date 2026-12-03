@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 import msgspec
 from onelife_schema import ServerObjectDef, ServerWorldBundle
 
-from onelife_server.core.physiology import compute_food_capacity
+from onelife_server.core.physiology import compute_food_capacity, normalize_ground_heat
 from onelife_server.world.biome_gen import get_biome
 from onelife_server.world.entities import DEFAULT_PLAYER_OBJECT_ID, PlayerEntity
 
@@ -19,6 +19,7 @@ EVE_STARTING_AGE: float = 14.0
 BABY_STARTING_AGE: float = 0.0
 DEFAULT_GRAVE_OBJECT_ID: int = 87  # OneLifeData7/objects/87.txt (Fresh Grave, deathMarker=1)
 EVE_SPIRAL_STEP_TILES: int = 64
+TEMPERATE_BIOME_IDS: frozenset[int] = frozenset({0, 1, 2, 3})
 
 
 class LineageBirthResult(msgspec.Struct, frozen=True):
@@ -160,17 +161,20 @@ class LineageManager:
         idx = self._eve_spawn_count
         if idx == 0:
             return (0, 0)
-        # Expand westward and along a gentle spiral, preferring temperate biomes
-        for attempt in range(16):
+        # Expand westward along a gentle spiral, strongly preferring temperate biomes (0-3)
+        for attempt in range(32):
             step = idx + attempt
             cand_x = -step * EVE_SPIRAL_STEP_TILES
             cand_y = ((step % 5) - 2) * 32
-            if self._world_bundle is None or not self._world_bundle.ground_heat:
+            if self._world_bundle is None:
                 return (cand_x, cand_y)
             biome = get_biome(cand_x, cand_y, self._world_seed, self._world_bundle)
-            heat = self._world_bundle.ground_heat.get(biome, 0.0)
-            if abs(heat) <= 0.35:
+            if biome in TEMPERATE_BIOME_IDS:
                 return (cand_x, cand_y)
+            if self._world_bundle.ground_heat:
+                heat = normalize_ground_heat(self._world_bundle.ground_heat.get(biome, 0.0))
+                if abs(heat) <= 0.5:
+                    return (cand_x, cand_y)
         return (-idx * EVE_SPIRAL_STEP_TILES, 0)
 
     def assign_birth(
@@ -192,6 +196,10 @@ class LineageManager:
                 if ent.session_id <= 0 or ent.cursed:
                     continue
                 if ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms:
+                    continue
+                if ent.fever_until_ms > now_ms or ent.held_player_id > 0:
+                    continue
+                if ent.temperature < 0.15 or ent.temperature > 0.85:
                     continue
                 obj = self._world_objects.get(ent.object_id)
                 if obj is not None:

@@ -93,10 +93,12 @@ func _test_world_view_chunked_hydration_and_culling() -> void:
 	wv.apply_chunk_delta({"chunk_x": 0, "chunk_y": 0, "tiles": big_tiles})
 	_assert(wv._hydration_queue.pending_count() == 40, "40 unique coords must be queued after dedup")
 
-	wv._process(0.016)
-	_assert(wv._hydration_queue.pending_count() == 8, "first frame must drain 32 jobs leaving 8")
-	wv._process(0.016)
-	_assert(wv._hydration_queue.pending_count() == 0, "second frame must drain remaining 8 jobs")
+	var steps: int = 0
+	while wv._hydration_queue.pending_count() > 0 and steps < 40:
+		wv._process(0.016)
+		steps += 1
+	_assert(wv._hydration_queue.pending_count() == 0, "time-budgeted hydration must drain all 40 jobs")
+	_assert(wv._tile_nodes.has(Vector2i(0, 0)), "deduped tile (0,0) must exist after hydration")
 
 	# Culling chunk (0,0) when player moves to chunk (3,0) (Chebyshev dist 3 > 2)
 	var far_tiles: Array = []
@@ -105,7 +107,8 @@ func _test_world_view_chunked_hydration_and_culling() -> void:
 	wv.apply_chunk_delta({"chunk_x": 3, "chunk_y": 0, "tiles": far_tiles})
 	wv.apply_entity_delta({"entities": [{"entity_id": 1, "x": 96.0, "y": 0.0}]})
 	_assert(not wv._hydrated_chunks.has(Vector2i(0, 0)), "chunk (0,0) must be culled at dist 3")
-	_assert(not wv._tile_nodes.has(Vector2i(1, 1)), "culled chunk tile nodes must be freed")
+	_assert(not wv._tile_nodes.has(Vector2i(1, 1)), "culled chunk tile nodes must be detached immediately")
+	wv._process(0.016)
 
 	# Returning to (0,0) re-hydrates when server re-pushes ChunkDeltaBatch
 	wv.apply_chunk_delta({"chunk_x": 0, "chunk_y": 0, "tiles": [{"x": 1, "y": 1, "object_id": 33}]})

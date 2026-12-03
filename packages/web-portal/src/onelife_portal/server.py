@@ -6,11 +6,12 @@ import ipaddress
 import json
 import logging
 import secrets
+import sqlite3
 import time
 from collections import deque
 from pathlib import Path
 from typing import cast
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import anyio
 import h11
@@ -30,9 +31,12 @@ _READ_TIMEOUT_SEC: float = 5.0
 _HANDLE_TIMEOUT_SEC: float = 15.0
 _ADMIN_VERIFY_CACHE_TTL_SEC: float = 5.0
 _MAX_REVOKED_JTIS: int = 10_000
+_MAX_SUBJECT_MIN_VERSIONS: int = 10_000
 _MAX_RATE_BUCKETS: int = 4096
 _MAX_ADMIN_VERIFY_CACHE: int = 1024
 _MAX_CONCURRENT_CONNECTIONS: int = 128
+_MAX_PORTAL_AUDIT_ACTORS: int = 1000
+_MAX_ACTIVATION_TOKENS: int = 4096
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +53,20 @@ _COMMON_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"cache-control", b"no-store"),
 )
 
+_BUSY_BODY: bytes = json.dumps({"error": "server_busy"}, ensure_ascii=False).encode("utf-8")
+_BUSY_RAW_RESPONSE: bytes = (
+    b"HTTP/1.1 503 Service Unavailable\r\n"
+    b"content-type: application/json; charset=utf-8\r\n"
+    b"x-content-type-options: nosniff\r\n"
+    b"x-frame-options: DENY\r\n"
+    b"referrer-policy: no-referrer\r\n"
+    b"cache-control: no-store\r\n"
+    b"retry-after: 1\r\n"
+    + f"content-length: {len(_BUSY_BODY)}\r\n".encode("ascii")
+    + b"connection: close\r\n\r\n"
+    + _BUSY_BODY
+)
+
 _ACTIVATE_RESP_WHITELIST: frozenset[str] = frozenset(
     {"ok", "email", "soulId", "role", "status", "error"}
 )
@@ -56,7 +74,7 @@ _ACTIVATE_RESP_WHITELIST: frozenset[str] = frozenset(
 _ADMIN_WRITE_FIELD_WHITELIST: dict[str, frozenset[str]] = {
     "/api/accounts/create": frozenset({"email", "key", "role", "status", "soulId", "note"}),
     "/api/accounts/update": frozenset({"email", "key", "role", "status", "soulId", "note"}),
-    "/api/accounts/status": frozenset({"identifier", "status"}),
+    "/api/accounts/status": frozenset({"identifier", "email", "status"}),
     "/api/accounts/delete": frozenset({"email"}),
     "/api/portal-modules": frozenset({"modules"}),
 }
@@ -170,12 +188,72 @@ class WebPortalServer:
             for tok, email in (activation_tokens or {}).items()
         }
         self._revoked_jtis: dict[str, int] = {}
+        self._player_min_versions: dict[str, int] = {}
+        self._admin_min_versions: dict[str, int] = {}
+        self._portal_audit_actors: deque[tuple[int, int, str, str | None, str]] = deque(
+            maxlen=_MAX_PORTAL_AUDIT_ACTORS
+        )
         self._rate_limit_max = max(1, int(rate_limit_max_requests))
         self._rate_limit_window = max(1.0, float(rate_limit_window_sec))
         self._rate_buckets: dict[tuple[str, str], deque[float]] = {}
         self._admin_verify_cache: dict[str, tuple[float, bool]] = {}
         self._conn_limiter = anyio.CapacityLimiter(max(1, int(max_concurrent_connections)))
         self.bound_port: int = port
+
+    @property
+    def host(self) -> str:
+        return self._host
+
+    @property
+    def activation_token_ttl_sec(self) -> float:
+        return self._activation_token_ttl_sec
+
+    @property
+    def activation_token_emails(self) -> dict[str, str]:
+        return {tok: entry[0] for tok, entry in self._activation_tokens.items()}
+
+    def _check_db_health(self) -> bool:
+        conn = self._db.connect_ro()
+        if conn is None:
+            return False
+        try:
+            conn.execute("SELECT 1").fetchone()
+            return True
+        except sqlite3.Error:
+            return False
+        finally:
+            conn.close()
+
+    def _prune_expired_activation_tokens(self, now_m: float) -> None:
+        expired = [tok for tok, (_em, exp) in self._activation_tokens.items() if exp <= now_m]
+        for tok in expired:
+            self._activation_tokens.pop(tok, None)
+
+    @staticmethod
+    def _mask_token_preview(token: str) -> str:
+        if len(token) > 12:
+            return f"{token[:6]}...{token[-4:]}"
+        if len(token) > 4:
+            return f"{token[:3]}..."
+        return "***"
+
+    def _list_activation_tokens_summary(self) -> dict[str, object]:
+        now_m = time.monotonic()
+        self._prune_expired_activation_tokens(now_m)
+        items: list[dict[str, object]] = []
+        for tok, (email, exp) in self._activation_tokens.items():
+            items.append(
+                {
+                    "email": email,
+                    "tokenPreview": self._mask_token_preview(tok),
+                    "expiresInSec": max(0, int(exp - now_m)),
+                }
+            )
+        return {
+            "items": items,
+            "total": len(items),
+            "ttlSec": int(self._activation_token_ttl_sec),
+        }
 
     def _revoke_jti(self, jti: str, exp: int) -> None:
         if not jti:
@@ -188,6 +266,76 @@ class WebPortalServer:
             while len(self._revoked_jtis) >= _MAX_REVOKED_JTIS:
                 self._revoked_jtis.pop(next(iter(self._revoked_jtis)), None)
         self._revoked_jtis[jti] = exp
+
+    def _current_session_version(self, kind: str, email: str) -> int:
+        key = email.strip().lower()
+        if not key:
+            return 0
+        if kind == "admin":
+            return self._admin_min_versions.get(key, 0)
+        return self._player_min_versions.get(key, 0)
+
+    def _revoke_subject_sessions(
+        self,
+        email: str,
+        *,
+        kinds: tuple[str, ...] = ("player", "admin"),
+    ) -> None:
+        key = email.strip().lower()
+        if not key:
+            return
+        if "player" in kinds:
+            prev_p = self._player_min_versions.pop(key, 0)
+            while len(self._player_min_versions) >= _MAX_SUBJECT_MIN_VERSIONS:
+                self._player_min_versions.pop(next(iter(self._player_min_versions)), None)
+            self._player_min_versions[key] = prev_p + 1
+        if "admin" in kinds:
+            prev_a = self._admin_min_versions.pop(key, 0)
+            while len(self._admin_min_versions) >= _MAX_SUBJECT_MIN_VERSIONS:
+                self._admin_min_versions.pop(next(iter(self._admin_min_versions)), None)
+            self._admin_min_versions[key] = prev_a + 1
+            self._admin_verify_cache.pop(key, None)
+
+    def _record_portal_audit_actor(
+        self,
+        ts_start_ms: int,
+        ts_end_ms: int,
+        action: str,
+        target_email: str | None,
+        actor: str,
+    ) -> None:
+        norm_email = target_email.strip().lower() if target_email and target_email.strip() else None
+        self._portal_audit_actors.append((ts_start_ms, ts_end_ms, action, norm_email, actor))
+        logger.info(
+            "portal_admin_audit action=%s actor=%s target=%s",
+            action,
+            actor,
+            norm_email or "-",
+        )
+
+    def _enrich_audit_actor(self, item: dict[str, object]) -> dict[str, object]:
+        existing_actor = item.get("actor")
+        if isinstance(existing_actor, str) and existing_actor.strip():
+            return item
+        action = str(item.get("action", ""))
+        raw_email = item.get("email")
+        email_low = (
+            raw_email.strip().lower() if isinstance(raw_email, str) and raw_email.strip() else None
+        )
+        raw_ts = item.get("tsMs")
+        if not isinstance(raw_ts, int) or isinstance(raw_ts, bool):
+            raw_ts = item.get("ts_ms")
+        ts_ms = raw_ts if isinstance(raw_ts, int) and not isinstance(raw_ts, bool) else 0
+        for ts_start, ts_end, rec_action, rec_email, rec_actor in reversed(
+            self._portal_audit_actors
+        ):
+            if rec_action != action:
+                continue
+            if rec_email is not None and email_low is not None and rec_email != email_low:
+                continue
+            if ts_ms == 0 or (ts_start - 2000 <= ts_ms <= ts_end + 5000):
+                return {**item, "actor": rec_actor}
+        return item
 
     def _resolve_client_ip(self, peer_ip: str, headers: dict[str, str]) -> str:
         if not self._trust_proxy_headers or peer_ip not in ("127.0.0.1", "::1"):
@@ -264,6 +412,7 @@ class WebPortalServer:
         listener = await anyio.create_tcp_listener(local_host=self._host, local_port=self._port)
         sock_addr = listener.extra(anyio.abc.SocketAttribute.local_address)  # noqa: S610
         self.bound_port = int(sock_addr[1])
+        logger.info("WebPortalServer listening on %s:%s", self._host, self.bound_port)
         task_status.started(self.bound_port)
         async with listener:
             await listener.serve(self._handle_client)
@@ -277,10 +426,10 @@ class WebPortalServer:
                 self._conn_limiter.acquire_nowait()
             except anyio.WouldBlock:
                 try:
-                    await self._send_json(stream, conn, 503, {"error": "server_busy"})
+                    with anyio.move_on_after(1.0):
+                        await stream.send(_BUSY_RAW_RESPONSE)
                 except (
                     OSError,
-                    h11.LocalProtocolError,
                     anyio.BrokenResourceError,
                     anyio.ClosedResourceError,
                 ):
@@ -413,6 +562,15 @@ class WebPortalServer:
         if method == "GET" and path == "/admin":
             await self._send_html(stream, conn, 200, ADMIN_HTML)
             return
+        if method == "GET" and path in ("/health", "/admin/health"):
+            db_ok = await anyio.to_thread.run_sync(self._check_db_health)
+            if db_ok:
+                await self._send_json(stream, conn, 200, {"status": "ok", "db": "ok"})
+            else:
+                await self._send_json(
+                    stream, conn, 503, {"status": "degraded", "db": "unavailable"}
+                )
+            return
 
         api_path = path[6:] if path.startswith("/admin/api/") else path
 
@@ -481,13 +639,19 @@ class WebPortalServer:
         if time.monotonic() > expires_at:
             await self._send_json(stream, conn, 400, {"error": "invalid_or_expired_token"})
             return
-        status, resp = await self._admin_client.request_json(
-            "POST",
-            "/internal/activate",
-            {"email": email, "soulId": soul_id, "key": key},
-        )
-        # Restore token ONLY when upstream explicitly rejected input with 400 (no state change).
-        if status == 400 and time.monotonic() <= expires_at:
+        try:
+            status, resp = await self._admin_client.request_json(
+                "POST",
+                "/internal/activate",
+                {"email": email, "soulId": soul_id, "key": key},
+            )
+        except BaseException:
+            if time.monotonic() <= expires_at:
+                self._activation_tokens.setdefault(token, (email, expires_at))
+            raise
+        # Keep token consumed only when activation succeeded (200) or account already exists (409).
+        # Restore on 400 validation errors and 5xx transient/database failures if not expired.
+        if status not in (200, 409) and time.monotonic() <= expires_at:
             self._activation_tokens.setdefault(token, (email, expires_at))
         safe_resp = {k: v for k, v in resp.items() if k in _ACTIVATE_RESP_WHITELIST}
         await self._send_json(stream, conn, status, safe_resp)
@@ -511,7 +675,12 @@ class WebPortalServer:
             if data is None:
                 await self._send_json(stream, conn, 400, {"error": "invalid_json"})
                 return
-            identifier = _as_clean_str(data.get("identifier"))
+            raw_id = data.get("identifier")
+            identifier = (
+                _as_clean_str(raw_id)
+                if isinstance(raw_id, str) and raw_id.strip()
+                else _as_clean_str(data.get("email"))
+            )
             raw_key = data.get("key")
             key_str = raw_key if isinstance(raw_key, str) else ""
             status, resp = await self._admin_client.request_json(
@@ -531,6 +700,7 @@ class WebPortalServer:
                 subject=email,
                 secret=self._player_secret,
                 secure=self._secure_cookies,
+                version=self._current_session_version("player", email),
             )
             await self._send_json(
                 stream,
@@ -547,6 +717,7 @@ class WebPortalServer:
                 expected_kind="player",
                 secret=self._player_secret,
                 revoked_jtis=self._revoked_jtis,
+                subject_min_versions=self._player_min_versions,
             )
             if cur_sess is not None and cur_sess.jti:
                 self._revoke_jti(cur_sess.jti, cur_sess.exp)
@@ -580,6 +751,7 @@ class WebPortalServer:
             expected_kind="player",
             secret=self._player_secret,
             revoked_jtis=self._revoked_jtis,
+            subject_min_versions=self._player_min_versions,
         )
         if sess is None:
             await self._send_json(stream, conn, 401, {"error": "player_auth_required"})
@@ -710,6 +882,230 @@ class WebPortalServer:
 
         await self._send_json(stream, conn, 404, {"error": "not_found"})
 
+    async def _handle_admin_write(
+        self,
+        stream: SocketStream,
+        conn: h11.Connection,
+        path: str,
+        raw_body: bytes,
+        actor: str,
+    ) -> None:
+        data = self._parse_json(raw_body)
+        if data is None:
+            await self._send_json(stream, conn, 400, {"error": "invalid_json"})
+            return
+        allowed_keys = _ADMIN_WRITE_FIELD_WHITELIST[path]
+        sanitized: dict[str, object] = {k: v for k, v in data.items() if k in allowed_keys}
+        sanitized["actor"] = actor
+
+        if path == "/api/accounts/update":
+            await self._handle_admin_account_update(stream, conn, sanitized, actor)
+            return
+
+        upstream_map = {
+            "/api/accounts/create": ("/internal/accounts/upsert", "account_upsert"),
+            "/api/accounts/status": ("/internal/accounts/status", "account_status"),
+            "/api/accounts/delete": ("/internal/accounts/delete", "account_delete"),
+            "/api/portal-modules": ("/internal/portal-modules", "portal_modules_update"),
+        }
+        if path == "/api/accounts/create":
+            sanitized["createOnly"] = True
+        if path == "/api/accounts/status":
+            raw_status_id = sanitized.get("identifier")
+            if not (isinstance(raw_status_id, str) and raw_status_id.strip()):
+                fallback_email = _as_clean_str(sanitized.get("email"))
+                if fallback_email:
+                    sanitized["identifier"] = fallback_email
+            sanitized.pop("email", None)
+        upstream, audit_action = upstream_map[path]
+        ts_start = int(time.time() * 1000)
+        status, resp = await self._admin_client.request_json("POST", upstream, sanitized)
+        ts_end = int(time.time() * 1000)
+
+        if path in ("/api/accounts/create", "/api/accounts/status", "/api/accounts/delete"):
+            self._admin_verify_cache.clear()
+
+        if status == 200:
+            target_email: str | None = None
+            raw_acc = resp.get("account")
+            if isinstance(raw_acc, dict):
+                acc_map = {str(k): v for k, v in cast(dict[object, object], raw_acc).items()}
+                target_email = _as_clean_str(acc_map.get("email")) or None
+            if target_email is None:
+                target_email = (
+                    _as_clean_str(resp.get("email"))
+                    or _as_clean_str(sanitized.get("email"))
+                    or _as_clean_str(sanitized.get("identifier"))
+                    or None
+                )
+            self._record_portal_audit_actor(ts_start, ts_end, audit_action, target_email, actor)
+
+            if target_email is not None:
+                if path == "/api/accounts/delete":
+                    self._revoke_subject_sessions(target_email, kinds=("player", "admin"))
+                elif path == "/api/accounts/status":
+                    new_status = _as_clean_str(
+                        resp.get("status") or sanitized.get("status")
+                    ).lower()
+                    if new_status != "active":
+                        self._revoke_subject_sessions(target_email, kinds=("player", "admin"))
+                elif path == "/api/accounts/create":
+                    self._revoke_subject_sessions(target_email, kinds=("player", "admin"))
+
+        await self._send_json(stream, conn, status, resp)
+
+    async def _handle_admin_account_update(
+        self,
+        stream: SocketStream,
+        conn: h11.Connection,
+        sanitized: dict[str, object],
+        actor: str,
+    ) -> None:
+        email = _as_clean_str(sanitized.get("email")).lower()
+        if not email:
+            await self._send_json(stream, conn, 400, {"error": "email_required"})
+            return
+
+        st_get, get_resp = await self._admin_client.request_json(
+            "POST", "/internal/accounts/get", {"identifier": email}
+        )
+        if st_get >= 500:
+            await self._send_json(stream, conn, 502, {"error": "upstream_unavailable"})
+            return
+        raw_existing = get_resp.get("account") if st_get == 200 else None
+        if st_get == 404 or not isinstance(raw_existing, dict):
+            await self._send_json(stream, conn, 404, {"error": "account_not_found"})
+            return
+
+        existing = {str(k): v for k, v in cast(dict[object, object], raw_existing).items()}
+        prev_role = _as_clean_str(existing.get("role")).lower() or "player"
+        prev_status = _as_clean_str(existing.get("status")).lower() or "active"
+        prev_soul_raw = existing.get("soulId")
+        prev_soul: str | None = (
+            prev_soul_raw.strip()
+            if isinstance(prev_soul_raw, str) and prev_soul_raw.strip()
+            else None
+        )
+        prev_note = existing.get("note") if isinstance(existing.get("note"), str) else ""
+
+        if "role" in sanitized and not isinstance(sanitized["role"], str):
+            await self._send_json(stream, conn, 400, {"error": "invalid_field_type"})
+            return
+        if "status" in sanitized and not isinstance(sanitized["status"], str):
+            await self._send_json(stream, conn, 400, {"error": "invalid_field_type"})
+            return
+        if "note" in sanitized and not isinstance(sanitized["note"], str):
+            await self._send_json(stream, conn, 400, {"error": "invalid_field_type"})
+            return
+        if (
+            "key" in sanitized
+            and sanitized["key"] is not None
+            and not isinstance(sanitized["key"], str)
+        ):
+            await self._send_json(stream, conn, 400, {"error": "invalid_field_type"})
+            return
+        if (
+            "soulId" in sanitized
+            and sanitized["soulId"] is not None
+            and not isinstance(sanitized["soulId"], str)
+        ):
+            await self._send_json(stream, conn, 400, {"error": "invalid_field_type"})
+            return
+
+        merged_role = _as_clean_str(sanitized["role"]).lower() if "role" in sanitized else prev_role
+        merged_status = (
+            _as_clean_str(sanitized["status"]).lower() if "status" in sanitized else prev_status
+        )
+        merged_note = str(sanitized["note"]) if "note" in sanitized else prev_note
+        if "soulId" in sanitized:
+            raw_soul_in = sanitized["soulId"]
+            merged_soul: str | None = (
+                raw_soul_in.strip() or None if isinstance(raw_soul_in, str) else None
+            )
+        else:
+            merged_soul = prev_soul
+
+        raw_key = sanitized.get("key")
+        key_str = raw_key.strip() if isinstance(raw_key, str) else ""
+        key_provided = bool(key_str)
+
+        role_changed = merged_role != prev_role
+        status_changed = merged_status != prev_status
+        soul_changed = merged_soul != prev_soul
+        note_changed = merged_note != prev_note
+
+        ts_start = int(time.time() * 1000)
+        audit_action = "account_upsert"
+        status: int
+        resp: dict[str, object]
+        if not key_provided:
+            if not role_changed and not status_changed and not soul_changed and not note_changed:
+                await self._send_json(stream, conn, 200, {"ok": True, "account": existing})
+                return
+            if status_changed and not role_changed and not soul_changed and not note_changed:
+                audit_action = "account_status"
+                status, resp = await self._admin_client.request_json(
+                    "POST",
+                    "/internal/accounts/status",
+                    {"identifier": email, "status": merged_status, "actor": actor},
+                )
+                if status == 200:
+                    updated_acc: dict[str, object] = {**existing, "status": merged_status}
+                    resp = {"ok": True, "account": updated_acc}
+            elif (
+                soul_changed
+                and prev_soul is None
+                and merged_soul is not None
+                and not role_changed
+                and not status_changed
+                and not note_changed
+            ):
+                audit_action = "bind_soul"
+                status, resp = await self._admin_client.request_json(
+                    "POST",
+                    "/internal/bind-soul",
+                    {"identifier": email, "soulId": merged_soul, "actor": actor},
+                )
+                if status == 200:
+                    bound_acc: dict[str, object] = {**existing, "soulId": merged_soul}
+                    resp = {"ok": True, "account": bound_acc}
+            else:
+                payload: dict[str, object] = {
+                    "email": email,
+                    "role": merged_role,
+                    "status": merged_status,
+                    "soulId": merged_soul,
+                    "note": merged_note,
+                    "actor": actor,
+                }
+                status, resp = await self._admin_client.request_json(
+                    "POST", "/internal/accounts/upsert", payload
+                )
+        else:
+            payload = {
+                "email": email,
+                "key": key_str,
+                "role": merged_role,
+                "status": merged_status,
+                "soulId": merged_soul,
+                "note": merged_note,
+                "actor": actor,
+            }
+            status, resp = await self._admin_client.request_json(
+                "POST", "/internal/accounts/upsert", payload
+            )
+        ts_end = int(time.time() * 1000)
+
+        self._admin_verify_cache.clear()
+        if status == 200:
+            self._record_portal_audit_actor(ts_start, ts_end, audit_action, email, actor)
+            if key_provided or merged_status != "active":
+                self._revoke_subject_sessions(email, kinds=("player", "admin"))
+            elif prev_role == "admin" and merged_role != "admin":
+                self._revoke_subject_sessions(email, kinds=("admin",))
+
+        await self._send_json(stream, conn, status, resp)
+
     async def _handle_admin_api(
         self,
         stream: SocketStream,
@@ -758,6 +1154,7 @@ class WebPortalServer:
                 subject=email,
                 secret=self._admin_secret,
                 secure=self._secure_cookies,
+                version=self._current_session_version("admin", email),
             )
             await self._send_json(
                 stream,
@@ -774,6 +1171,7 @@ class WebPortalServer:
                 expected_kind="admin",
                 secret=self._admin_secret,
                 revoked_jtis=self._revoked_jtis,
+                subject_min_versions=self._admin_min_versions,
             )
             if cur_sess is not None and cur_sess.jti:
                 self._revoke_jti(cur_sess.jti, cur_sess.exp)
@@ -796,6 +1194,7 @@ class WebPortalServer:
             expected_kind="admin",
             secret=self._admin_secret,
             revoked_jtis=self._revoked_jtis,
+            subject_min_versions=self._admin_min_versions,
         )
         if sess is None:
             await self._send_json(stream, conn, 401, {"error": "admin_auth_required"})
@@ -829,7 +1228,8 @@ class WebPortalServer:
         if method == "GET" and path == "/api/audit":
             limit = _parse_query_int(qs, "limit", 50, min_val=1, max_val=200)
             items = await anyio.to_thread.run_sync(lambda: self._db.get_audit_log(limit=limit))
-            await self._send_json(stream, conn, 200, {"items": items})
+            enriched = [self._enrich_audit_actor(item) for item in items]
+            await self._send_json(stream, conn, 200, {"items": enriched})
             return
         if method == "GET" and path == "/api/backup-status":
             bk = await anyio.to_thread.run_sync(self._db.get_backup_status)
@@ -843,34 +1243,67 @@ class WebPortalServer:
             status, resp = await self._admin_client.request_json("GET", "/internal/portal-modules")
             await self._send_json(stream, conn, status, resp)
             return
+        if method == "GET" and path == "/api/activation-tokens":
+            await self._send_json(stream, conn, 200, self._list_activation_tokens_summary())
+            return
+        if method == "POST" and path == "/api/activation-tokens":
+            await self._handle_admin_issue_activation_token(stream, conn, raw_body, sess.subject)
+            return
 
         if method == "POST" and path in _ADMIN_WRITE_FIELD_WHITELIST:
-            data = self._parse_json(raw_body)
-            if data is None:
-                await self._send_json(stream, conn, 400, {"error": "invalid_json"})
-                return
-            allowed_keys = _ADMIN_WRITE_FIELD_WHITELIST[path]
-            sanitized: dict[str, object] = {k: v for k, v in data.items() if k in allowed_keys}
-            sanitized["actor"] = sess.subject
-            upstream = {
-                "/api/accounts/create": "/internal/accounts/upsert",
-                "/api/accounts/update": "/internal/accounts/upsert",
-                "/api/accounts/status": "/internal/accounts/status",
-                "/api/accounts/delete": "/internal/accounts/delete",
-                "/api/portal-modules": "/internal/portal-modules",
-            }[path]
-            status, resp = await self._admin_client.request_json("POST", upstream, sanitized)
-            if path in (
-                "/api/accounts/create",
-                "/api/accounts/status",
-                "/api/accounts/delete",
-                "/api/accounts/update",
-            ):
-                self._admin_verify_cache.clear()
-            await self._send_json(stream, conn, status, resp)
+            await self._handle_admin_write(stream, conn, path, raw_body, sess.subject)
             return
 
         await self._send_json(stream, conn, 404, {"error": "not_found"})
+
+    async def _handle_admin_issue_activation_token(
+        self,
+        stream: SocketStream,
+        conn: h11.Connection,
+        raw_body: bytes,
+        actor: str,
+    ) -> None:
+        data = self._parse_json(raw_body)
+        if data is None:
+            await self._send_json(stream, conn, 400, {"error": "invalid_json"})
+            return
+        email = _as_clean_str(data.get("email")).lower()
+        if not email or any(ch.isspace() for ch in email) or len(email) > 254:
+            await self._send_json(stream, conn, 400, {"error": "invalid_email"})
+            return
+        raw_token = data.get("token")
+        if raw_token is not None and not isinstance(raw_token, str):
+            await self._send_json(stream, conn, 400, {"error": "invalid_token"})
+            return
+        token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else ""
+        if token:
+            if any(ch.isspace() for ch in token) or len(token) > 256:
+                await self._send_json(stream, conn, 400, {"error": "invalid_token"})
+                return
+        else:
+            token = secrets.token_urlsafe(24)
+
+        now_m = time.monotonic()
+        self._prune_expired_activation_tokens(now_m)
+        if token not in self._activation_tokens:
+            while len(self._activation_tokens) >= _MAX_ACTIVATION_TOKENS:
+                self._activation_tokens.pop(next(iter(self._activation_tokens)), None)
+        self._activation_tokens[token] = (email, now_m + self._activation_token_ttl_sec)
+        ts_ms = int(time.time() * 1000)
+        self._record_portal_audit_actor(ts_ms, ts_ms, "activation_token_issue", email, actor)
+        activate_url = f"/activate#token={quote(token, safe='')}"
+        await self._send_json(
+            stream,
+            conn,
+            200,
+            {
+                "ok": True,
+                "email": email,
+                "token": token,
+                "activateUrl": activate_url,
+                "expiresInSec": int(self._activation_token_ttl_sec),
+            },
+        )
 
     async def _send_redirect(
         self, stream: SocketStream, conn: h11.Connection, location: str

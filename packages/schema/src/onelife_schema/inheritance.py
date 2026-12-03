@@ -56,6 +56,7 @@ class ResolvedClientObject(msgspec.Struct, frozen=True):
     body_indices: tuple[int, ...] = ()
     back_foot_indices: tuple[int, ...] = ()
     front_foot_indices: tuple[int, ...] = ()
+    slots_locked: bool = False
 
 
 def _apply_override(
@@ -130,6 +131,7 @@ def _apply_override(
         body_indices=parent.body_indices,
         back_foot_indices=parent.back_foot_indices,
         front_foot_indices=parent.front_foot_indices,
+        slots_locked=parent.slots_locked,
     )
 
 
@@ -179,6 +181,7 @@ def _base_to_resolved(base: ClientBaseObjectDef) -> ResolvedClientObject:
         body_indices=base.body_indices,
         back_foot_indices=base.back_foot_indices,
         front_foot_indices=base.front_foot_indices,
+        slots_locked=base.slots_locked,
     )
 
 

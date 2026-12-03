@@ -22,6 +22,8 @@ R_AIR: float = 0.04
 BASE_HUNGER_INTERVAL_SEC: float = 15.0
 STARVATION_GRACE_MS: int = 5000
 CRAVING_BONUS_YUM: int = 2
+GROUND_HEAT_LINEAR_BOUND: float = 1.5
+GROUND_HEAT_MAX_TAIL: float = 0.35
 
 # Clothing slot insulation weights (`../OneLife/server/server.cpp:4793-4798`).
 # Note: all 6 slots sum to 1.10 and are clamped to 1.0 in `compute_clothing_r()`,
@@ -64,6 +66,23 @@ class PhysiologyStepOutcome(msgspec.Struct, frozen=True):
 
 def _finite_or(val: float, default: float) -> float:
     return val if math.isfinite(val) else default
+
+
+def normalize_ground_heat(ground_heat: float) -> float:
+    """Smoothly compress extreme raw OneLifeData7 ground_heat into [-1.85, 1.85].
+
+    Preserves values within `[-1.5, 1.5]` verbatim so temperate/arctic ranges and existing
+    unit tests remain exact, while preventing desert/jungle saturation from defeating shelter
+    insulation (`indoor_r`) and clothing effects.
+    """
+    safe_gh = _finite_or(ground_heat, 0.0)
+    abs_gh = abs(safe_gh)
+    if abs_gh <= GROUND_HEAT_LINEAR_BOUND:
+        return safe_gh
+    compressed = GROUND_HEAT_LINEAR_BOUND + GROUND_HEAT_MAX_TAIL * math.tanh(
+        (abs_gh - GROUND_HEAT_LINEAR_BOUND) / 10.0
+    )
+    return math.copysign(compressed, safe_gh)
 
 
 def advance_age(
@@ -123,7 +142,7 @@ def compute_temperature(
     in both cold and hot biomes, while clothing insulation warms in cold environments and
     retains heat in hot environments.
     """
-    safe_gh = _finite_or(ground_heat, 0.0)
+    safe_gh = normalize_ground_heat(ground_heat)
     safe_nh = _finite_or(nearby_heat, 0.0)
     safe_indoor = max(0.0, min(1.0, _finite_or(indoor_r, 0.0)))
     effective_gh = safe_gh * (1.0 - safe_indoor)
@@ -165,8 +184,8 @@ def evaluate_eat(
     - Rejects eating when `current_food >= max_food` (`server.cpp:28878`).
     - Normalizes `yum_parent_id` and `use_dummy_parent` so equivalent foods do not
       re-trigger `+YUM`.
-    - Applies linear `+1` YUM bonus per subsequent distinct food (capped at 100 / `yum_bonus_cap`)
-      and Meh penalty (`max(1, food_value - 1)`) + chain reset on repeated foods.
+    - Applies progressive `+new_yum_chain` YUM bonus per subsequent distinct food
+      (capped at 100 / `yum_bonus_cap`) and Meh penalty (`max(1, food_value - 1)`) + chain reset.
     - Grants extra `+YUM` bonus when satisfying the player's current `craving_id`.
     """
     if food_obj.food_value <= 0 or current_food >= max_food:
@@ -190,7 +209,7 @@ def evaluate_eat(
     if was_yummy:
         if eaten_food_ids:
             new_yum_chain = yum_chain + 1
-            chain_bonus = 1
+            chain_bonus = new_yum_chain
             if yum_bonus_cap >= 0:
                 chain_bonus = min(chain_bonus, max(0, yum_bonus_cap - new_yum))
             new_yum = min(100, new_yum + chain_bonus)

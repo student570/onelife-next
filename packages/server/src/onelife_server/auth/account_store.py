@@ -111,6 +111,14 @@ def _reject_control_chars(field_name: str, value: str) -> None:
         raise ValueError(f"{field_name} contains forbidden control characters")
 
 
+class AccountExistsError(ValueError):
+    """Raised when create_only=True or activate_account hits an existing account."""
+
+
+class SoulAlreadyBoundError(ValueError):
+    """Raised when bind_soul_id(allow_overwrite=False) targets an already-bound account."""
+
+
 @dataclass
 class AccountRecord:
     """In-memory account record aligned with 002.md 7-column accounts.tsv."""
@@ -199,6 +207,7 @@ class AccountStore:
         soul_id: str | None = None,
         note: str = "",
         created_at_ms: int | None = None,
+        create_only: bool = False,
     ) -> AccountRecord:
         with self._lock:
             self.reload_if_changed()
@@ -215,6 +224,8 @@ class AccountStore:
             _reject_control_chars("note", note)
 
             existing = self._by_email.get(norm_email)
+            if create_only and existing is not None:
+                raise AccountExistsError("account_already_exists")
             was_admin = existing is not None and existing.role == RoleLevel.ADMIN
             will_be_admin = role == RoleLevel.ADMIN
             if (
@@ -272,12 +283,46 @@ class AccountStore:
         if existing_owner is not None and existing_owner != owner_email:
             raise ValueError(f"soul_id {soul_id!r} is already bound")
 
-    def bind_soul_id(self, identifier: str, soul_id: str) -> AccountRecord:
+    def activate_account(
+        self,
+        email: str,
+        key: str,
+        *,
+        soul_id: str,
+        note: str = "activated",
+    ) -> AccountRecord:
+        """Atomically activate a new or pending account under lock (prevents TOCTOU)."""
+        with self._lock:
+            self.reload_if_changed()
+            norm_email = email.strip().lower()
+            if not norm_email:
+                raise ValueError("email cannot be empty")
+            existing = self._by_email.get(norm_email)
+            if existing is not None and existing.status != "pending":
+                raise AccountExistsError("account_already_exists")
+            return self.upsert_account(
+                norm_email,
+                key,
+                role=RoleLevel.PLAYER,
+                status="active",
+                soul_id=soul_id,
+                note=note,
+            )
+
+    def bind_soul_id(
+        self,
+        identifier: str,
+        soul_id: str,
+        *,
+        allow_overwrite: bool = False,
+    ) -> AccountRecord:
         with self._lock:
             self.reload_if_changed()
             rec = self._get_by_identifier_unlocked(identifier)
             if rec is None:
                 raise KeyError(f"Account not found: {identifier}")
+            if not allow_overwrite and rec.soul_id is not None:
+                raise SoulAlreadyBoundError("soul_id is already bound")
             norm_soul = soul_id.strip()
             _reject_control_chars("soul_id", norm_soul)
             self._validate_soul_id(norm_soul, owner_email=rec.email)

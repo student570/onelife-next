@@ -87,13 +87,13 @@ def test_independent_lt_branches_and_reverse_lt(
     assert lt_normal.new_target == 1256
     assert lt_normal.auto_decay_seconds == 2
 
-    # 2. 126_409_LT.txt (reverseUseTarget=True): target stays 409 with last_use_target=True,
-    #    while sibling 126_409.txt fills clay_pit.use_dummy_ids[0] -> [1] -> [2] -> 409.
+    # 2. 126_409_LT.txt (reverseUseTarget=True): expands into full-state (126, 409, False, False)
+    #    -> 125 and prunes the _LT template, while 126_409.txt fills d0 -> d1 -> d2 -> 409.
     clay_pit = exp_objs[409]
     assert clay_pit.num_uses == 4
-    lt_rev = bank.get_trans(126, 409, False, True)
+    assert bank.get_trans(126, 409, False, True) is None
+    lt_rev = bank.get_trans(126, 409, False, False)
     assert lt_rev is not None
-    assert lt_rev.reverse_use_target is True
     assert lt_rev.new_target == 125
     fill_step = bank.get_trans(126, clay_pit.use_dummy_ids[0], False, False)
     assert fill_step is not None
@@ -153,7 +153,7 @@ def test_independent_lt_branches_and_reverse_lt(
     assert syn_bank.get_trans(syn_objs[10].use_dummy_ids[0], t_target_d0, False, False) is None
     pass_u1 = syn_bank.get_trans(syn_objs[10].use_dummy_ids[1], t_target_d0, False, False)
     assert pass_u1 is not None
-    assert pass_u1.new_actor == syn_objs[20].use_dummy_ids[1]
+    assert pass_u1.new_actor == syn_objs[20].use_dummy_ids[0]
     assert pass_u1.new_target == 99
 
 

@@ -28,7 +28,7 @@ ids = [476, 480, 911, 1678, 1680, 1681, 1682, 1683, 1684, 1741]
 reason = "Upstream truncated trailing parent= field safely defaulted to -1 matching objectBank.cpp"
 ids = [
     1521, 1522, 1567, 1568, 1569, 1571, 1572, 1573, 1588, 1589, 1590,
-    1591, 3785, 3794,
+    1591, 3784, 3785, 3788, 3789, 3793, 3794, 3797, 3798, 3804, 3805,
 ]
 
 [legacy_last_use_single_use_transitions]

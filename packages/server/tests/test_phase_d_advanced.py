@@ -31,13 +31,14 @@ def _obj(
     wall_layer: bool = False,
     floor: bool = False,
     deadly_distance: int = 0,
+    permanent: bool = False,
 ) -> ServerObjectDef:
     return ServerObjectDef(
         id=oid,
         raw_description=name,
         base_name=name,
         biomes=(0,),
-        permanent=False,
+        permanent=permanent,
         min_pickup_age=3,
         max_pickup_age=-1,
         containable=True,
@@ -167,7 +168,7 @@ def test_curses_metadata_and_leadership_commands(tmp_path: Path) -> None:
         source_commit="phase_d",
         objects={
             19: _obj(19, "Person"),
-            77: _obj(77, "Boar", deadly_distance=1),
+            77: _obj(77, "Boar", deadly_distance=1, permanent=True),
             88: msgspec.structs.replace(_obj(88, "Sign"), writable=True),
         },
         categories={},
@@ -181,10 +182,13 @@ def test_curses_metadata_and_leadership_commands(tmp_path: Path) -> None:
         engine = TickEngine(
             world_bundle=bundle, persistence=worker, persisted_chunks={}, clock_fn=lambda: clk[0]
         )
-        p1, _ = engine.spawn_player_session(1, "p1")
-        p2, _ = engine.spawn_player_session(2, "p2")
-        p3, _ = engine.spawn_player_session(3, "p3")
-        p4, _ = engine.spawn_player_session(4, "p4")
+        p1, _ = engine.spawn_player_session(1, "p1", soul_id="Soul1")
+        p2, _ = engine.spawn_player_session(2, "p2", soul_id="Soul2")
+        p3, _ = engine.spawn_player_session(3, "p3", soul_id="Soul3")
+        p4, _ = engine.spawn_player_session(4, "p4", soul_id="Soul4")
+        p1.age = p2.age = p3.age = p4.age = 15.0
+        p1.x = p2.x = p3.x = p4.x = 0
+        p1.y = p2.y = p3.y = p4.y = 0
         p1.character_name = "ALICE"
         p2.character_name = "BOB"
         p3.character_name = "CAROL"
@@ -214,6 +218,7 @@ def test_curses_metadata_and_leadership_commands(tmp_path: Path) -> None:
         assert any(isinstance(m, ChatEvent) and "HOME SWEET HOME" in m.text for m in p1_chats)
 
         # Deadly hazard check
+        p1.hazard_immune_until_ms = 0
         adv = AdvancedWorldState()
         grid = ChunkGrid()
         grid.set_tile(p1.x + 1, p1.y, TileState(object_id=77))

@@ -149,7 +149,7 @@ def test_eat_and_yum_chain_bonus() -> None:
         yum_chain=r3.new_yum_chain,
     )
     assert r4.was_yummy is True and r4.was_meh is False
-    assert r4.new_food == 18 and r4.new_yum_bonus == 2 and r4.new_yum_chain == 2
+    assert r4.new_food == 18 and r4.new_yum_bonus == 3 and r4.new_yum_chain == 2
 
 
 def test_step_physiology_yum_buffer_starvation_and_old_age() -> None:

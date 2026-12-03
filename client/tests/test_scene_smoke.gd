@@ -38,7 +38,7 @@ func _run_smoke() -> bool:
 		return false
 
 	# Verify WorldView.screen_to_tile matches -Y northward rendering convention
-	wv.apply_chunk_delta({"tiles": [{"x": 3, "y": 5, "biome_id": 0, "object_id": 33}]})
+	wv.apply_chunk_delta({"chunk_x": 0, "chunk_y": 0, "biome_quads": [0, 1, 2, 3], "tiles": [{"x": 3, "y": 5, "object_id": 33}]})
 	wv.apply_entity_delta({"entities": [{"entity_id": 7, "object_id": 19, "x": 3.0, "y": 5.0, "facing": -1, "held_object_id": 33}]})
 	wv.local_entity_id = 7
 	var world_pos: Vector2 = Vector2(3.0, -5.0) * WorldView.TILE_SIZE
@@ -49,7 +49,7 @@ func _run_smoke() -> bool:
 		return false
 
 	wv.clear_world()
-	if wv.local_entity_id != 0 or wv.get_local_tile_pos() != Vector2i.ZERO or not wv._ground_nodes.is_empty():
+	if wv.local_entity_id != 0 or wv.get_local_tile_pos() != Vector2i.ZERO or wv._ground_renderer.get_chunk_count() != 0:
 		push_error("clear_world() did not reset state")
 		return false
 

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import csv
+import importlib.resources
 import math
 import tomllib
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -39,12 +41,8 @@ class ValidationReport:
     stats: dict[str, int]
 
 
-def load_quirks_allowlist(path: Path | None) -> QuirksAllowlist:
-    if path is None:
-        return QuirksAllowlist(unused_sprites=frozenset(), unused_sounds=frozenset())
-    if not path.is_file():
-        raise FileNotFoundError(f"Quirks allowlist file not found: {path}")
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+def _parse_quirks_allowlist_toml(text: str) -> QuirksAllowlist:
+    raw = tomllib.loads(text)
 
     def _get_table(section: str) -> dict[str, object]:
         val: object = raw.get(section, {})
@@ -121,6 +119,38 @@ def load_quirks_allowlist(path: Path | None) -> QuirksAllowlist:
     )
 
 
+def load_bundled_quirks_allowlist() -> QuirksAllowlist:
+    """Load packaged quirks_allowlist.toml via importlib.resources or repo-relative path."""
+    try:
+        pkg_res = importlib.resources.files("onelife_asset_compiler").joinpath(
+            "quirks_allowlist.toml"
+        )
+        if pkg_res.is_file():
+            return _parse_quirks_allowlist_toml(pkg_res.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
+        pass
+
+    repo_fallback = Path(__file__).resolve().parents[3] / "quirks_allowlist.toml"
+    if repo_fallback.is_file():
+        return _parse_quirks_allowlist_toml(repo_fallback.read_text(encoding="utf-8"))
+
+    return QuirksAllowlist(unused_sprites=frozenset(), unused_sounds=frozenset())
+
+
+def load_quirks_allowlist(
+    path: Path | None,
+    *,
+    use_bundled_default: bool = False,
+) -> QuirksAllowlist:
+    if path is None:
+        if use_bundled_default:
+            return load_bundled_quirks_allowlist()
+        return QuirksAllowlist(unused_sprites=frozenset(), unused_sounds=frozenset())
+    if not path.is_file():
+        raise FileNotFoundError(f"Quirks allowlist file not found: {path}")
+    return _parse_quirks_allowlist_toml(path.read_text(encoding="utf-8"))
+
+
 def _extract_sound_ids(spec: str) -> list[int]:
     if not spec:
         return []
@@ -187,9 +217,11 @@ def validate_assets(
     i18n: I18nBundle,
     allowlist: QuirksAllowlist,
     *,
+    authored_transitions: Sequence[TransitionRule] = (),
     truncated_slot_parent_ids: set[int] | frozenset[int] = frozenset(),
     data_version: int | None = None,
     source_commit: str | None = None,
+    allow_missing_i18n: bool = False,
 ) -> ValidationReport:
     """Validate referential integrity, multiplicativeBlend cleanliness, manifest, and i18n."""
     fatal: list[str] = []
@@ -345,7 +377,13 @@ def validate_assets(
             continue
         hd_path = data_dir / "sprites_hd" / f"{sid}.png"
         if not hd_path.is_file():
-            fatal.append(f"multiplicativeBlend sprite {sid} missing sprites_hd/{sid}.png")
+            tga_path = data_dir / "sprites" / f"{sid}.tga"
+            if tga_path.is_file():
+                continue
+            fatal.append(
+                f"multiplicativeBlend sprite {sid} missing sprites_hd/{sid}.png "
+                f"and sprites/{sid}.tga"
+            )
             continue
         try:
             violates = _violates_transparent_white_rgb(hd_path)
@@ -360,7 +398,11 @@ def validate_assets(
     # 7. Chinese object dictionary coverage, non-blank names & orphan IDs
     missing_zh = sorted(set(authored_objects) - set(i18n.objects_chinese))
     if missing_zh:
-        fatal.append(f"objects_Chinese.txt missing {len(missing_zh)} objects: {missing_zh[:10]}")
+        msg = f"objects_Chinese.txt missing {len(missing_zh)} objects: {missing_zh[:10]}"
+        if allow_missing_i18n:
+            warnings.append(msg)
+        else:
+            fatal.append(msg)
     orphan_zh = sorted(set(i18n.objects_chinese) - set(authored_objects))
     if orphan_zh:
         warnings.append(
@@ -373,7 +415,7 @@ def validate_assets(
     # 8. Standard-library Counter transition graph summary
     kind_counts = Counter(r.source_kind for r in expanded_transitions)
     auto_decay_count = sum(1 for r in expanded_transitions if r.actor == -1)
-    last_use_count = sum(1 for r in expanded_transitions if r.last_use_actor or r.last_use_target)
+    last_use_count = sum(1 for r in authored_transitions if r.last_use_actor or r.last_use_target)
 
     stats: dict[str, int] = {
         "sprites_total": len(sprites),

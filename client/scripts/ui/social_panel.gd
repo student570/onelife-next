@@ -45,8 +45,8 @@ func _init() -> void:
 	_panel.anchor_bottom = 0.0
 	_panel.offset_left = -402.0
 	_panel.offset_right = -12.0
-	_panel.offset_top = 76.0
-	_panel.offset_bottom = 396.0
+	_panel.offset_top = 64.0
+	_panel.offset_bottom = 308.0
 	_panel.visible = false
 	_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style())
 	add_child(_panel)
@@ -366,6 +366,20 @@ func is_invite_banner_visible() -> bool:
 
 func get_invite_queue_size() -> int:
 	return _invite_queue.size()
+
+func adapt_to_viewport(vp_size: Vector2) -> void:
+	if _panel == null or vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return
+	var w: float = minf(390.0, maxf(280.0, vp_size.x - 24.0))
+	_panel.offset_right = -12.0
+	_panel.offset_left = -12.0 - w
+	_panel.offset_top = 64.0
+	# Keep clear of bottom-right minimap popup at all viewport heights
+	var minimap_h: float = clampf(vp_size.y - 494.0, 150.0, 226.0)
+	var minimap_top: float = vp_size.y - (178.0 + minimap_h)
+	var safe_bottom: float = minf(308.0, maxf(160.0, minimap_top - 8.0))
+	_panel.offset_bottom = safe_bottom
+
 
 func set_modal_suppressed(suppressed: bool) -> void:
 	_modal_suppressed = suppressed

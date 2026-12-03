@@ -182,24 +182,22 @@ def test_phase2c1_e2e_chat_social_and_admin_rejection(tmp_path: Path) -> None:
                     saw_denied = True
             assert saw_denied
 
-            # SAY broadcast & I AM explicitly blocked under 18 with system message
+            # Eve spawns unnamed (no email/identifier leak into EntityDelta.name)
+            assert bot1.entities[w1.player_entity_id].name == ""
+
+            # SAY broadcast & non-Eve child (bot2) I AM blocked under 18 with system message
             await bot1.send_msg(SayChat(text="你好世界"))
-            await bot1.send_msg(SayChat(text="I AM TESTER"))
+            await bot2.send_msg(SayChat(text="I AM TESTER"))
             saw_say = False
             saw_iam_block = False
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline and not (saw_say and saw_iam_block):
-                if not saw_say:
-                    pkt2 = await bot2.recv_msg(timeout_sec=1.5)
-                    if isinstance(pkt2, ChatEvent) and pkt2.text == "你好世界":
-                        saw_say = True
-                if not saw_iam_block:
-                    pkt1 = await bot1.recv_msg(timeout_sec=1.5)
-                    if isinstance(pkt1, ChatEvent) and pkt1.is_system and "18" in pkt1.text:
-                        saw_iam_block = True
+                pkt2 = await bot2.recv_msg(timeout_sec=1.5)
+                if isinstance(pkt2, ChatEvent) and pkt2.text == "你好世界":
+                    saw_say = True
+                if isinstance(pkt2, ChatEvent) and pkt2.is_system and "18" in pkt2.text:
+                    saw_iam_block = True
             assert saw_say and saw_iam_block
-            # Eve spawns unnamed (no email/identifier leak into EntityDelta.name)
-            assert bot1.entities[w1.player_entity_id].name == ""
 
             # Social invite + accept
             await bot1.send_msg(SocialCommand(op="invite", bond_type="bestie", target=""))

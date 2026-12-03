@@ -99,7 +99,7 @@ def _container_cases() -> tuple[GoldenCase, ...]:
         ("zero_slots_reject", 10, 20, 0, 1.0, 1.0, False, (), (), False),
         ("non_containable_reject", 10, 20, 2, 1.0, 0.0, False, (), (), False),
         ("self_nesting_same_id_reject", 10, 10, 2, 1.0, 1.0, False, (), (), False),
-        ("nonempty_held_container_reject", 10, 11, 2, 1.0, 1.0, False, (), (20,), False),
+        ("nonempty_held_container_nested_ok", 10, 11, 2, 1.0, 1.0, False, (), (20,), True),
         ("exact_fit_ok", 10, 20, 2, 2.0, 2.0, False, (), (), True),
         ("shrink_overflow_drop", 10, 20, 1, 1.0, 1.0, False, (20, 21), (), True),
     )

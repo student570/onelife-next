@@ -198,7 +198,7 @@ def transcode_audio_assets(
     *,
     skip_transcode: bool = False,
     audio_encoder: str = "auto",
-) -> tuple[dict[int, SoundAsset], set[int]]:
+) -> tuple[dict[int, SoundAsset], set[int], dict[str, str]]:
     """Inventory and transcode sounds/* and copy music/*.ogg for Godot 4 runtime loading."""
     sources = _scan_sound_sources(data_dir)
     encoder_kind, encoder_bin = _resolve_encoder(audio_encoder)
@@ -277,12 +277,17 @@ def transcode_audio_assets(
                 sound_id=sid, rel_path=rel, format="wav", source_ext=".aiff"
             )
 
+    music_assets: dict[str, str] = {}
     music_src = data_dir / "music"
     music_dst = out_dir / "audio" / "music"
-    if music_src.is_dir() and not skip_transcode:
-        music_dst.mkdir(parents=True, exist_ok=True)
-        for p in sorted(music_src.glob("*.ogg")):
-            if p.is_file():
+    if music_src.is_dir():
+        ogg_files = [p for p in sorted(music_src.glob("*.ogg")) if p.is_file()]
+        if ogg_files and not skip_transcode:
+            music_dst.mkdir(parents=True, exist_ok=True)
+        for p in ogg_files:
+            rel = f"audio/music/{p.name}"
+            if not skip_transcode:
                 shutil.copyfile(p, music_dst / p.name)
+            music_assets[p.stem] = rel
 
-    return sound_assets, sound_ids_present
+    return sound_assets, sound_ids_present, music_assets

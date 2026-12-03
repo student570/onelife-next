@@ -21,6 +21,7 @@ var _plan: Dictionary = {}
 var _is_forced: bool = false
 var _is_downloading: bool = false
 var _is_completed: bool = false
+var _needs_restart: bool = false
 
 
 func _ready() -> void:
@@ -99,6 +100,7 @@ func show_update_plan(plan: Dictionary) -> void:
 	_is_forced = bool(plan.get("forced", false))
 	_is_downloading = false
 	_is_completed = false
+	_needs_restart = false
 
 	var cur_v: String = str(plan.get("current_version", "?"))
 	var new_v: String = str(plan.get("latest_version", "?"))
@@ -152,6 +154,7 @@ func show_outdated_fallback(reason: String) -> void:
 	_is_forced = true
 	_is_downloading = false
 	_is_completed = false
+	_needs_restart = false
 	if _title_lbl != null:
 		_title_lbl.text = "客户端版本过旧"
 	if _version_lbl != null:
@@ -202,6 +205,7 @@ func set_progress(done_bytes: int, total_bytes: int, done_files: int, total_file
 func set_completed(needs_restart: bool) -> void:
 	_is_downloading = false
 	_is_completed = true
+	_needs_restart = needs_restart
 	if _progress_bar != null:
 		_progress_bar.visible = true
 		_progress_bar.value = 100.0
@@ -234,7 +238,8 @@ func set_error(err_msg: String) -> void:
 func _on_primary_pressed() -> void:
 	if _is_completed:
 		visible = false
-		restart_requested.emit()
+		if _needs_restart:
+			restart_requested.emit()
 		return
 	if bool(_plan.get("engine_upgrade_required", false)):
 		var url: String = str(_plan.get("full_package_url", "")).strip_edges()
@@ -245,7 +250,18 @@ func _on_primary_pressed() -> void:
 
 
 func _on_later_pressed() -> void:
-	if _is_forced or _is_downloading:
+	if _is_downloading:
+		if _status_lbl != null:
+			_status_lbl.text = "更新进行中，请先点击取消下载"
+			_status_lbl.add_theme_color_override("font_color", UiTheme.COLOR_AMBER)
+		return
+	if _is_completed and not _needs_restart:
+		visible = false
+		return
+	if _is_forced:
+		if _status_lbl != null:
+			_status_lbl.text = "必须完成此更新后才能继续"
+			_status_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
 		return
 	visible = false
 	update_later_requested.emit()

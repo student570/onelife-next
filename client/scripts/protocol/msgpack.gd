@@ -3,6 +3,9 @@ class_name MsgPack
 extends RefCounted
 ## Pure GDScript MessagePack encoder/decoder (zero external plugins).
 ## Supports nil, bool, int64/uint64, float32/float64, str, bin, array, map, and ext/fixext.
+## Thread-safety: all decode/encode functions are stateless static methods with zero shared
+## mutable static state; each decode() allocates an isolated _Reader and StreamPeerBuffer,
+## making concurrent WorkerThreadPool decoding of distinct PackedByteArrays race-free.
 
 const DEFAULT_MAX_DEPTH: int = 32
 const DEFAULT_MAX_NODES: int = 2000000

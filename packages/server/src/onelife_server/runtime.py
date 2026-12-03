@@ -132,6 +132,7 @@ class ServerRuntime:
             async def _shutdown_coordinator(tg: anyio.abc.TaskGroup) -> None:
                 await stop_event.wait()
                 # Ordered graceful shutdown: 1. WS gateway, 2. Tick loop, 3. Admin & watchers
+                ws_gateway.mark_shutting_down()
                 ws_scope.cancel()
                 await anyio.lowlevel.checkpoint()
                 tick_scope.cancel()
@@ -159,6 +160,7 @@ class ServerRuntime:
 
                 if tick_engine is not None and self._persistence.health == WriterHealth.HEALTHY:
                     try:
+                        tick_engine.shutdown_drop_all_players()
                         remaining_snaps = tick_engine.grid.peek_dirty_snapshots()
                         if remaining_snaps:
                             flushed_coords: list[tuple[int, int]] = []

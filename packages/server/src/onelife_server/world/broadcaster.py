@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 import msgspec
@@ -12,6 +12,9 @@ from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chun
 from onelife_server.world.entities import EntityTable, PlayerEntity
 
 MAX_ENTITY_BATCH_BYTES: int = 60_000
+MAX_NEW_CHUNKS_PER_TICK: int = 2
+MAX_VOG_NEW_CHUNKS_PER_TICK: int = 8
+MAX_FRESH_CHUNK_GENS_PER_TICK: int = 1
 
 
 @dataclass(frozen=True)
@@ -38,10 +41,17 @@ def _encode_chunk_batches_bounded(
     chunk_y: int,
     tiles: tuple[TileDelta, ...],
     biome_quads: tuple[int, ...] = (),
+    biome_grid: bytes = b"",
 ) -> list[bytes]:
     """Encode ChunkDeltaBatch split under 60KiB so frames never exceed the 64KiB WS limit."""
     full = msgspec.msgpack.encode(
-        ChunkDeltaBatch(chunk_x=chunk_x, chunk_y=chunk_y, tiles=tiles, biome_quads=biome_quads)
+        ChunkDeltaBatch(
+            chunk_x=chunk_x,
+            chunk_y=chunk_y,
+            tiles=tiles,
+            biome_quads=biome_quads,
+            biome_grid=biome_grid,
+        )
     )
     if len(full) <= MAX_ENTITY_BATCH_BYTES or len(tiles) <= 1:
         return [full]
@@ -52,21 +62,33 @@ def _encode_chunk_batches_bounded(
     while idx < n:
         end = min(n, idx + est_size)
         quads = biome_quads if idx == 0 else ()
+        bgrid = biome_grid if idx == 0 else b""
         pkt = msgspec.msgpack.encode(
             ChunkDeltaBatch(
-                chunk_x=chunk_x, chunk_y=chunk_y, tiles=tiles[idx:end], biome_quads=quads
+                chunk_x=chunk_x,
+                chunk_y=chunk_y,
+                tiles=tiles[idx:end],
+                biome_quads=quads,
+                biome_grid=bgrid,
             )
         )
         while len(pkt) > MAX_ENTITY_BATCH_BYTES and (end - idx) > 1:
             end = idx + max(1, (end - idx) // 2)
             pkt = msgspec.msgpack.encode(
                 ChunkDeltaBatch(
-                    chunk_x=chunk_x, chunk_y=chunk_y, tiles=tiles[idx:end], biome_quads=quads
+                    chunk_x=chunk_x,
+                    chunk_y=chunk_y,
+                    tiles=tiles[idx:end],
+                    biome_quads=quads,
+                    biome_grid=bgrid,
                 )
             )
         out.append(pkt)
         idx = end
     return out
+
+
+encode_chunk_batches_bounded = _encode_chunk_batches_bounded
 
 
 def _encode_entity_batches_bounded(
@@ -165,6 +187,8 @@ def build_tick_broadcast(
     per_session: dict[int, list[bytes]],
     disconnect_session_ids: tuple[int, ...] = (),
     now_ms: int | None = None,
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+    fresh_gens_budget: int = MAX_FRESH_CHUNK_GENS_PER_TICK,
 ) -> TickBroadcast:
     """Assemble per-session AOI ChunkDeltaBatch & AOI-filtered EntityDeltaBatch packets."""
     del removed_ids  # left_ids is derived from prev_vis - visible_now per session
@@ -185,6 +209,7 @@ def build_tick_broadcast(
 
     # Cache full chunk snapshots across sessions entering the same chunk in this tick
     encoded_full_chunks: dict[ChunkCoord, list[bytes]] = {}
+    fresh_gens_used = 0
 
     for sid in entities.session_ids():
         ent = entities.get_by_session(sid)
@@ -192,20 +217,44 @@ def build_tick_broadcast(
             continue
         packets = per_session.setdefault(sid, [])
         desired_aoi = set(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
-        newly_entered = sorted(desired_aoi - ent.aoi_chunks)
-        newly_entered_set = set(newly_entered)
-        ent.aoi_chunks = desired_aoi
+        if ent.vog_enabled:
+            desired_aoi.update(entities_by_chunk.keys())
+            desired_aoi.update(grid.loaded_chunk_coords())
+            chunk_budget = MAX_VOG_NEW_CHUNKS_PER_TICK
+        else:
+            chunk_budget = MAX_NEW_CHUNKS_PER_TICK
+        player_cc = world_to_chunk(ent.x, ent.y)[0]
+        newly_entered = sorted(
+            desired_aoi - ent.aoi_chunks,
+            key=lambda c: ((c[0] - player_cc[0]) ** 2 + (c[1] - player_cc[1]) ** 2, c),
+        )
+        to_send: list[ChunkCoord] = []
         for coord in newly_entered:
+            if len(to_send) >= chunk_budget:
+                break
+            if ensure_chunk_fn is not None and not grid.has_chunk(coord):
+                if fresh_gens_used >= fresh_gens_budget:
+                    continue
+                ensure_chunk_fn(coord)
+                fresh_gens_used += 1
+            to_send.append(coord)
+        to_send_set = set(to_send)
+        ent.aoi_chunks = (ent.aoi_chunks & desired_aoi) | to_send_set
+        for coord in to_send:
             cached_full = encoded_full_chunks.get(coord)
             if cached_full is None:
                 batch = grid.build_chunk_delta_batch(coord)
                 cached_full = _encode_chunk_batches_bounded(
-                    batch.chunk_x, batch.chunk_y, batch.tiles, batch.biome_quads
+                    batch.chunk_x,
+                    batch.chunk_y,
+                    batch.tiles,
+                    batch.biome_quads,
+                    batch.biome_grid,
                 )
                 encoded_full_chunks[coord] = cached_full
             packets.extend(cached_full)
         for coord, pkts in encoded_changed_chunks.items():
-            if coord in desired_aoi and coord not in newly_entered_set:
+            if coord in ent.aoi_chunks and coord not in to_send_set:
                 packets.extend(pkts)
 
         # AOI-culled entity visibility in O(9 + local_ents) via chunk spatial index

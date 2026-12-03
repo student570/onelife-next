@@ -5,11 +5,14 @@ extends Node
 const MAX_WS_FRAME_BYTES: int = 65536
 const WS_BUFFER_BYTES: int = 2 * 1024 * 1024
 const MAX_PACKETS_PER_POLL: int = 64
+const DRAIN_BUDGET_USEC: int = 3000
+const SMALL_CHUNK_DELTA_BYTES: int = 2048
 const HANDSHAKE_TIMEOUT_MS: int = 10000
 const AUTH_TIMEOUT_MS: int = 10000
 const HEARTBEAT_SILENCE_TIMEOUT_MS: int = 45000
 const PONG_TIMEOUT_MS: int = 30000
 const CLOSE_TIMEOUT_MS: int = 5000
+const CHUNK_TAG_BYTES: PackedByteArray = [99, 104, 117, 110, 107, 95, 100, 101, 108, 116, 97]
 
 enum State {
 	DISCONNECTED,
@@ -48,10 +51,13 @@ var _pending_data_version: int = 441
 var _seq: int = 1
 var _in_close_drain: bool = false
 var _local_close_reason: String = ""
+var _deferred_chunk_packets: Array[PackedByteArray] = []
+var _deferred_chunk_head: int = 0
 
 
 func _exit_tree() -> void:
 	_clear_credentials()
+	_clear_deferred_chunks()
 	if _peer != null and _peer.get_ready_state() != WebSocketPeer.STATE_CLOSED:
 		_peer.close(1000, "client_exit")
 	_state = State.DISCONNECTED
@@ -62,6 +68,11 @@ func _clear_credentials() -> void:
 	_pending_key = ""
 
 
+func _clear_deferred_chunks() -> void:
+	_deferred_chunk_packets.clear()
+	_deferred_chunk_head = 0
+
+
 func get_state() -> State:
 	return _state
 
@@ -69,6 +80,7 @@ func get_state() -> State:
 func connect_to_server(url: String, identifier: String, key: String, data_version: int = 441) -> int:
 	if _peer.get_ready_state() != WebSocketPeer.STATE_CLOSED:
 		_peer.close(1000, "reconnect")
+	_clear_deferred_chunks()
 	_peer = WebSocketPeer.new()
 	_peer.inbound_buffer_size = WS_BUFFER_BYTES
 	_peer.outbound_buffer_size = WS_BUFFER_BYTES
@@ -94,6 +106,7 @@ func connect_to_server(url: String, identifier: String, key: String, data_versio
 
 func disconnect_from_server(reason: String = "client_exit") -> void:
 	_clear_credentials()
+	_clear_deferred_chunks()
 	_pending_pong = false
 	_local_close_reason = reason
 	if _state == State.CLOSING:
@@ -159,10 +172,10 @@ func poll_network() -> void:
 			protocol_error.emit("heartbeat_timeout")
 			disconnect_from_server("heartbeat_timeout")
 			return
-		_drain_inbound_packets()
+		_drain_inbound_packets(false)
 	elif st == WebSocketPeer.STATE_CLOSING:
 		var active_peer: WebSocketPeer = _peer
-		_drain_inbound_packets()
+		_drain_inbound_packets(true)
 		if _peer != active_peer:
 			return
 		if _state != State.CLOSING:
@@ -170,12 +183,13 @@ func poll_network() -> void:
 			_state_entered_ms = now_ms
 		elif now_ms - _state_entered_ms > CLOSE_TIMEOUT_MS:
 			_clear_credentials()
+			_clear_deferred_chunks()
 			_state = State.DISCONNECTED
 			disconnected.emit("1006:close_timeout")
 	elif st == WebSocketPeer.STATE_CLOSED:
 		var active_peer: WebSocketPeer = _peer
 		_in_close_drain = true
-		_drain_inbound_packets()
+		_drain_inbound_packets(true)
 		_in_close_drain = false
 		if _peer != active_peer:
 			return
@@ -185,14 +199,42 @@ func poll_network() -> void:
 			reason = _local_close_reason
 		_local_close_reason = ""
 		_clear_credentials()
+		_clear_deferred_chunks()
 		_state = State.DISCONNECTED
 		disconnected.emit("%d:%s" % [code, reason])
 
 
-func _drain_inbound_packets() -> void:
+static func _is_raw_chunk_delta(raw: PackedByteArray) -> bool:
+	var n: int = raw.size()
+	var tag_len: int = CHUNK_TAG_BYTES.size()
+	if n < tag_len + 2:
+		return false
+	var scan_limit: int = mini(n - tag_len, 64)
+	for i: int in range(scan_limit + 1):
+		if raw[i] != CHUNK_TAG_BYTES[0]:
+			continue
+		var matched: bool = true
+		for j: int in range(1, tag_len):
+			if raw[i + j] != CHUNK_TAG_BYTES[j]:
+				matched = false
+				break
+		if matched:
+			return true
+	return false
+
+
+static func _should_defer_chunk_packet(raw: PackedByteArray) -> bool:
+	## Only defer large bulk chunk snapshots; small incremental tile updates (pickup/drop/craft)
+	## must land in the same frame as entity_delta to avoid held/ground ghost duplicates.
+	return raw.size() > SMALL_CHUNK_DELTA_BYTES and _is_raw_chunk_delta(raw)
+
+
+func _drain_inbound_packets(force_all: bool = false) -> void:
 	var active_peer: WebSocketPeer = _peer
-	var processed: int = 0
-	while _peer == active_peer and _peer.get_available_packet_count() > 0 and processed < MAX_PACKETS_PER_POLL:
+	var start_usec: int = Time.get_ticks_usec()
+	var priority_pkts: Array[PackedByteArray] = []
+	var pulled: int = 0
+	while _peer == active_peer and _peer.get_available_packet_count() > 0 and pulled < MAX_PACKETS_PER_POLL:
 		var pkt: PackedByteArray = _peer.get_packet()
 		var pkt_err: Error = _peer.get_packet_error()
 		if pkt_err != OK:
@@ -207,13 +249,40 @@ func _drain_inbound_packets() -> void:
 			protocol_error.emit("inbound_frame_exceeds_64kib")
 			disconnect_from_server("frame_too_large")
 			return
-		processed += 1
+		pulled += 1
+		if not force_all and _should_defer_chunk_packet(pkt):
+			_deferred_chunk_packets.append(pkt)
+		else:
+			priority_pkts.append(pkt)
+
+	for ppkt: PackedByteArray in priority_pkts:
 		var was_closing: bool = _state == State.CLOSING
-		_handle_inbound_packet(pkt)
+		_handle_inbound_packet(ppkt)
 		if _peer != active_peer:
 			return
 		if not was_closing and (_state == State.CLOSING or _state == State.DISCONNECTED):
 			return
+
+	var chunk_processed: int = 0
+	while _peer == active_peer and _deferred_chunk_head < _deferred_chunk_packets.size():
+		if not force_all and (chunk_processed > 0 or not priority_pkts.is_empty()):
+			if (Time.get_ticks_usec() - start_usec) >= DRAIN_BUDGET_USEC:
+				break
+		var cpkt: PackedByteArray = _deferred_chunk_packets[_deferred_chunk_head]
+		_deferred_chunk_head += 1
+		chunk_processed += 1
+		var was_closing_c: bool = _state == State.CLOSING
+		_handle_inbound_packet(cpkt)
+		if _peer != active_peer:
+			return
+		if not was_closing_c and (_state == State.CLOSING or _state == State.DISCONNECTED):
+			return
+
+	if _deferred_chunk_head >= _deferred_chunk_packets.size():
+		_clear_deferred_chunks()
+	elif _deferred_chunk_head >= 32 and _deferred_chunk_head * 2 >= _deferred_chunk_packets.size():
+		_deferred_chunk_packets = _deferred_chunk_packets.slice(_deferred_chunk_head)
+		_deferred_chunk_head = 0
 
 
 func send_move(target_x: int, target_y: int) -> bool:

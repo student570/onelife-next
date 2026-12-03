@@ -286,7 +286,8 @@ def test_evaporation_guards_use_transform_and_metadata_preservation(tmp_path: Pa
         world_objects=bundle.objects,
         now_ms=1000,
     )
-    assert not d_wear.clothing_changes
+    assert len(d_wear.clothing_changes) == 1
+    assert ("p", (20,)) in d_wear.clothing_changes[0].new_clothing_contained_ids
 
     p_empty = PlayerSnapshot(entity_id=1, x=0, y=0, facing=0, held_object_id=0)
     d_mount = evaluate_tick_commands(

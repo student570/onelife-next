@@ -41,14 +41,14 @@ var _query_cache: Dictionary = {}
 var _total_anim_count: int = 0
 
 
-func _to_dict(v: Variant) -> Dictionary:
+static func _to_dict(v: Variant) -> Dictionary:
 	if v is Dictionary:
 		var d: Dictionary = v
 		return d
 	return {}
 
 
-func _to_arr(v: Variant) -> Array:
+static func _to_arr(v: Variant) -> Array:
 	if v is Array:
 		var a: Array = v
 		return a
@@ -66,13 +66,8 @@ func _get_dummy_override(catalog_loader: AssetBundleLoader, oid: int) -> Diction
 	return {}
 
 
-func load_animations(anim_path: String) -> Dictionary:
-	_by_obj_type.clear()
-	_query_cache.clear()
-	_total_anim_count = 0
-	data_version = 0
-	loaded = false
-
+static func decode_animations_payload(anim_path: String) -> Dictionary:
+	## Thread-safe off-main-thread file read + MsgPack decode + pure data indexing.
 	if not FileAccess.file_exists(anim_path):
 		return {"ok": false, "error": "animations_not_found:" + anim_path}
 	var raw: PackedByteArray = FileAccess.get_file_as_bytes(anim_path)
@@ -101,7 +96,9 @@ func load_animations(anim_path: String) -> Dictionary:
 				"error": "track_field_order_mismatch:%d:%s!=%s" % [fi, str(field_order[fi]), EXPECTED_TRACK_FIELD_ORDER[fi]],
 			}
 
-	data_version = int(root.get("data_version", 0))
+	var parsed_data_version: int = int(root.get("data_version", 0))
+	var by_obj_type: Dictionary = {}
+	var total_count: int = 0
 	var anims: Array = _to_arr(root.get("animations", []))
 	for a_v: Variant in anims:
 		var ad: Dictionary = _to_dict(a_v)
@@ -115,17 +112,41 @@ func load_animations(anim_path: String) -> Dictionary:
 			continue
 		var atype: int = int(ad.get("anim_type", 0))
 		var key: String = "%d:%d" % [oid, atype]
-		if not _by_obj_type.has(key):
-			_by_obj_type[key] = []
-		var bucket: Array = _to_arr(_by_obj_type[key])
+		if not by_obj_type.has(key):
+			by_obj_type[key] = []
+		var bucket: Array = _to_arr(by_obj_type[key])
 		bucket.append(ad)
-		_total_anim_count += 1
+		total_count += 1
+	return {
+		"ok": true,
+		"data_version": parsed_data_version,
+		"anim_count": total_count,
+		"by_obj_type": by_obj_type,
+	}
+
+
+func apply_decoded_animations(payload: Dictionary) -> Dictionary:
+	_by_obj_type.clear()
+	_query_cache.clear()
+	_total_anim_count = 0
+	data_version = 0
+	loaded = false
+	if not bool(payload.get("ok", false)):
+		return {"ok": false, "error": str(payload.get("error", "animations_decode_failed"))}
+	data_version = int(payload.get("data_version", 0))
+	_by_obj_type = _to_dict(payload.get("by_obj_type", {}))
+	_total_anim_count = int(payload.get("anim_count", 0))
 	loaded = true
 	return {
 		"ok": true,
 		"data_version": data_version,
 		"anim_count": _total_anim_count,
 	}
+
+
+func load_animations(anim_path: String) -> Dictionary:
+	var payload: Dictionary = AnimationBundleLoader.decode_animations_payload(anim_path)
+	return apply_decoded_animations(payload)
 
 
 func get_animation(

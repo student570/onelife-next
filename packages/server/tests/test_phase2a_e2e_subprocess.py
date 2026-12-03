@@ -17,6 +17,7 @@ import msgspec
 from onelife_schema import (
     PROTOCOL_VERSION,
     SERVER_WORLD_SCHEMA_VERSION,
+    AdminCommand,
     CategoryDef,
     ServerObjectDef,
     ServerWorldBundle,
@@ -118,28 +119,36 @@ def _wait_for_health(host: str, port: int, timeout_sec: float = 10.0) -> dict[st
 
 
 def _spawn_server(
-    world_path: Path, db_path: Path, ws_port: int, admin_port: int
+    world_path: Path,
+    db_path: Path,
+    ws_port: int,
+    admin_port: int,
+    *,
+    accounts_tsv: Path | None = None,
 ) -> subprocess.Popen[str]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "onelife_server.cli",
+        "--world",
+        str(world_path),
+        "--db",
+        str(db_path),
+        "--ws-host",
+        "127.0.0.1",
+        "--ws-port",
+        str(ws_port),
+        "--admin-host",
+        "127.0.0.1",
+        "--admin-port",
+        str(admin_port),
+        "--tick-hz",
+        "20",
+    ]
+    if accounts_tsv is not None:
+        cmd.extend(["--accounts-tsv", str(accounts_tsv)])
     return subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "onelife_server.cli",
-            "--world",
-            str(world_path),
-            "--db",
-            str(db_path),
-            "--ws-host",
-            "127.0.0.1",
-            "--ws-port",
-            str(ws_port),
-            "--admin-host",
-            "127.0.0.1",
-            "--admin-port",
-            str(admin_port),
-            "--tick-hz",
-            "20",
-        ],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -209,15 +218,26 @@ def test_real_subprocess_vertical_slice_sigterm_and_cold_restart(tmp_path: Path)
 
     ws_port_2 = _free_tcp_port()
     admin_port_2 = _free_tcp_port()
-    proc_2 = _spawn_server(world_path, db_path, ws_port_2, admin_port_2)
+    obs_tsv = tmp_path / f"obs_{ws_port_2}.tsv"
+    obs_tsv.write_text(
+        "bot_bob\tk_obs\tadmin\tactive\t\t\t0\nbot_crash_b\tk_obs\tadmin\tactive\t\t\t0\n",
+        encoding="utf-8",
+    )
+    proc_2 = _spawn_server(world_path, db_path, ws_port_2, admin_port_2, accounts_tsv=obs_tsv)
     try:
         _wait_for_health("127.0.0.1", admin_port_2)
 
         async def _bot_session_2() -> None:
             bot = HeadlessBot("127.0.0.1", ws_port_2)
             await bot.connect()
-            auth, welcome = await bot.login("bot_bob", data_version=441)
+            auth, welcome = await bot.login("bot_bob", data_version=441, key="k_obs")
             assert auth.ok is True and welcome is not None
+            if (5, 5) not in bot.known_tiles:
+                await bot.send_msg(AdminCommand(raw_command="/tp 0 0"))
+                deadline_sync = time.monotonic() + 3.0
+                while time.monotonic() < deadline_sync and (5, 5) not in bot.known_tiles:
+                    with anyio.move_on_after(0.25):
+                        await bot.recv_msg(timeout_sec=0.5)
             t_old = bot.known_tiles.get((2, 0))
             assert t_old is None or t_old.object_id == 0
             assert bot.known_tiles[(5, 5)].object_id == 31
@@ -300,15 +320,26 @@ def test_crash_recovery_sigkill_wal_replay(tmp_path: Path) -> None:
     # Cold-start subprocess B against the uncheckpointed WAL database
     ws_port_2 = _free_tcp_port()
     admin_port_2 = _free_tcp_port()
-    proc_2 = _spawn_server(world_path, db_path, ws_port_2, admin_port_2)
+    obs_tsv = tmp_path / f"obs_{ws_port_2}.tsv"
+    obs_tsv.write_text(
+        "bot_bob\tk_obs\tadmin\tactive\t\t\t0\nbot_crash_b\tk_obs\tadmin\tactive\t\t\t0\n",
+        encoding="utf-8",
+    )
+    proc_2 = _spawn_server(world_path, db_path, ws_port_2, admin_port_2, accounts_tsv=obs_tsv)
     try:
         _wait_for_health("127.0.0.1", admin_port_2)
 
         async def _verify_recovered_state() -> None:
             bot = HeadlessBot("127.0.0.1", ws_port_2)
             await bot.connect()
-            auth, welcome = await bot.login("bot_crash_b", data_version=441)
+            auth, welcome = await bot.login("bot_crash_b", data_version=441, key="k_obs")
             assert auth.ok is True and welcome is not None
+            if (5, 5) not in bot.known_tiles:
+                await bot.send_msg(AdminCommand(raw_command="/tp 0 0"))
+                deadline_sync = time.monotonic() + 3.0
+                while time.monotonic() < deadline_sync and (5, 5) not in bot.known_tiles:
+                    with anyio.move_on_after(0.25):
+                        await bot.recv_msg(timeout_sec=0.5)
             t_old = bot.known_tiles.get((2, 0))
             assert t_old is None or t_old.object_id == 0
             assert bot.known_tiles[(5, 5)].object_id == 31

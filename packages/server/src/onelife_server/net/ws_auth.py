@@ -15,6 +15,7 @@ from onelife_schema import (
     AuthResult,
     ClientMsg,
     EntityDeltaBatch,
+    VogStateUpdate,
     WelcomeSnapshot,
     encode_msg,
 )
@@ -22,6 +23,7 @@ from wsproto.frame_protocol import CloseReason
 
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import PersistenceWorker
+from onelife_server.world.broadcaster import encode_chunk_batches_bounded
 from onelife_server.world.tick_engine import TickEngine
 
 WsSendFn = Callable[[wsproto.events.Event], Awaitable[None]]
@@ -233,36 +235,6 @@ async def handle_unauthenticated_login(
 
     limiter.reset(peer_ip, msg.identifier)
 
-    # Prevent concurrent duplicate sessions for the same authenticated account.
-    if auth_dec.canonical_email or auth_dec.soul_id:
-        target_email = auth_dec.canonical_email.lower()
-        target_soul = auth_dec.soul_id.lower() if auth_dec.soul_id else ""
-        for active_ent in tick_engine.entities.all_entities():
-            if active_ent.session_id <= 0 or active_ent.session_id == session_id:
-                continue
-            same_email = bool(
-                target_email
-                and active_ent.account_email
-                and active_ent.account_email.lower() == target_email
-            )
-            same_soul = bool(
-                target_soul and active_ent.soul_id and active_ent.soul_id.lower() == target_soul
-            )
-            if same_email or same_soul:
-                _log.warning(
-                    "ws_login_concurrent_session_rejected",
-                    session_id=session_id,
-                    existing_session_id=active_ent.session_id,
-                    account_email=auth_dec.canonical_email,
-                )
-                return await _reject_login(
-                    ws_send=ws_send,
-                    send_close_bounded=send_close_bounded,
-                    error_code="already_logged_in",
-                    message="Account is already logged in",
-                    close_reason=CloseReason.POLICY_VIOLATION,
-                )
-
     # When local auth is disabled and no real account matched, prevent unauthenticated
     # identifier spoofing from hijacking another player's disconnected entity.
     spawn_identifier = (msg.identifier or "").strip() or "player"
@@ -323,25 +295,49 @@ async def handle_unauthenticated_login(
             ),
         )
         for batch in aoi_batches:
-            await _enqueue_with_timeout(send_stream, encode_msg(batch))
+            for frame in encode_chunk_batches_bounded(
+                batch.chunk_x,
+                batch.chunk_y,
+                batch.tiles,
+                batch.biome_quads,
+                batch.biome_grid,
+            ):
+                await _enqueue_with_timeout(send_stream, frame)
+        now_ms = int(time.time() * 1000)
         await _enqueue_with_timeout(
             send_stream,
             encode_msg(
                 EntityDeltaBatch(
                     server_tick=tick_engine.tick_count,
-                    entities=(ent.to_delta(),),
+                    entities=(ent.to_delta(now_ms=now_ms),),
                 )
             ),
         )
+        if tick_engine.social.bond_count(ent.entity_id) > 0:
+            await _enqueue_with_timeout(
+                send_stream,
+                tick_engine.social.build_social_update(ent.entity_id, tick_engine.entities),
+            )
+        if ent.vog_enabled:
+            await _enqueue_with_timeout(
+                send_stream,
+                encode_msg(
+                    VogStateUpdate(
+                        enabled=True,
+                        center_x=ent.x,
+                        center_y=ent.y,
+                    )
+                ),
+            )
     except (
         TimeoutError,
         anyio.WouldBlock,
         anyio.ClosedResourceError,
         anyio.BrokenResourceError,
     ):
-        tick_engine.remove_player_session(session_id)
+        tick_engine.handle_player_disconnect(session_id)
         return False
     except BaseException:
-        tick_engine.remove_player_session(session_id)
+        tick_engine.handle_player_disconnect(session_id)
         raise
     return True

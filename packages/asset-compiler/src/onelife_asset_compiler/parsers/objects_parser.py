@@ -101,7 +101,7 @@ def _parse_tags(raw_desc: str, floor_hugging: bool) -> ObjectTags:
         monument_call="monumentCall" in tokens,
         become_use_target=become_use,
         var_is_numeral="+varNumeral" in tokens,
-        use_var_serial_numbers="+varSerialNumber" in tokens,
+        use_var_serial_numbers=any(tok.startswith("+varSerialNumber") for tok in tokens),
         yum_parent_id=_match_int_tag(_YUM_PARENT_RE, raw_desc, -1),
         road_parent_id=_match_int_tag(_ROAD_PARENT_RE, raw_desc, -1),
         alcohol=_match_int_tag(_ALCOHOL_RE, raw_desc, 0),

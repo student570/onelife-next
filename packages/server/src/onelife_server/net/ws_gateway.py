@@ -141,7 +141,11 @@ class WSGateway:
         self._ip_counts: dict[str, int] = {}
         self._reject_limiter = anyio.CapacityLimiter(_REJECT_CONCURRENCY_LIMIT)
         self._login_rate_limiter = LoginRateLimiter()
+        self._shutting_down: bool = False
         self.bound_port: int = port
+
+    def mark_shutting_down(self) -> None:
+        self._shutting_down = True
 
     def connection_count(self) -> int:
         return len(self._sessions)
@@ -306,7 +310,9 @@ class WSGateway:
                 send_stream.close()
                 recv_stream.close()
                 if slot.authenticated:
-                    self._tick_engine.handle_player_disconnect(session_id)
+                    self._tick_engine.handle_player_disconnect(
+                        session_id, force_drop=self._shutting_down
+                    )
 
     async def _reject_over_capacity(self, stream: SocketStream, ws: wsproto.WSConnection) -> None:
         try:
@@ -687,7 +693,21 @@ class WSGateway:
         # Admission Control before accepting state-mutating commands that emit append events
         from onelife_schema import PlayerMove, SayChat
 
-        if not isinstance(msg, (PlayerMove, SayChat)) and not self._persistence.can_accept_event():
+        is_state_mutating_say = False
+        if isinstance(msg, SayChat):
+            s_txt = msg.text.strip()
+            s_up = s_txt.upper()
+            is_state_mutating_say = bool(s_txt) and (
+                s_txt.startswith("/")
+                or s_up.startswith("I AM")
+                or s_up.startswith("YOU ARE")
+                or s_up.startswith("CURSE")
+                or s_up.startswith("FORGIVE")
+            )
+        bp_exempt = isinstance(msg, PlayerMove) or (
+            isinstance(msg, SayChat) and not is_state_mutating_say
+        )
+        if not bp_exempt and not self._persistence.can_accept_event():
             await self._send_close_bounded(
                 ws_send, CloseReason.TRY_AGAIN_LATER, "persistence_backpressure"
             )

@@ -27,6 +27,9 @@ class TileState(msgspec.Struct, frozen=True):
     decay_time_stretch: float = 1.0
     contained_decay_etas_ms: tuple[int, ...] = ()
     floor_id: int = 0
+    contained_sub_ids: tuple[tuple[int, ...], ...] = ()
+    contained_sub_etas_ms: tuple[tuple[int, ...], ...] = ()
+    floor_decay_eta_ms: int = 0
 
 
 class ChunkSnapshot(msgspec.Struct, frozen=True):
@@ -39,6 +42,11 @@ class ChunkSnapshot(msgspec.Struct, frozen=True):
         tuple[int, int, int, tuple[int, ...], int, int, float, tuple[int, ...], int],
         ...,
     ]
+    tile_sub_contained: tuple[
+        tuple[int, int, tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]],
+        ...,
+    ] = ()
+    tile_floor_decay_etas: tuple[tuple[int, int, int], ...] = ()
 
 
 class _LegacyChunkSnapshotV3(msgspec.Struct, frozen=True):
@@ -79,6 +87,7 @@ class ChunkGrid:
         self._chunks: dict[ChunkCoord, dict[LocalCoord, TileState]] = {}
         self._dirty_coords: set[ChunkCoord] = set()
         self._biome_quads: dict[ChunkCoord, tuple[int, ...]] = {}
+        self._biome_grids: dict[ChunkCoord, bytes] = {}
         self._chunk_last_access_ms: dict[ChunkCoord, int] = {}
 
     def has_chunk(self, coord: ChunkCoord) -> bool:
@@ -112,6 +121,7 @@ class ChunkGrid:
             self._dirty_coords.discard(coord)
         self._chunks.pop(coord, None)
         self._biome_quads.pop(coord, None)
+        self._biome_grids.pop(coord, None)
         self._chunk_last_access_ms.pop(coord, None)
         return raw
 
@@ -127,10 +137,37 @@ class ChunkGrid:
     def set_chunk_biome_quads(self, coord: ChunkCoord, quads: tuple[int, ...]) -> None:
         self._biome_quads[coord] = quads
 
-    def ensure_chunk(self, coord: ChunkCoord) -> None:
+    def has_biome_grid(self, coord: ChunkCoord) -> bool:
+        return coord in self._biome_grids
+
+    def get_chunk_biome_grid(self, coord: ChunkCoord) -> bytes:
+        return self._biome_grids.get(coord, b"")
+
+    def set_chunk_biome_grid(self, coord: ChunkCoord, biome_grid: bytes) -> None:
+        self._biome_grids[coord] = biome_grid
+
+    def get_cached_biome(self, x: int, y: int) -> int | None:
+        """Return cached per-tile biome ID if the chunk's biome_grid is loaded, else None."""
+        cc, (lx, ly) = world_to_chunk(x, y)
+        bg = self._biome_grids.get(cc)
+        if bg and len(bg) == CHUNK_SIZE * CHUNK_SIZE:
+            return bg[ly * CHUNK_SIZE + lx]
+        return None
+
+    def ensure_chunk(self, coord: ChunkCoord, *, mark_dirty: bool = True) -> None:
         if coord not in self._chunks:
             self._chunks[coord] = {}
-            self._dirty_coords.add(coord)
+            if mark_dirty:
+                self._dirty_coords.add(coord)
+
+    def iter_chunk_tiles(self, coord: ChunkCoord) -> list[tuple[int, int, TileState]]:
+        """Return all non-empty `(world_x, world_y, TileState)` entries within `coord`."""
+        chunk = self._chunks.get(coord)
+        if not chunk:
+            return []
+        base_x = coord[0] * CHUNK_SIZE
+        base_y = coord[1] * CHUNK_SIZE
+        return [(base_x + lx, base_y + ly, st) for (lx, ly), st in sorted(chunk.items())]
 
     def iter_non_empty_tiles(self) -> list[tuple[int, int, TileState]]:
         """Return all non-empty (world_x, world_y, TileState) entries for timer rebuild."""
@@ -149,7 +186,7 @@ class ChunkGrid:
             return TileState(object_id=0)
         return chunk.get(local_coord, TileState(object_id=0))
 
-    def set_tile(self, x: int, y: int, state: TileState) -> None:
+    def set_tile(self, x: int, y: int, state: TileState, *, mark_dirty: bool = True) -> None:
         chunk_coord, local_coord = world_to_chunk(x, y)
         is_empty = (
             state.object_id == 0
@@ -165,7 +202,8 @@ class ChunkGrid:
                 return
         else:
             chunk[local_coord] = state
-        self._dirty_coords.add(chunk_coord)
+        if mark_dirty:
+            self._dirty_coords.add(chunk_coord)
 
     def encode_chunk(self, coord: ChunkCoord) -> bytes:
         """Serialize one chunk to immutable MessagePack v4 bytes (including floor_id)."""
@@ -184,11 +222,23 @@ class ChunkGrid:
             )
             for (lx, ly), st in sorted(chunk.items())
         )
+        tile_sub_contained = tuple(
+            (lx, ly, st.contained_sub_ids, st.contained_sub_etas_ms)
+            for (lx, ly), st in sorted(chunk.items())
+            if st.contained_sub_ids or st.contained_sub_etas_ms
+        )
+        tile_floor_decay_etas = tuple(
+            (lx, ly, st.floor_decay_eta_ms)
+            for (lx, ly), st in sorted(chunk.items())
+            if st.floor_id > 0 and st.floor_decay_eta_ms > 0
+        )
         snap = ChunkSnapshot(
             schema_version=CHUNK_SNAPSHOT_VERSION,
             cx=coord[0],
             cy=coord[1],
             tiles=tiles,
+            tile_sub_contained=tile_sub_contained,
+            tile_floor_decay_etas=tile_floor_decay_etas,
         )
         return msgspec.msgpack.encode(snap)
 
@@ -208,10 +258,21 @@ class ChunkGrid:
                 raise ChunkCorruptError(
                     f"ChunkSnapshot coord mismatch: expected {coord}, got {(snap.cx, snap.cy)}"
                 )
+            sub_map: dict[
+                LocalCoord, tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]]
+            ] = {}
+            for lx, ly, s_ids, s_etas in snap.tile_sub_contained:
+                if self._valid_local(lx, ly):
+                    sub_map[(lx, ly)] = (s_ids, s_etas)
+            floor_eta_map: dict[LocalCoord, int] = {}
+            for lx, ly, f_eta in snap.tile_floor_decay_etas:
+                if self._valid_local(lx, ly) and f_eta > 0:
+                    floor_eta_map[(lx, ly)] = f_eta
             chunk: dict[LocalCoord, TileState] = {}
             for lx, ly, oid, contained, meta, eta_ms, stretch, c_etas, floor_id in snap.tiles:
                 if not self._valid_local(lx, ly):
                     continue
+                s_ids, s_etas = sub_map.get((lx, ly), ((), ()))
                 chunk[(lx, ly)] = TileState(
                     object_id=oid,
                     contained_ids=contained,
@@ -220,6 +281,9 @@ class ChunkGrid:
                     decay_time_stretch=stretch,
                     contained_decay_etas_ms=c_etas,
                     floor_id=floor_id,
+                    contained_sub_ids=s_ids,
+                    contained_sub_etas_ms=s_etas,
+                    floor_decay_eta_ms=floor_eta_map.get((lx, ly), 0) if floor_id > 0 else 0,
                 )
             self._chunks[coord] = chunk
             return
@@ -327,7 +391,10 @@ class ChunkGrid:
         return [(coord, self.encode_chunk(coord)) for coord in coords]
 
     def build_chunk_delta_batch(
-        self, coord: ChunkCoord, biome_quads: tuple[int, ...] | None = None
+        self,
+        coord: ChunkCoord,
+        biome_quads: tuple[int, ...] | None = None,
+        biome_grid: bytes | None = None,
     ) -> ChunkDeltaBatch:
         """Build full snapshot ChunkDeltaBatch for AOI subscription/sync."""
         cx, cy = coord
@@ -342,11 +409,19 @@ class ChunkGrid:
                 contained_ids=st.contained_ids,
                 metadata_id=st.metadata_id,
                 floor_id=st.floor_id,
+                contained_sub_ids=st.contained_sub_ids,
             )
             for (lx, ly), st in sorted(chunk.items())
         )
         quads = biome_quads if biome_quads is not None else self._biome_quads.get(coord, ())
-        return ChunkDeltaBatch(chunk_x=cx, chunk_y=cy, tiles=tiles, biome_quads=quads)
+        bgrid = biome_grid if biome_grid is not None else self._biome_grids.get(coord, b"")
+        return ChunkDeltaBatch(
+            chunk_x=cx,
+            chunk_y=cy,
+            tiles=tiles,
+            biome_quads=quads,
+            biome_grid=bgrid,
+        )
 
     @staticmethod
     def iter_aoi_coords(world_x: int, world_y: int, radius_chunks: int = 1) -> list[ChunkCoord]:

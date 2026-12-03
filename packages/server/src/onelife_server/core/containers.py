@@ -29,8 +29,11 @@ def can_put_in_container(
     *,
     container_id: int = 0,
     item_id: int = 0,
+    has_sub_contained: bool = False,
 ) -> bool:
     """Validate container slot capacity, size, lock, and anti-recursion."""
+    if has_sub_contained:
+        return False
     if container_obj.num_slots <= 0 or container_obj.slots_locked:
         return False
     if len(contained_ids) >= container_obj.num_slots:
@@ -125,18 +128,38 @@ def resolve_wear_slot(
     return None
 
 
+_NON_MOUNTABLE_RIDEABLE_IDS: frozenset[int] = frozenset({4735, 4960, 4963})
+
+
 def can_mount_object(obj: ServerObjectDef) -> bool:
-    """Return True if object can be mounted as a rideable (`rideable=True`)."""
-    return obj.rideable
+    """Return True if object can be mounted as a movable, non-food rideable."""
+    if obj.id in _NON_MOUNTABLE_RIDEABLE_IDS:
+        return False
+    if not obj.rideable or obj.floor:
+        return False
+    if not math.isfinite(obj.speed_mult) or obj.speed_mult <= 0.0:
+        return False
+    if obj.food_value > 0:
+        return False
+    if "pile of" in obj.base_name.lower() or "pile of" in obj.raw_description.lower():
+        return False
+    return True
 
 
 def compute_effective_speed_mult(
     world_objects: Mapping[int, ServerObjectDef],
     clothing_slots: Mapping[str, int],
     mounted_object_id: int,
+    held_object_id: int = 0,
 ) -> float:
-    """Aggregate movement speed multiplier from worn clothing and mounted object."""
+    """Aggregate movement speed multiplier from worn clothing, mount, and held object."""
     mount_obj = world_objects.get(mounted_object_id) if mounted_object_id > 0 else None
+    if (
+        mount_obj is not None
+        and math.isfinite(mount_obj.speed_mult)
+        and mount_obj.speed_mult <= 0.0
+    ):
+        return 0.0
     mounted_valid = (
         mount_obj is not None and math.isfinite(mount_obj.speed_mult) and mount_obj.speed_mult > 0.0
     )
@@ -149,9 +172,71 @@ def compute_effective_speed_mult(
             mult *= obj.speed_mult
     if mounted_valid and mount_obj is not None:
         mult *= mount_obj.speed_mult
+    elif mounted_object_id <= 0 and held_object_id > 0:
+        held_obj = world_objects.get(held_object_id)
+        if held_obj is not None and math.isfinite(held_obj.speed_mult):
+            if held_obj.speed_mult <= 0.0:
+                return 0.0
+            mult *= held_obj.speed_mult
     if not math.isfinite(mult):
         return 1.0
     return max(0.1, min(10.0, mult))
+
+
+def transform_container_contents_with_subs(
+    world_objects: Mapping[int, ServerObjectDef],
+    old_object_id: int,
+    new_object_id: int,
+    contained_ids: tuple[int, ...],
+    contained_decay_etas_ms: tuple[int, ...],
+    contained_sub_ids: tuple[tuple[int, ...], ...],
+    contained_sub_etas_ms: tuple[tuple[int, ...], ...],
+    now_ms: int,
+) -> tuple[
+    tuple[int, ...],
+    tuple[int, ...],
+    tuple[tuple[int, ...], ...],
+    tuple[tuple[int, ...], ...],
+    tuple[tuple[int, int, tuple[int, ...], tuple[int, ...]], ...],
+]:
+    """Preserve/restretch contained items and nested sub-containers across transformation."""
+    if not contained_ids:
+        return (), (), (), (), ()
+    old_obj = world_objects.get(old_object_id)
+    new_obj = world_objects.get(new_object_id) if new_object_id > 0 else None
+    old_stretch = old_obj.slot_time_stretch if old_obj is not None else 1.0
+    new_stretch = new_obj.slot_time_stretch if new_obj is not None else 1.0
+    new_slots = new_obj.num_slots if new_obj is not None else 0
+
+    kept_ids: list[int] = []
+    kept_etas: list[int] = []
+    kept_sub_ids: list[tuple[int, ...]] = []
+    kept_sub_etas: list[tuple[int, ...]] = []
+    overflow: list[tuple[int, int, tuple[int, ...], tuple[int, ...]]] = []
+    for idx, c_oid in enumerate(contained_ids):
+        c_eta = contained_decay_etas_ms[idx] if idx < len(contained_decay_etas_ms) else 0
+        c_sub_ids = contained_sub_ids[idx] if idx < len(contained_sub_ids) else ()
+        c_sub_etas = contained_sub_etas_ms[idx] if idx < len(contained_sub_etas_ms) else ()
+        c_obj = world_objects.get(c_oid)
+        fits_size = new_obj is not None and (
+            c_obj is None or (c_obj.containable and c_obj.contain_size <= new_obj.slot_size)
+        )
+        if len(kept_ids) < new_slots and fits_size:
+            kept_ids.append(c_oid)
+            kept_etas.append(restretch_eta_on_transform(c_eta, now_ms, old_stretch, new_stretch))
+            kept_sub_ids.append(c_sub_ids)
+            kept_sub_etas.append(c_sub_etas)
+        else:
+            overflow.append(
+                (c_oid, unstretch_eta_on_remove(c_eta, now_ms, old_stretch), c_sub_ids, c_sub_etas)
+            )
+    return (
+        tuple(kept_ids),
+        tuple(kept_etas),
+        tuple(kept_sub_ids),
+        tuple(kept_sub_etas),
+        tuple(overflow),
+    )
 
 
 def transform_container_contents(
@@ -163,26 +248,15 @@ def transform_container_contents(
     now_ms: int,
 ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[tuple[int, int], ...]]:
     """Preserve/restretch contained items across container transformation and emit overflows."""
-    if not contained_ids:
-        return (), (), ()
-    old_obj = world_objects.get(old_object_id)
-    new_obj = world_objects.get(new_object_id) if new_object_id > 0 else None
-    old_stretch = old_obj.slot_time_stretch if old_obj is not None else 1.0
-    new_stretch = new_obj.slot_time_stretch if new_obj is not None else 1.0
-    new_slots = new_obj.num_slots if new_obj is not None else 0
-
-    kept_ids: list[int] = []
-    kept_etas: list[int] = []
-    overflow: list[tuple[int, int]] = []
-    for idx, c_oid in enumerate(contained_ids):
-        c_eta = contained_decay_etas_ms[idx] if idx < len(contained_decay_etas_ms) else 0
-        c_obj = world_objects.get(c_oid)
-        fits_size = new_obj is not None and (
-            c_obj is None or (c_obj.containable and c_obj.contain_size <= new_obj.slot_size)
-        )
-        if len(kept_ids) < new_slots and fits_size:
-            kept_ids.append(c_oid)
-            kept_etas.append(restretch_eta_on_transform(c_eta, now_ms, old_stretch, new_stretch))
-        else:
-            overflow.append((c_oid, unstretch_eta_on_remove(c_eta, now_ms, old_stretch)))
-    return tuple(kept_ids), tuple(kept_etas), tuple(overflow)
+    kept_ids, kept_etas, _, _, overflow_with_subs = transform_container_contents_with_subs(
+        world_objects,
+        old_object_id,
+        new_object_id,
+        contained_ids,
+        contained_decay_etas_ms,
+        (),
+        (),
+        now_ms,
+    )
+    overflow = tuple((oid, eta) for oid, eta, _, _ in overflow_with_subs)
+    return kept_ids, kept_etas, overflow

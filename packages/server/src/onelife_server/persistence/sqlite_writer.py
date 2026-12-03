@@ -42,6 +42,21 @@ class AppendEvent(msgspec.Struct, frozen=True):
     payload: bytes
 
 
+class PropertyClaimRow(msgspec.Struct, frozen=True):
+    """Persisted property fence/gate/box ownership row in `property_claims`."""
+
+    x: int
+    y: int
+    owner_account_id: str
+    owner_entity_id: int
+    owner_lineage_id: int
+    owner_name: str = ""
+    trusted_accounts_json: str = "[]"
+    trusted_entities_json: str = "[]"
+    created_ms: int = 0
+    expires_ms: int = 0
+
+
 class FlushStats(msgspec.Struct, frozen=True):
     """Persistence diagnostics and shutdown flush summary."""
 
@@ -90,9 +105,11 @@ class PersistenceWorker:
         self._dirty_metadata: dict[int, str] = {}
         self._dirty_curses: dict[tuple[str, str], bool] = {}
         self._dirty_world_meta: dict[str, str] = {}
+        self._dirty_property_claims: dict[tuple[int, int], PropertyClaimRow | None] = {}
         self._initial_metadata: dict[int, str] = {}
         self._initial_curses: list[tuple[str, str]] = []
         self._initial_world_meta: dict[str, str] = {}
+        self._initial_property_claims: list[PropertyClaimRow] = []
 
         self._append_lock = threading.Lock()
         self._append_queue: deque[AppendEvent] = deque()
@@ -108,6 +125,9 @@ class PersistenceWorker:
         self._startup_error: BaseException | None = None
         self._fatal_error: BaseException | None = None
         self._initial_chunks: dict[ChunkCoord, bytes] = {}
+
+        self._ro_lock = threading.Lock()
+        self._ro_conn: sqlite3.Connection | None = None
 
         self._stats_lock = threading.Lock()
         self._batches_committed = 0
@@ -177,6 +197,28 @@ class PersistenceWorker:
         """Return persisted `(metadata_texts, [(target_key, giver_key), ...])` loaded at startup."""
         return dict(self._initial_metadata), list(self._initial_curses)
 
+    def _close_ro_conn(self) -> None:
+        with self._ro_lock:
+            if self._ro_conn is not None:
+                try:
+                    self._ro_conn.close()
+                finally:
+                    self._ro_conn = None
+
+    def _get_ro_conn(self) -> sqlite3.Connection:
+        if self._ro_conn is None:
+            quoted = urllib.parse.quote(self._db_path.resolve().as_posix(), safe="/:")
+            conn = sqlite3.connect(
+                f"file:{quoted}?mode=ro",
+                uri=True,
+                timeout=5.0,
+                check_same_thread=False,
+            )
+            conn.execute("PRAGMA query_only=ON;")
+            conn.execute("PRAGMA busy_timeout=5000;")
+            self._ro_conn = conn
+        return self._ro_conn
+
     def load_chunk_on_demand(self, coord: ChunkCoord) -> bytes | None:
         """Read a single persisted chunk from pending/inflight buffers or SQLite on demand."""
         with self._dirty_lock:
@@ -186,16 +228,24 @@ class PersistenceWorker:
                 return self._inflight_chunks[coord]
         if not self._db_path.exists():
             return None
-        quoted = urllib.parse.quote(self._db_path.resolve().as_posix(), safe="/")
-        conn = sqlite3.connect(f"file:{quoted}?mode=ro", uri=True, timeout=5.0)
-        try:
-            row = conn.execute(
-                "SELECT payload FROM chunks WHERE cx = ? AND cy = ?",
-                (coord[0], coord[1]),
-            ).fetchone()
-            return bytes(row[0]) if row is not None else None
-        finally:
-            conn.close()
+        with self._ro_lock:
+            for attempt in range(2):
+                try:
+                    conn = self._get_ro_conn()
+                    row = conn.execute(
+                        "SELECT payload FROM chunks WHERE cx = ? AND cy = ?",
+                        (coord[0], coord[1]),
+                    ).fetchone()
+                    return bytes(row[0]) if row is not None else None
+                except sqlite3.Error:
+                    if self._ro_conn is not None:
+                        try:
+                            self._ro_conn.close()
+                        finally:
+                            self._ro_conn = None
+                    if attempt == 1:
+                        raise
+        return None
 
     def enqueue_metadata_text(self, metadata_id: int, text: str) -> None:
         self._require_healthy_for_write("enqueue_metadata_text")
@@ -216,6 +266,22 @@ class PersistenceWorker:
         self._require_healthy_for_write("enqueue_curse_change")
         with self._dirty_lock:
             self._dirty_curses[(target_key, giver_key)] = active
+        self._wake_event.set()
+
+    def load_property_claims(self) -> list[PropertyClaimRow]:
+        """Return persisted property claim rows loaded at startup."""
+        return list(self._initial_property_claims)
+
+    def enqueue_property_claim(self, row: PropertyClaimRow) -> None:
+        self._require_healthy_for_write("enqueue_property_claim")
+        with self._dirty_lock:
+            self._dirty_property_claims[(row.x, row.y)] = row
+        self._wake_event.set()
+
+    def enqueue_property_claim_delete(self, x: int, y: int) -> None:
+        self._require_healthy_for_write("enqueue_property_claim_delete")
+        with self._dirty_lock:
+            self._dirty_property_claims[(x, y)] = None
         self._wake_event.set()
 
     def enqueue_chunk_snapshot(self, coord: ChunkCoord, payload: bytes) -> None:
@@ -277,6 +343,7 @@ class PersistenceWorker:
                 + len(self._dirty_metadata)
                 + len(self._dirty_curses)
                 + len(self._dirty_world_meta)
+                + len(self._dirty_property_claims)
             )
         with self._append_lock:
             append_n = len(self._append_queue)
@@ -303,6 +370,8 @@ class PersistenceWorker:
         Must be called via `await anyio.to_thread.run_sync(...)` when invoked from AnyIO.
         Raises RuntimeError if the writer failed at runtime or did not cleanly checkpoint.
         """
+        # Close persistent read-only connection first so WAL TRUNCATE checkpoint is never blocked
+        self._close_ro_conn()
         if self._thread is not None and self._started:
             with self._state_lock:
                 if self._health == WriterHealth.HEALTHY:
@@ -390,6 +459,19 @@ class PersistenceWorker:
                     giver_key TEXT NOT NULL,
                     PRIMARY KEY (target_key, giver_key)
                 );
+                CREATE TABLE IF NOT EXISTS property_claims (
+                    x INTEGER NOT NULL,
+                    y INTEGER NOT NULL,
+                    owner_account_id TEXT NOT NULL,
+                    owner_entity_id INTEGER NOT NULL,
+                    owner_lineage_id INTEGER NOT NULL,
+                    owner_name TEXT NOT NULL DEFAULT '',
+                    trusted_accounts TEXT NOT NULL DEFAULT '[]',
+                    trusted_entities TEXT NOT NULL DEFAULT '[]',
+                    created_ms INTEGER NOT NULL DEFAULT 0,
+                    expires_ms INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (x, y)
+                );
                 """
             )
             if current_uv < _SCHEMA_USER_VERSION:
@@ -408,6 +490,7 @@ class PersistenceWorker:
         dict[int, str],
         dict[tuple[str, str], bool],
         dict[str, str],
+        dict[tuple[int, int], PropertyClaimRow | None],
     ]:
         with self._dirty_lock:
             chunks = self._dirty_chunks
@@ -419,10 +502,12 @@ class PersistenceWorker:
             self._dirty_curses = {}
             wmeta = self._dirty_world_meta
             self._dirty_world_meta = {}
+            pclaims = self._dirty_property_claims
+            self._dirty_property_claims = {}
         with self._append_lock:
             events = list(self._append_queue)
             self._append_queue.clear()
-        return chunks, events, metas, curses, wmeta
+        return chunks, events, metas, curses, wmeta, pclaims
 
     def _clear_inflight_chunks(self) -> None:
         with self._dirty_lock:
@@ -436,9 +521,10 @@ class PersistenceWorker:
         metas: dict[int, str] | None = None,
         curses: dict[tuple[str, str], bool] | None = None,
         wmeta: dict[str, str] | None = None,
+        pclaims: dict[tuple[int, int], PropertyClaimRow | None] | None = None,
     ) -> bool:
         """Commit one batch transaction. Returns True if periodic PASSIVE checkpoint is due."""
-        if not chunks and not events and not metas and not curses and not wmeta:
+        if not chunks and not events and not metas and not curses and not wmeta and not pclaims:
             return False
         now_ms = int(time.time() * 1000)
 
@@ -488,6 +574,50 @@ class PersistenceWorker:
                             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                             list(wmeta.items()),
                         )
+                    if pclaims:
+                        upserts = [
+                            (
+                                row.x,
+                                row.y,
+                                row.owner_account_id,
+                                row.owner_entity_id,
+                                row.owner_lineage_id,
+                                row.owner_name,
+                                row.trusted_accounts_json,
+                                row.trusted_entities_json,
+                                row.created_ms,
+                                row.expires_ms,
+                            )
+                            for row in pclaims.values()
+                            if row is not None
+                        ]
+                        deletes = [coord for coord, row in pclaims.items() if row is None]
+                        if upserts:
+                            conn.executemany(
+                                """
+                                INSERT INTO property_claims(
+                                    x, y, owner_account_id, owner_entity_id,
+                                    owner_lineage_id, owner_name, trusted_accounts,
+                                    trusted_entities, created_ms, expires_ms
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(x, y) DO UPDATE SET
+                                    owner_account_id = excluded.owner_account_id,
+                                    owner_entity_id = excluded.owner_entity_id,
+                                    owner_lineage_id = excluded.owner_lineage_id,
+                                    owner_name = excluded.owner_name,
+                                    trusted_accounts = excluded.trusted_accounts,
+                                    trusted_entities = excluded.trusted_entities,
+                                    created_ms = excluded.created_ms,
+                                    expires_ms = excluded.expires_ms
+                                """,
+                                upserts,
+                            )
+                        if deletes:
+                            conn.executemany(
+                                "DELETE FROM property_claims WHERE x = ? AND y = ?",
+                                deletes,
+                            )
                 break
             except sqlite3.OperationalError as exc:
                 msg = str(exc).lower()
@@ -556,8 +686,9 @@ class PersistenceWorker:
         metas: dict[int, str] | None = None,
         curses: dict[tuple[str, str], bool] | None = None,
         wmeta: dict[str, str] | None = None,
+        pclaims: dict[tuple[int, int], PropertyClaimRow | None] | None = None,
     ) -> None:
-        should_ckpt = self._commit_transaction(conn, chunks, events, metas, curses, wmeta)
+        should_ckpt = self._commit_transaction(conn, chunks, events, metas, curses, wmeta, pclaims)
         self._clear_inflight_chunks()
         if should_ckpt:
             try:
@@ -588,6 +719,26 @@ class PersistenceWorker:
             self._initial_curses = [(str(tk), str(gk)) for tk, gk in c_rows]
             wm_rows = conn.execute("SELECT key, value FROM world_meta").fetchall()
             self._initial_world_meta = {str(k): str(v) for k, v in wm_rows}
+            pc_rows = conn.execute(
+                "SELECT x, y, owner_account_id, owner_entity_id, owner_lineage_id, "
+                "owner_name, trusted_accounts, trusted_entities, created_ms, expires_ms "
+                "FROM property_claims"
+            ).fetchall()
+            self._initial_property_claims = [
+                PropertyClaimRow(
+                    x=int(r[0]),
+                    y=int(r[1]),
+                    owner_account_id=str(r[2]),
+                    owner_entity_id=int(r[3]),
+                    owner_lineage_id=int(r[4]),
+                    owner_name=str(r[5]),
+                    trusted_accounts_json=str(r[6]),
+                    trusted_entities_json=str(r[7]),
+                    created_ms=int(r[8]),
+                    expires_ms=int(r[9]),
+                )
+                for r in pc_rows
+            ]
             with self._state_lock:
                 self._health = WriterHealth.HEALTHY
             initialized = True
@@ -597,9 +748,9 @@ class PersistenceWorker:
                 self._wake_event.wait(timeout=self._flush_interval_sec)
                 self._wake_event.clear()
 
-                chunks, events, metas, curses, wmeta = self._drain_pending()
-                if chunks or events or metas or curses or wmeta:
-                    self._commit_batch(conn, chunks, events, metas, curses, wmeta)
+                chunks, events, metas, curses, wmeta, pclaims = self._drain_pending()
+                if chunks or events or metas or curses or wmeta or pclaims:
+                    self._commit_batch(conn, chunks, events, metas, curses, wmeta, pclaims)
                 else:
                     self._clear_inflight_chunks()
 
@@ -613,6 +764,7 @@ class PersistenceWorker:
                             rem_metas,
                             rem_curses,
                             rem_wm,
+                            rem_pc,
                         ) = self._drain_pending()
                         if (
                             not rem_chunks
@@ -620,11 +772,12 @@ class PersistenceWorker:
                             and not rem_metas
                             and not rem_curses
                             and not rem_wm
+                            and not rem_pc
                         ):
                             self._clear_inflight_chunks()
                             break
                         self._commit_batch(
-                            conn, rem_chunks, rem_events, rem_metas, rem_curses, rem_wm
+                            conn, rem_chunks, rem_events, rem_metas, rem_curses, rem_wm, rem_pc
                         )
 
                     ckpt_deadline = time.monotonic() + _SHUTDOWN_CKPT_RETRY_TIMEOUT_SEC
