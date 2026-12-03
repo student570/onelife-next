@@ -25,6 +25,7 @@ var _is_forced: bool = false
 var _is_downloading: bool = false
 var _is_completed: bool = false
 var _needs_restart: bool = false
+var _can_dismiss_error: bool = false
 
 
 func _ready() -> void:
@@ -118,6 +119,7 @@ func show_update_plan(plan: Dictionary) -> void:
 	_is_downloading = false
 	_is_completed = false
 	_needs_restart = false
+	_can_dismiss_error = false
 
 	var cur_v: String = str(plan.get("current_version", "?"))
 	var new_v: String = str(plan.get("latest_version", "?"))
@@ -166,6 +168,7 @@ func show_update_plan(plan: Dictionary) -> void:
 		else:
 			_primary_btn.text = "立即增量更新"
 	if _later_btn != null:
+		_later_btn.text = "稍后提醒"
 		_later_btn.visible = not _is_forced
 	if _cancel_btn != null:
 		_cancel_btn.visible = false
@@ -180,6 +183,7 @@ func show_outdated_fallback(reason: String) -> void:
 	_is_downloading = false
 	_is_completed = false
 	_needs_restart = false
+	_can_dismiss_error = false
 	if _title_lbl != null:
 		_title_lbl.text = "客户端版本过旧"
 	if _version_lbl != null:
@@ -208,6 +212,7 @@ func show_outdated_fallback(reason: String) -> void:
 
 func set_progress(done_bytes: int, total_bytes: int, done_files: int, total_files: int, current_file: String) -> void:
 	_is_downloading = true
+	_can_dismiss_error = false
 	if _progress_bar != null:
 		_progress_bar.visible = true
 		var pct: float = (float(done_bytes) / float(maxi(1, total_bytes))) * 100.0 if total_bytes > 0 else (float(done_files) / float(maxi(1, total_files))) * 100.0
@@ -235,6 +240,7 @@ func set_completed(needs_restart: bool) -> void:
 	_is_downloading = false
 	_is_completed = true
 	_needs_restart = needs_restart
+	_can_dismiss_error = false
 	if _progress_bar != null:
 		_progress_bar.visible = true
 		_progress_bar.value = 100.0
@@ -263,8 +269,10 @@ func set_error(err_msg: String) -> void:
 		_primary_btn.text = "重试增量更新" if valid_plan else "重新检查更新"
 	if _cancel_btn != null:
 		_cancel_btn.visible = false
+	_can_dismiss_error = _is_forced and not valid_plan
 	if _later_btn != null:
-		_later_btn.visible = not _is_forced
+		_later_btn.text = "返回登录" if _can_dismiss_error else "稍后提醒"
+		_later_btn.visible = (not _is_forced) or _can_dismiss_error
 	if _settings_btn != null:
 		_settings_btn.visible = _is_forced and not valid_plan
 
@@ -302,7 +310,7 @@ func _on_later_pressed() -> void:
 	if _is_completed and not _needs_restart:
 		visible = false
 		return
-	if _is_forced:
+	if _is_forced and not _can_dismiss_error:
 		if _status_lbl != null:
 			_status_lbl.text = "必须完成此更新后才能继续"
 			_status_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)

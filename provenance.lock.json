@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "baseline_tag": "v441",
-  "data_version_number": 441,
+  "baseline_tag": "v437",
+  "data_version_number": 437,
   "code_version_number": 441,
   "protocol_version": 442,
   "release_version": "0.4.0",
@@ -16,8 +16,8 @@
     },
     "OneLifeData7": {
       "path": "../OneLifeData7",
-      "remote": "https://github.com/student570/OneLifeData7.git",
-      "commit": "60d01c496caeb7a6c5d412a8eba3738bd158545f",
+      "remote": "https://github.com/student570/OneLifeData7-2.git",
+      "commit": "c361c4e0f9de04f47a0e31a942cc0904d223dafe",
       "license": "Public Domain (no_copyright.txt)",
       "status": "read-only external authoring asset source"
     },

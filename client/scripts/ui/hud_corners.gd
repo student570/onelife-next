@@ -255,6 +255,26 @@ static func build_modular_panels(hud: HudPanel, th: Theme) -> void:
 	_ce = hud.keybinds_modal.panel_toggled.connect(func(_o: bool) -> void: hud._update_modal_backdrop())
 	hud.add_child(hud.keybinds_modal)
 
+	hud.login_screen = LoginScreen.new()
+	hud.login_screen.z_index = HudPanel.Z_LOGIN
+	hud.login_screen.refresh_asset_status(hud.asset_loader)
+	_ce = hud.login_screen.login_requested.connect(func(u: String, id_s: String, k: String) -> void: hud.login_requested.emit(u, id_s, k))
+	_ce = hud.login_screen.cancel_login_requested.connect(func() -> void: hud.cancel_login_requested.emit())
+	_ce = hud.login_screen.settings_requested.connect(hud.open_settings_modal)
+	_ce = hud.login_screen.quit_game_requested.connect(func() -> void: hud.quit_game_requested.emit())
+	_ce = hud.login_screen.visibility_changed.connect(hud._update_modal_backdrop)
+	hud.add_child(hud.login_screen)
+
+	hud.settings_page = SettingsPage.new()
+	hud.settings_page.theme = th
+	hud.settings_page.z_index = HudPanel.Z_SETTINGS
+	_ce = hud.settings_page.visibility_changed.connect(hud._update_modal_backdrop)
+	_ce = hud.settings_page.settings_applied.connect(hud.apply_settings_visibility)
+	_ce = hud.settings_page.closed.connect(hud._on_settings_closed)
+	_ce = hud.settings_page.mute_changed.connect(hud._sync_mute_from_settings)
+	_ce = hud.settings_page.debug_flags_changed.connect(hud._on_debug_flags_changed)
+	hud.add_child(hud.settings_page)
+
 	hud.death_modal = DeathModal.new()
 	hud.death_modal.theme = th
 	hud.death_modal.z_index = HudPanel.Z_DEATH
@@ -276,26 +296,6 @@ static func build_modular_panels(hud: HudPanel, th: Theme) -> void:
 	hud.update_modal.z_index = HudPanel.Z_DEATH + 10
 	_ce = hud.update_modal.visibility_changed.connect(hud._update_modal_backdrop)
 	hud.add_child(hud.update_modal)
-
-	hud.settings_page = SettingsPage.new()
-	hud.settings_page.theme = th
-	hud.settings_page.z_index = HudPanel.Z_SETTINGS
-	_ce = hud.settings_page.visibility_changed.connect(hud._update_modal_backdrop)
-	_ce = hud.settings_page.settings_applied.connect(hud.apply_settings_visibility)
-	_ce = hud.settings_page.closed.connect(hud._on_settings_closed)
-	_ce = hud.settings_page.mute_changed.connect(hud._sync_mute_from_settings)
-	_ce = hud.settings_page.debug_flags_changed.connect(hud._on_debug_flags_changed)
-	hud.add_child(hud.settings_page)
-
-	hud.login_screen = LoginScreen.new()
-	hud.login_screen.z_index = HudPanel.Z_LOGIN
-	hud.login_screen.refresh_asset_status(hud.asset_loader)
-	_ce = hud.login_screen.login_requested.connect(func(u: String, id_s: String, k: String) -> void: hud.login_requested.emit(u, id_s, k))
-	_ce = hud.login_screen.cancel_login_requested.connect(func() -> void: hud.cancel_login_requested.emit())
-	_ce = hud.login_screen.settings_requested.connect(hud.open_settings_modal)
-	_ce = hud.login_screen.quit_game_requested.connect(func() -> void: hud.quit_game_requested.emit())
-	_ce = hud.login_screen.visibility_changed.connect(hud._update_modal_backdrop)
-	hud.add_child(hud.login_screen)
 
 	hud._login_box = hud.login_screen
 	hud._url_edit = hud.login_screen.url_edit
