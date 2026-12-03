@@ -9,6 +9,7 @@ const BOND_LABELS: Dictionary = {
 	"bro": "兄弟",
 	"family": "家人",
 }
+const INVITE_ACK_TIMEOUT_SEC: float = 5.0
 
 signal social_cmd_requested(op: String, bond_type: String, target: String)
 signal panel_toggled(is_open: bool)
@@ -21,9 +22,12 @@ var _target_edit: LineEdit = null
 
 var _invite_banner: PanelContainer = null
 var _invite_lbl: Label = null
+var _accept_btn: Button = null
+var _decline_btn: Button = null
 var _invite_remaining: float = 0.0
 var _invite_active: bool = false
 var _awaiting_invite_ack: bool = false
+var _invite_ack_elapsed: float = 0.0
 var _invite_from_id: int = 0
 var _invite_from: String = ""
 var _invite_type: String = ""
@@ -35,96 +39,18 @@ var _pending_unrel_key: String = ""
 var _unrel_buttons: Dictionary = {}
 
 func _init() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	_panel = PanelContainer.new()
-	_panel.anchor_left = 1.0
-	_panel.anchor_right = 1.0
-	_panel.anchor_top = 0.0
-	_panel.anchor_bottom = 0.0
-	_panel.offset_left = -402.0
-	_panel.offset_right = -12.0
-	_panel.offset_top = 64.0
-	_panel.offset_bottom = 308.0
-	_panel.visible = false
-	_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style())
-	add_child(_panel)
-
-	var vbox: VBoxContainer = VBoxContainer.new()
-	_panel.add_child(vbox)
-
-	var hdr: HBoxContainer = HBoxContainer.new()
-	vbox.add_child(hdr)
-	var title: Label = UiTheme.make_label("社交羁绊 [R]", UiTheme.COLOR_AMBER, 16)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hdr.add_child(title)
-	var find_btn: Button = UiTheme.make_button("查找")
-	var _ce: int = find_btn.pressed.connect(func() -> void: social_cmd_requested.emit("find", "", ""))
-	hdr.add_child(find_btn)
-	var soul_btn: Button = UiTheme.make_button("灵魂")
-	_ce = soul_btn.pressed.connect(func() -> void: social_cmd_requested.emit("soul", "", ""))
-	hdr.add_child(soul_btn)
-	var close_btn: Button = UiTheme.make_button("X")
-	_ce = close_btn.pressed.connect(func() -> void: set_panel_visible(false))
-	hdr.add_child(close_btn)
-
-	_status_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 12)
-	vbox.add_child(_status_lbl)
-
-	var inv_row: HBoxContainer = HBoxContainer.new()
-	vbox.add_child(inv_row)
-	_bond_select = OptionButton.new()
-	_bond_select.focus_mode = Control.FOCUS_NONE
-	for bt: String in BOND_TYPES:
-		_bond_select.add_item(str(BOND_LABELS.get(bt, bt)))
-	inv_row.add_child(_bond_select)
-
-	_target_edit = LineEdit.new()
-	_target_edit.max_length = 128
-	_target_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_target_edit.placeholder_text = "目标名称/灵魂ID (留空自动匹配)"
-	_ce = _target_edit.text_submitted.connect(func(_t: String) -> void: _on_invite_pressed())
-	inv_row.add_child(_target_edit)
-
-	var inv_btn: Button = UiTheme.make_button("邀约")
-	_ce = inv_btn.pressed.connect(_on_invite_pressed)
-	inv_row.add_child(inv_btn)
-
-	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_child(scroll)
-	_bonds_box = VBoxContainer.new()
-	_bonds_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(_bonds_box)
-
-	# Top non-blocking invite banner (centered top)
-	_invite_banner = PanelContainer.new()
-	_invite_banner.anchor_left = 0.5
-	_invite_banner.anchor_right = 0.5
-	_invite_banner.anchor_top = 0.0
-	_invite_banner.anchor_bottom = 0.0
-	_invite_banner.offset_left = -220.0
-	_invite_banner.offset_right = 220.0
-	_invite_banner.offset_top = 132.0
-	_invite_banner.offset_bottom = 172.0
-	_invite_banner.visible = false
-	_invite_banner.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT, UiTheme.COLOR_GOLD))
-	add_child(_invite_banner)
-
-	var bh: HBoxContainer = HBoxContainer.new()
-	_invite_banner.add_child(bh)
-	_invite_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 14)
-	_invite_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bh.add_child(_invite_lbl)
-	var acc_btn: Button = UiTheme.make_button("接受")
-	_ce = acc_btn.pressed.connect(_on_accept_pressed)
-	bh.add_child(acc_btn)
-	var dec_btn: Button = UiTheme.make_button("拒绝")
-	_ce = dec_btn.pressed.connect(_on_decline_pressed)
-	bh.add_child(dec_btn)
+	SocialPanelBuilder.build_ui(self)
+	if _invite_banner != null:
+		_invite_banner.offset_top = 156.0
+		_invite_banner.offset_bottom = 196.0
 
 func _process(delta: float) -> void:
+	if _awaiting_invite_ack:
+		_invite_ack_elapsed += delta
+		if _invite_ack_elapsed >= INVITE_ACK_TIMEOUT_SEC:
+			_awaiting_invite_ack = false
+			_invite_ack_elapsed = 0.0
+			_set_invite_buttons_disabled(false)
 	var queue_changed: bool = false
 	if not _invite_queue.is_empty():
 		var prev_len: int = _invite_queue.size()
@@ -177,6 +103,8 @@ func reset() -> void:
 	_invite_type = ""
 	_invite_last_sec = -1
 	_awaiting_invite_ack = false
+	_invite_ack_elapsed = 0.0
+	_set_invite_buttons_disabled(false)
 	_invite_queue.clear()
 	_bonds = []
 	_pending_unrel_key = ""
@@ -199,17 +127,32 @@ func _on_invite_pressed() -> void:
 	_target_edit.text = ""
 	_target_edit.release_focus()
 
+func _set_invite_buttons_disabled(disabled: bool) -> void:
+	if _accept_btn != null:
+		_accept_btn.disabled = disabled
+	if _decline_btn != null:
+		_decline_btn.disabled = disabled
+
 func _on_accept_pressed() -> void:
+	if _awaiting_invite_ack or not _invite_active:
+		return
 	_awaiting_invite_ack = true
+	_invite_ack_elapsed = 0.0
+	_set_invite_buttons_disabled(true)
 	social_cmd_requested.emit("accept", "", "")
-	_advance_invite_queue()
 
 func _on_decline_pressed() -> void:
+	if _awaiting_invite_ack or not _invite_active:
+		return
 	_awaiting_invite_ack = true
+	_invite_ack_elapsed = 0.0
+	_set_invite_buttons_disabled(true)
 	social_cmd_requested.emit("decline", "", "")
-	_advance_invite_queue()
 
 func _activate_invite(entry: Dictionary) -> void:
+	_awaiting_invite_ack = false
+	_invite_ack_elapsed = 0.0
+	_set_invite_buttons_disabled(false)
 	_invite_from_id = int(entry.get("from_entity_id", 0))
 	_invite_from = str(entry.get("from_label", "player"))
 	_invite_type = str(entry.get("bond_type", "lover"))
@@ -229,6 +172,9 @@ func _advance_invite_queue() -> void:
 			if float(next_entry.get("expires_in_sec", 0.0)) > 0.0:
 				_activate_invite(next_entry)
 				return
+	_awaiting_invite_ack = false
+	_invite_ack_elapsed = 0.0
+	_set_invite_buttons_disabled(false)
 	_invite_active = false
 	_invite_remaining = 0.0
 	_invite_from_id = 0
@@ -301,6 +247,7 @@ func _on_unrel_clicked(key: String, btype: String, unrel_target: String, btn: Bu
 	social_cmd_requested.emit("unrel", btype, unrel_target)
 
 func update_social(msg: Dictionary) -> void:
+	_invite_ack_elapsed = 0.0
 	var status_msg: String = str(msg.get("status_message", ""))
 	if _status_lbl != null:
 		_status_lbl.text = status_msg
@@ -311,43 +258,22 @@ func update_social(msg: Dictionary) -> void:
 		or (msg.has("pending_invite") and msg.get("pending_invite") == null)
 		or status_msg == "结缘成功"
 		or status_msg == "已拒绝邀约"
+		or status_msg.contains("没有有效邀约或已过期")
+		or status_msg.contains("邀约方已离线")
+		or status_msg.contains("当前没有待处理的邀约")
 	)
 	if should_close_invite:
-		if _awaiting_invite_ack:
-			_awaiting_invite_ack = false
-		elif _invite_active:
+		_awaiting_invite_ack = false
+		if _invite_active:
 			_advance_invite_queue()
-	_pending_unrel_key = ""
-	_unrel_buttons.clear()
-	for ch: Node in _bonds_box.get_children():
-		_bonds_box.remove_child(ch)
-		ch.queue_free()
+		else:
+			_set_invite_buttons_disabled(false)
+	elif _awaiting_invite_ack and status_msg != "":
+		_awaiting_invite_ack = false
+		_set_invite_buttons_disabled(false)
 	var raw_bonds: Variant = msg.get("bonds", [])
-	_bonds = raw_bonds if raw_bonds is Array else []
-	for b_v: Variant in _bonds:
-		if not (b_v is Dictionary):
-			continue
-		var bd: Dictionary = b_v
-		var row: HBoxContainer = HBoxContainer.new()
-		_bonds_box.add_child(row)
-		var pname: String = str(bd.get("partner_name", ""))
-		var raw_soul: Variant = bd.get("partner_soul_id", null)
-		var psoul: String = str(raw_soul) if (raw_soul != null and str(raw_soul) != "") else "未觉醒"
-		var btype: String = str(bd.get("bond_type", ""))
-		var blabel: String = str(BOND_LABELS.get(btype, btype))
-		var golden: bool = bool(bd.get("is_golden_couple", false))
-		var badge: String = " [金色伴侣]" if golden else ""
-		var lbl_txt: String = "[%s] %s (%s)%s" % [blabel, pname, psoul, badge]
-		var lbl: Label = UiTheme.make_label(lbl_txt, UiTheme.COLOR_GOLD if golden else UiTheme.COLOR_CREAM, 13)
-		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(lbl)
-		var peid: int = int(bd.get("partner_entity_id", 0))
-		var unrel_target: String = str(peid) if peid > 0 else (psoul if (raw_soul != null and str(raw_soul) != "") else pname)
-		var unrel_key: String = "%s:%s" % [btype, unrel_target]
-		var unrel_btn: Button = UiTheme.make_button("解除")
-		_unrel_buttons[unrel_key] = unrel_btn
-		var _ce: int = unrel_btn.pressed.connect(_on_unrel_clicked.bind(unrel_key, btype, unrel_target, unrel_btn))
-		row.add_child(unrel_btn)
+	var bonds_arr: Array = raw_bonds if raw_bonds is Array else []
+	SocialPanelBuilder.rebuild_bonds_list(self, bonds_arr)
 
 func get_bond_count() -> int:
 	return _bonds.size()
@@ -375,11 +301,10 @@ func adapt_to_viewport(vp_size: Vector2) -> void:
 	_panel.offset_left = -12.0 - w
 	_panel.offset_top = 64.0
 	# Keep clear of bottom-right minimap popup at all viewport heights
-	var minimap_h: float = clampf(vp_size.y - 494.0, 150.0, 226.0)
+	var minimap_h: float = clampf(vp_size.y - 494.0, 188.0, 226.0)
 	var minimap_top: float = vp_size.y - (178.0 + minimap_h)
 	var safe_bottom: float = minf(308.0, maxf(160.0, minimap_top - 8.0))
 	_panel.offset_bottom = safe_bottom
-
 
 func set_modal_suppressed(suppressed: bool) -> void:
 	_modal_suppressed = suppressed

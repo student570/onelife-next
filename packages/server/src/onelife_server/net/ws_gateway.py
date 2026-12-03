@@ -4,68 +4,68 @@ from __future__ import annotations
 
 import itertools
 import math
-import socket
-import time
-from collections.abc import Awaitable, Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable
 
 import anyio
-import msgspec
 import structlog.contextvars
 import wsproto
 import wsproto.events
 from anyio.abc import SocketStream
-from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
-from onelife_schema import (
-    AuthLogin,
-    Ping,
-    Pong,
-    decode_client_msg,
-    encode_msg,
-    validate_client_msg_bounds,
-)
+from anyio.streams.memory import MemoryObjectReceiveStream
 from wsproto.connection import ConnectionState
 from wsproto.frame_protocol import CloseReason
-from wsproto.utilities import LocalProtocolError, RemoteProtocolError
 
-from onelife_server.net.ws_auth import LoginRateLimiter, handle_unauthenticated_login
+from onelife_server.net.ws_auth import LoginRateLimiter
+from onelife_server.net.ws_gateway_conn import (
+    _DEFAULT_IDLE_TIMEOUT_SEC as _DEFAULT_IDLE_TIMEOUT_SEC,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _DEFAULT_MAX_CONNECTIONS_PER_IP as _DEFAULT_MAX_CONNECTIONS_PER_IP,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _DEFAULT_MAX_FRAGMENTS_PER_MSG as _DEFAULT_MAX_FRAGMENTS_PER_MSG,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _DEFAULT_RATE_LIMIT_BURST as _DEFAULT_RATE_LIMIT_BURST,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _DEFAULT_RATE_LIMIT_PER_SEC as _DEFAULT_RATE_LIMIT_PER_SEC,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _DEFAULT_SEND_TIMEOUT_SEC as _DEFAULT_SEND_TIMEOUT_SEC,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _MAX_HANDSHAKE_BYTES as _MAX_HANDSHAKE_BYTES,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _REJECT_CONCURRENCY_LIMIT as _REJECT_CONCURRENCY_LIMIT,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _TINY_FRAGMENT_BYTES as _TINY_FRAGMENT_BYTES,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    _WS_CONN_ERRORS as _WS_CONN_ERRORS,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    WsSendFn as WsSendFn,
+)
+from onelife_server.net.ws_gateway_conn import (
+    _SessionSlot as _SessionSlot,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.net.ws_gateway_conn import (
+    enable_keepalive,
+    extract_peer_ip,
+    is_origin_allowed,
+    is_path_allowed,
+    perform_ws_upgrade,
+    reject_over_capacity,
+    run_writer_loop,
+    send_close_bounded,
+)
+from onelife_server.net.ws_gateway_frame import handle_client_payload, run_reader_loop
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import PersistenceWorker
 from onelife_server.world.tick_engine import TickBroadcast, TickEngine
-
-WsSendFn = Callable[[wsproto.events.Event], Awaitable[None]]
-
-_WS_CONN_ERRORS = (
-    RemoteProtocolError,
-    LocalProtocolError,
-    anyio.EndOfStream,
-    anyio.ClosedResourceError,
-    anyio.BrokenResourceError,
-    TimeoutError,
-    OSError,
-)
-
-_DEFAULT_MAX_CONNECTIONS_PER_IP: int = 16
-_DEFAULT_RATE_LIMIT_PER_SEC: float = 60.0
-_DEFAULT_RATE_LIMIT_BURST: float = 120.0
-_DEFAULT_MAX_FRAGMENTS_PER_MSG: int = 32
-_DEFAULT_IDLE_TIMEOUT_SEC: float = 60.0
-_DEFAULT_SEND_TIMEOUT_SEC: float = 5.0
-_REJECT_CONCURRENCY_LIMIT: int = 32
-_MAX_HANDSHAKE_BYTES: int = 16384
-
-
-@dataclass
-class _SessionSlot:
-    session_id: int
-    send_stream: MemoryObjectSendStream[bytes]
-    cancel_scope: anyio.CancelScope
-    peer_ip: str = ""
-    authenticated: bool = False
-    rate_tokens: float = _DEFAULT_RATE_LIMIT_BURST
-    rate_last_ts: float = 0.0
-    disconnect_deadline: float | None = None
-    closing: bool = False
 
 
 class WSGateway:
@@ -212,19 +212,11 @@ class WSGateway:
 
     @staticmethod
     def _extract_peer_ip(stream: SocketStream) -> str:
-        remote = stream.extra(anyio.abc.SocketAttribute.remote_address, None)  # noqa: S610
-        if isinstance(remote, (tuple, list)) and remote:
-            return str(remote[0])
-        return "unknown"
+        return extract_peer_ip(stream)
 
     @staticmethod
     def _enable_keepalive(stream: SocketStream) -> None:
-        raw_sock = stream.extra(anyio.abc.SocketAttribute.raw_socket, None)  # noqa: S610
-        if raw_sock is not None:
-            try:
-                raw_sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
-            except OSError:
-                pass
+        enable_keepalive(stream)
 
     async def _handle_connection(self, stream: SocketStream) -> None:
         session_id = next(self._session_counter)
@@ -299,6 +291,13 @@ class WSGateway:
                     session_id=session_id,
                     errors=[type(e).__name__ for e in eg.exceptions],
                 )
+            except* Exception as eg:
+                self._log.error(
+                    "ws_connection_unhandled_error",
+                    session_id=session_id,
+                    errors=[f"{type(e).__name__}: {e}" for e in eg.exceptions],
+                    exc_info=True,
+                )
             finally:
                 self._sessions.pop(session_id, None)
                 if ip_counted:
@@ -315,125 +314,27 @@ class WSGateway:
                     )
 
     async def _reject_over_capacity(self, stream: SocketStream, ws: wsproto.WSConnection) -> None:
-        try:
-            self._reject_limiter.acquire_nowait()
-        except anyio.WouldBlock:
-            return
-        try:
-            with anyio.move_on_after(1.0):
-                data = await stream.receive(4096)
-                if not data:
-                    return
-                ws.receive_data(data)
-                for ev in ws.events():
-                    if isinstance(ev, wsproto.events.Request):
-                        wire = ws.send(
-                            wsproto.events.RejectConnection(
-                                status_code=503,
-                                headers=[(b"content-type", b"text/plain")],
-                                has_body=True,
-                            )
-                        )
-                        wire += ws.send(
-                            wsproto.events.RejectData(data=b"server_full", body_finished=True)
-                        )
-                        await stream.send(wire)
-                        return
-        except _WS_CONN_ERRORS:
-            return
-        finally:
-            self._reject_limiter.release()
+        await reject_over_capacity(stream, ws, self._reject_limiter)
 
     def _is_origin_allowed(self, req: wsproto.events.Request) -> bool:
-        if not self._allowed_origins:
-            return True
-        origins = [
-            v.decode("latin-1").strip().lower()
-            for k, v in req.extra_headers
-            if k.lower() == b"origin"
-        ]
-        if len(origins) != 1:
-            return False
-        return bool(origins[0]) and origins[0] in self._allowed_origins
+        return is_origin_allowed(req, self._allowed_origins)
 
     def _is_path_allowed(self, req: wsproto.events.Request) -> bool:
-        target_path = req.target.split("?", 1)[0]
-        if not target_path.startswith("/"):
-            return False
-        if not self._allowed_paths:
-            return True
-        return target_path in self._allowed_paths
+        return is_path_allowed(req, self._allowed_paths)
 
     async def _perform_ws_upgrade(
         self,
         stream: SocketStream,
         ws: wsproto.WSConnection,
     ) -> bool:
-        try:
-            total_handshake_bytes = 0
-            with anyio.move_on_after(self._handshake_timeout_sec) as scope:
-                while True:
-                    data = await stream.receive(4096)
-                    if not data:
-                        return False
-                    total_handshake_bytes += len(data)
-                    if total_handshake_bytes > _MAX_HANDSHAKE_BYTES:
-                        self._log.warning(
-                            "ws_upgrade_headers_too_large",
-                            received_bytes=total_handshake_bytes,
-                        )
-                        return False
-                    ws.receive_data(data)
-                    for ev in ws.events():
-                        if isinstance(ev, wsproto.events.Request):
-                            if not self._is_path_allowed(ev):
-                                self._log.warning("ws_path_rejected", path=ev.target)
-                                wire = ws.send(
-                                    wsproto.events.RejectConnection(
-                                        status_code=404,
-                                        headers=[(b"content-type", b"text/plain")],
-                                        has_body=True,
-                                    )
-                                )
-                                wire += ws.send(
-                                    wsproto.events.RejectData(
-                                        data=b"path_not_allowed", body_finished=True
-                                    )
-                                )
-                                await stream.send(wire)
-                                return False
-                            if not self._is_origin_allowed(ev):
-                                self._log.warning("ws_origin_rejected")
-                                wire = ws.send(
-                                    wsproto.events.RejectConnection(
-                                        status_code=403,
-                                        headers=[(b"content-type", b"text/plain")],
-                                        has_body=True,
-                                    )
-                                )
-                                wire += ws.send(
-                                    wsproto.events.RejectData(
-                                        data=b"origin_not_allowed", body_finished=True
-                                    )
-                                )
-                                await stream.send(wire)
-                                return False
-                            wire = ws.send(wsproto.events.AcceptConnection())
-                            await stream.send(wire)
-                            return True
-            if scope.cancelled_caught:
-                self._log.info("ws_upgrade_timeout")
-        except (RemoteProtocolError, LocalProtocolError) as exc:
-            self._log.warning("ws_upgrade_protocol_error", error=str(exc))
-        except (
-            anyio.EndOfStream,
-            anyio.ClosedResourceError,
-            anyio.BrokenResourceError,
-            TimeoutError,
-            OSError,
-        ):
-            pass
-        return False
+        return await perform_ws_upgrade(
+            stream,
+            ws,
+            handshake_timeout_sec=self._handshake_timeout_sec,
+            allowed_paths=self._allowed_paths,
+            allowed_origins=self._allowed_origins,
+            log=self._log,
+        )
 
     async def _writer_loop(
         self,
@@ -441,22 +342,7 @@ class WSGateway:
         ws_send: WsSendFn,
         tg_cancel_scope: anyio.CancelScope,
     ) -> None:
-        try:
-            async with recv_stream:
-                async for payload in recv_stream:
-                    await ws_send(wsproto.events.Message(data=payload))
-            with anyio.move_on_after(1.0):
-                await ws_send(
-                    wsproto.events.CloseConnection(
-                        code=CloseReason.NORMAL_CLOSURE, reason="session_ended"
-                    )
-                )
-        except (RemoteProtocolError, LocalProtocolError) as exc:
-            self._log.warning("ws_writer_protocol_error", error=str(exc))
-        except (anyio.ClosedResourceError, anyio.BrokenResourceError, TimeoutError, OSError):
-            pass
-        finally:
-            tg_cancel_scope.cancel()
+        await run_writer_loop(recv_stream, ws_send, tg_cancel_scope, self._log)
 
     async def _reader_loop(
         self,
@@ -466,163 +352,23 @@ class WSGateway:
         ws_send: WsSendFn,
         tg_cancel_scope: anyio.CancelScope,
     ) -> None:
-        msg_buf = bytearray()
-        frag_count = 0
-        awaiting_pong = False
-        half_idle_sec = self._idle_timeout_sec / 2.0
-        now_start = anyio.current_time()
-        auth_deadline = now_start + self._handshake_timeout_sec
-        last_activity = now_start
-
-        try:
-            while True:
-                # Drain any already-buffered / pipelined WS events before awaiting more bytes
-                for ev in ws.events():
-                    if isinstance(ev, wsproto.events.Pong):
-                        if not self._consume_rate_token(slot):
-                            self._log.warning("ws_rate_limited", session_id=slot.session_id)
-                            await self._send_close_bounded(
-                                ws_send, CloseReason.POLICY_VIOLATION, "rate_limit_exceeded"
-                            )
-                            return
-                        if slot.authenticated:
-                            awaiting_pong = False
-                            last_activity = anyio.current_time()
-                    elif isinstance(ev, wsproto.events.Ping):
-                        if not self._consume_rate_token(slot):
-                            self._log.warning("ws_rate_limited", session_id=slot.session_id)
-                            await self._send_close_bounded(
-                                ws_send, CloseReason.POLICY_VIOLATION, "rate_limit_exceeded"
-                            )
-                            return
-                        if slot.authenticated:
-                            awaiting_pong = False
-                            last_activity = anyio.current_time()
-                            await ws_send(ev.response())
-                        else:
-                            with anyio.move_on_at(auth_deadline) as ping_scope:
-                                await ws_send(ev.response())
-                            if ping_scope.cancelled_caught:
-                                await self._send_close_bounded(
-                                    ws_send, CloseReason.POLICY_VIOLATION, "auth_timeout"
-                                )
-                                return
-                    elif isinstance(ev, wsproto.events.CloseConnection):
-                        with anyio.move_on_after(1.0):
-                            await ws_send(ev.response())
-                        return
-                    elif isinstance(ev, wsproto.events.TextMessage):
-                        await self._send_close_bounded(
-                            ws_send, CloseReason.UNSUPPORTED_DATA, "binary_msgpack_only"
-                        )
-                        return
-                    elif isinstance(ev, wsproto.events.BytesMessage):
-                        frag_count += 1
-                        if frag_count > self._max_fragments_per_msg:
-                            self._log.warning(
-                                "ws_too_many_fragments",
-                                session_id=slot.session_id,
-                                frag_count=frag_count,
-                            )
-                            await self._send_close_bounded(
-                                ws_send, CloseReason.POLICY_VIOLATION, "too_many_fragments"
-                            )
-                            return
-                        if len(msg_buf) + len(ev.data) > self._max_ws_message_bytes:
-                            self._log.warning(
-                                "ws_message_too_large",
-                                session_id=slot.session_id,
-                                accumulated_bytes=len(msg_buf) + len(ev.data),
-                            )
-                            await self._send_close_bounded(
-                                ws_send,
-                                CloseReason.MESSAGE_TOO_BIG,
-                                f"message_exceeds_{self._max_ws_message_bytes}_bytes",
-                            )
-                            return
-                        msg_buf.extend(ev.data)
-                        if ev.message_finished:
-                            payload = bytes(msg_buf)
-                            msg_buf.clear()
-                            frag_count = 0
-                            if not self._consume_rate_token(slot):
-                                self._log.warning("ws_rate_limited", session_id=slot.session_id)
-                                await self._send_close_bounded(
-                                    ws_send, CloseReason.POLICY_VIOLATION, "rate_limit_exceeded"
-                                )
-                                return
-                            if not slot.authenticated:
-                                keep_open = False
-                                with anyio.move_on_at(auth_deadline) as handle_scope:
-                                    keep_open = await self._handle_payload(payload, slot, ws_send)
-                                if handle_scope.cancelled_caught:
-                                    self._log.info("ws_auth_timeout", session_id=slot.session_id)
-                                    await self._send_close_bounded(
-                                        ws_send, CloseReason.POLICY_VIOLATION, "auth_timeout"
-                                    )
-                                    return
-                                if keep_open and slot.authenticated:
-                                    awaiting_pong = False
-                                    last_activity = anyio.current_time()
-                            else:
-                                awaiting_pong = False
-                                last_activity = anyio.current_time()
-                                keep_open = await self._handle_payload(payload, slot, ws_send)
-                            if not keep_open:
-                                return
-
-                chunk = b""
-                if not slot.authenticated:
-                    with anyio.move_on_at(auth_deadline) as auth_scope:
-                        chunk = await stream.receive(8192)
-                    if auth_scope.cancelled_caught:
-                        self._log.info("ws_auth_timeout", session_id=slot.session_id)
-                        await self._send_close_bounded(
-                            ws_send, CloseReason.POLICY_VIOLATION, "auth_timeout"
-                        )
-                        return
-                else:
-                    idle_deadline = last_activity + (
-                        self._idle_timeout_sec if awaiting_pong else half_idle_sec
-                    )
-                    with anyio.move_on_at(idle_deadline) as idle_scope:
-                        chunk = await stream.receive(8192)
-                    if idle_scope.cancelled_caught:
-                        if not awaiting_pong:
-                            awaiting_pong = True
-                            await ws_send(wsproto.events.Ping(payload=b"keepalive"))
-                            continue
-                        self._log.info(
-                            "ws_idle_timeout",
-                            session_id=slot.session_id,
-                            peer_ip=slot.peer_ip,
-                        )
-                        await self._send_close_bounded(
-                            ws_send, CloseReason.GOING_AWAY, "idle_timeout"
-                        )
-                        return
-
-                if not chunk:
-                    return
-                ws.receive_data(chunk)
-        except (RemoteProtocolError, LocalProtocolError) as exc:
-            self._log.warning(
-                "ws_reader_protocol_error", session_id=slot.session_id, error=str(exc)
-            )
-        except (
-            anyio.EndOfStream,
-            anyio.ClosedResourceError,
-            anyio.BrokenResourceError,
-            TimeoutError,
-            OSError,
-        ):
-            pass
-        finally:
-            tg_cancel_scope.cancel()
+        await run_reader_loop(
+            stream=stream,
+            ws=ws,
+            slot=slot,
+            ws_send=ws_send,
+            tg_cancel_scope=tg_cancel_scope,
+            idle_timeout_sec=self._idle_timeout_sec,
+            handshake_timeout_sec=self._handshake_timeout_sec,
+            max_fragments_per_msg=self._max_fragments_per_msg,
+            max_ws_message_bytes=self._max_ws_message_bytes,
+            consume_rate_token=self._consume_rate_token,
+            handle_payload=self._handle_payload,
+            log=self._log,
+        )
 
     async def _send_close_bounded(self, ws_send: WsSendFn, code: CloseReason, reason: str) -> None:
-        with anyio.move_on_after(1.0):
-            await ws_send(wsproto.events.CloseConnection(code=code, reason=reason))
+        await send_close_bounded(ws_send, code, reason)
 
     async def _handle_payload(
         self,
@@ -630,88 +376,14 @@ class WSGateway:
         slot: _SessionSlot,
         ws_send: WsSendFn,
     ) -> bool:
-        if slot.closing:
-            return True
-        try:
-            msg = decode_client_msg(payload)
-        except (msgspec.DecodeError, ValueError) as exc:
-            self._log.warning("invalid_client_payload", session_id=slot.session_id, error=str(exc))
-            await self._send_close_bounded(
-                ws_send, CloseReason.INVALID_FRAME_PAYLOAD_DATA, "invalid_msgpack"
-            )
-            return False
-
-        if slot.authenticated and isinstance(msg, AuthLogin):
-            self._log.warning("duplicate_auth_login", session_id=slot.session_id)
-            await self._send_close_bounded(
-                ws_send, CloseReason.POLICY_VIOLATION, "already_authenticated"
-            )
-            return False
-
-        try:
-            validate_client_msg_bounds(msg)
-        except ValueError as exc:
-            self._log.warning("invalid_client_payload", session_id=slot.session_id, error=str(exc))
-            await self._send_close_bounded(
-                ws_send, CloseReason.INVALID_FRAME_PAYLOAD_DATA, "invalid_msgpack"
-            )
-            return False
-
-        if not slot.authenticated:
-            ok = await handle_unauthenticated_login(
-                msg=msg,
-                session_id=slot.session_id,
-                send_stream=slot.send_stream,
-                ws_send=ws_send,
-                send_close_bounded=self._send_close_bounded,
-                expected_protocol_version=self._expected_protocol_version,
-                expected_data_version=self._expected_data_version,
-                persistence=self._persistence,
-                tick_engine=self._tick_engine,
-                peer_ip=slot.peer_ip,
-                rate_limiter=self._login_rate_limiter,
-            )
-            if ok:
-                slot.authenticated = True
-            return ok
-
-        if isinstance(msg, Ping):
-            try:
-                with anyio.fail_after(1.0):
-                    await slot.send_stream.send(
-                        encode_msg(
-                            Pong(
-                                client_ts_ms=msg.client_ts_ms,
-                                server_ts_ms=int(time.time() * 1000),
-                            )
-                        )
-                    )
-            except (TimeoutError, anyio.ClosedResourceError, anyio.BrokenResourceError):
-                return False
-            return True
-
-        # Admission Control before accepting state-mutating commands that emit append events
-        from onelife_schema import PlayerMove, SayChat
-
-        is_state_mutating_say = False
-        if isinstance(msg, SayChat):
-            s_txt = msg.text.strip()
-            s_up = s_txt.upper()
-            is_state_mutating_say = bool(s_txt) and (
-                s_txt.startswith("/")
-                or s_up.startswith("I AM")
-                or s_up.startswith("YOU ARE")
-                or s_up.startswith("CURSE")
-                or s_up.startswith("FORGIVE")
-            )
-        bp_exempt = isinstance(msg, PlayerMove) or (
-            isinstance(msg, SayChat) and not is_state_mutating_say
+        return await handle_client_payload(
+            payload=payload,
+            slot=slot,
+            ws_send=ws_send,
+            expected_protocol_version=self._expected_protocol_version,
+            expected_data_version=self._expected_data_version,
+            persistence=self._persistence,
+            tick_engine=self._tick_engine,
+            login_rate_limiter=self._login_rate_limiter,
+            log=self._log,
         )
-        if not bp_exempt and not self._persistence.can_accept_event():
-            await self._send_close_bounded(
-                ws_send, CloseReason.TRY_AGAIN_LATER, "persistence_backpressure"
-            )
-            return False
-
-        self._tick_engine.enqueue_command(slot.session_id, msg)
-        return True

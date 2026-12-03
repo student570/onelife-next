@@ -26,7 +26,7 @@ func _init() -> void:
 	offset_top = -130.0
 	offset_bottom = 130.0
 	visible = false
-	add_theme_stylebox_override("panel", UiTheme.make_panel_style())
+	add_theme_stylebox_override("panel", UiTheme.make_card_style())
 
 	var vbox: VBoxContainer = VBoxContainer.new()
 	add_child(vbox)
@@ -105,8 +105,15 @@ func toggle_panel() -> void:
 	elif visible:
 		set_panel_visible(false)
 
+func _normalize_cmd(raw: String) -> String:
+	var cmd: String = raw.replace("\t", " ").replace("\n", " ").replace("\r", " ").strip_edges()
+	if cmd.begins_with("／"):
+		cmd = "/" + cmd.substr(1)
+	return cmd
+
 func _is_dangerous_cmd(cmd: String) -> bool:
-	var parts: PackedStringArray = cmd.split(" ", false)
+	var norm: String = _normalize_cmd(cmd)
+	var parts: PackedStringArray = norm.split(" ", false)
 	if parts.is_empty():
 		return false
 	return DANGEROUS_CMDS.has(parts[0].to_lower())
@@ -130,7 +137,7 @@ func _on_submit(raw: String) -> void:
 			_input.text = ""
 			_input.release_focus()
 		return
-	var cmd: String = raw.strip_edges()
+	var cmd: String = _normalize_cmd(raw)
 	if cmd == "":
 		_pending_confirm_cmd = ""
 		_draft_text = ""
@@ -143,6 +150,7 @@ func _on_submit(raw: String) -> void:
 			_append_log_line("[警告] 高危命令，请再次回车确认执行: %s" % cmd, UiTheme.COLOR_AMBER)
 			_input.text = cmd
 			_input.caret_column = cmd.length()
+			_input.grab_focus()
 			return
 		_pending_confirm_cmd = ""
 	else:

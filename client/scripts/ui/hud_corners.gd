@@ -152,18 +152,25 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._bc_v.anchor_right = 0.5
 	hud._bc_v.anchor_top = 1.0
 	hud._bc_v.anchor_bottom = 1.0
-	hud._bc_v.offset_left = -220.0
-	hud._bc_v.offset_right = 220.0
+	hud._bc_v.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	hud._bc_v.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	hud._bc_v.add_theme_constant_override("separation", 0)
+	hud._bc_v.offset_left = -150.0
+	hud._bc_v.offset_right = 150.0
 	hud._bc_v.offset_top = -40.0
 	hud._bc_v.offset_bottom = -6.0
 	hud._bc_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(hud._bc_v)
-	hud._tooltip_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 14)
+	hud._tooltip_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 13)
 	hud._tooltip_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud._tooltip_lbl.clip_text = true
+	hud._tooltip_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	hud._tooltip_lbl.visible = false
 	hud._bc_v.add_child(hud._tooltip_lbl)
-	hud._last_ate_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 12)
+	hud._last_ate_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 11)
 	hud._last_ate_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud._last_ate_lbl.clip_text = true
+	hud._last_ate_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	hud._last_ate_lbl.visible = false
 	hud._bc_v.add_child(hud._last_ate_lbl)
 
@@ -192,8 +199,8 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._hint_panel.anchor_right = 0.5
 	hud._hint_panel.offset_left = -260.0
 	hud._hint_panel.offset_right = 260.0
-	hud._hint_panel.offset_top = 92.0
-	hud._hint_panel.offset_bottom = 124.0
+	hud._hint_panel.offset_top = 116.0
+	hud._hint_panel.offset_bottom = 150.0
 	hud._hint_panel.visible = false
 	hud._hint_panel.add_theme_stylebox_override(
 		"panel", UiTheme.make_card_style(UiTheme.COLOR_WALNUT_SOFT, UiTheme.COLOR_AMBER, 1, 6, 4)

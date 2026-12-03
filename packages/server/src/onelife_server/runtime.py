@@ -65,6 +65,7 @@ class ServerRuntime:
         account_store = AccountStore(
             tsv_path=self._config.accounts_tsv_path,
             require_local_auth=self._config.require_local_auth,
+            hash_keys=True,
         )
         persisted_chunks = await anyio.to_thread.run_sync(self._persistence.start)
         primary_exc: BaseException | None = None
@@ -84,7 +85,11 @@ class ServerRuntime:
                 host=self._config.ws_host,
                 port=self._config.ws_port,
                 expected_protocol_version=self._config.expected_protocol_version,
-                expected_data_version=self._config.expected_data_version,
+                expected_data_version=(
+                    self._config.expected_data_version
+                    if self._config.expected_data_version is not None
+                    else self._world_bundle.data_version
+                ),
                 max_connections=self._config.max_connections,
                 handshake_timeout_sec=self._config.handshake_timeout_sec,
                 max_ws_message_bytes=self._config.max_ws_message_bytes,

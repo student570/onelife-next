@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import subprocess
 import sys
 import time
@@ -280,7 +279,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     results: list[dict[str, object]] = []
-    env = dict(os.environ)
     for sc in (1, 2, 3, 4):
         try:
             proc = subprocess.run(  # noqa: S603
@@ -297,7 +295,6 @@ def main(argv: list[str] | None = None) -> int:
                 capture_output=True,
                 text=True,
                 timeout=_SCENARIO_TIMEOUT_SEC,
-                env=env,
             )
         except subprocess.TimeoutExpired:
             print(

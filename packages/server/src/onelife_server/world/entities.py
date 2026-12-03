@@ -80,6 +80,7 @@ class PlayerEntity:
     cursed: bool = False
     bleeding_until_ms: int = 0
     bleed_lethal_at_ms: int = 0
+    last_attacker_entity_id: int = 0
     fever_until_ms: int = 0
     fever_object_id: int = 0
     hazard_immune_until_ms: int = 0
@@ -164,6 +165,7 @@ class PlayerEntity:
             held_contained_sub_ids=self.held_contained_sub_ids,
             fever=has_fever,
             leader_entity_id=self.leader_entity_id,
+            mounted_contained_sub_ids=self.mounted_contained_sub_ids,
         )
 
 

@@ -158,7 +158,7 @@ func _init() -> void:
 	foot_row.add_theme_constant_override("separation", 8)
 	vbox.add_child(foot_row)
 
-	var sbtn: Button = UiTheme.make_button("游戏设置 (Settings)")
+	var sbtn: Button = UiTheme.make_button("游戏设置")
 	sbtn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ce = sbtn.pressed.connect(func() -> void: settings_requested.emit())
 	foot_row.add_child(sbtn)

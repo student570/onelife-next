@@ -12,7 +12,7 @@ const DEBUG_REFRESH_INTERVAL: float = 0.25
 const HINTS: Array[String] = [
 	"提示 1/5: 左键点击地面行走，左键物体拾取/使用，右键容器存取/骑乘。",
 	"提示 2/5: 靠近火堆或室内墙体可保暖；吃不同食物可积累美食加成(+Yum)。",
-	"提示 3/5: 18岁觉醒灵魂后可用 I AM <名字> 自命名，母亲可用 YOU ARE <名字> 给子女取名。",
+	"提示 3/5: 夏娃 14 岁或满 18 岁觉醒灵魂可用 I AM <名字> 自命名，母亲可用 YOU ARE <名字> 给子女取名。",
 	"提示 4/5: 按 [T] 查询全量合成配方，按 [R] 打开社交羁绊，按 [H] 查快捷键，按 [Tab] 翻页提示。",
 	"提示 5/5: 常用命令 /fps /ping /net /die /kin /fam /leader /nochat /yeschat /write /read。",
 ]
@@ -79,6 +79,7 @@ var _admin_btn: Button = null
 
 var _game_ui_active: bool = false
 var _reopen_login_after_settings: bool = false
+var _reopen_update_after_settings: bool = false
 var _hint_idx: int = 0
 var _show_fps: bool = false
 var _show_ping: bool = false
@@ -132,10 +133,16 @@ func adapt_layout_to_viewport(vp_size: Vector2) -> void:
 		compass_widget.adapt_to_viewport(vp_size)
 	if social_panel != null:
 		social_panel.adapt_to_viewport(vp_size)
+	if chat_panel != null:
+		chat_panel.adapt_to_viewport(vp_size)
+	if recipe_panel != null:
+		recipe_panel.adapt_to_viewport(vp_size)
+	if settings_page != null:
+		settings_page.adapt_to_viewport(vp_size)
 	if _bc_v != null:
 		if vp_size.x < 1100.0:
-			_bc_v.offset_top = -108.0
-			_bc_v.offset_bottom = -74.0
+			_bc_v.offset_top = -208.0
+			_bc_v.offset_bottom = -174.0
 		else:
 			_bc_v.offset_top = -40.0
 			_bc_v.offset_bottom = -6.0
@@ -199,20 +206,10 @@ func _on_debug_flags_changed(show_fps: bool, show_ping: bool, show_net: bool) ->
 	refresh_debug_overlay(true)
 
 func _update_modal_backdrop() -> void:
-	var blocking: bool = is_blocking_modal_open()
-	if social_panel != null:
-		social_panel.set_modal_suppressed(blocking)
-	if _modal_backdrop != null:
-		_modal_backdrop.visible = blocking
+	HudModalCoordinator.update_modal_backdrop(self)
 
 func is_blocking_modal_open() -> bool:
-	return (
-		(_login_box != null and _login_box.visible) or (settings_page != null and settings_page.visible)
-		or (recipe_panel != null and recipe_panel.visible) or (social_panel != null and social_panel.is_panel_visible())
-		or (admin_panel != null and admin_panel.visible) or (keybinds_modal != null and keybinds_modal.visible)
-		or (death_modal != null and death_modal.is_modal_open()) or (reconnect_modal != null and reconnect_modal.is_modal_open())
-		or (update_modal != null and update_modal.is_modal_open())
-	)
+	return HudModalCoordinator.is_blocking_modal_open(self)
 
 func is_modal_open() -> bool:
 	return is_blocking_modal_open()
@@ -221,37 +218,7 @@ func get_summary_text() -> String:
 	return death_modal.get_summary_text() if death_modal != null else ""
 
 func close_active_secondary_modal() -> bool:
-	if update_modal != null and update_modal.is_modal_open():
-		update_modal._on_later_pressed()
-		_update_modal_backdrop()
-		return true
-	if reconnect_modal != null and reconnect_modal.is_modal_open():
-		reconnect_modal.cancel_to_login()
-		_update_modal_backdrop()
-		return true
-	if settings_page.visible:
-		settings_page.close_panel()
-		return true
-	if recipe_panel.visible:
-		recipe_panel.set_panel_visible(false)
-		_update_modal_backdrop()
-		return true
-	if social_panel.is_panel_visible():
-		social_panel.set_panel_visible(false)
-		_update_modal_backdrop()
-		return true
-	if admin_panel.visible:
-		admin_panel.set_panel_visible(false)
-		_update_modal_backdrop()
-		return true
-	if keybinds_modal.visible:
-		keybinds_modal.set_panel_visible(false)
-		_update_modal_backdrop()
-		return true
-	if compass_widget.is_minimap_open():
-		compass_widget.close_minimap()
-		return true
-	return false
+	return HudModalCoordinator.close_active_secondary_modal(self)
 
 func _release_all_text_focus() -> void:
 	login_screen.release_inputs_focus()
@@ -259,51 +226,38 @@ func _release_all_text_focus() -> void:
 	if vp != null:
 		vp.gui_release_focus()
 
-func open_settings_modal() -> void:
-	if death_modal.is_modal_open():
-		return
+func is_update_modal_pending_reopen() -> bool:
+	return _reopen_update_after_settings
+
+func show_update_plan(plan: Dictionary) -> void:
+	_reopen_update_after_settings = false
 	_release_all_text_focus()
-	_close_non_settings_panels("")
-	if _login_box.visible:
-		_login_box.visible = false
-		_reopen_login_after_settings = true
-	else:
-		_reopen_login_after_settings = false
-	settings_page.open_panel(_local_entity_id > 0, _show_fps, _show_ping, _show_net)
+	if chat_panel != null:
+		chat_panel.unfocus_input()
+	if update_modal != null:
+		update_modal.show_update_plan(plan)
 	_update_modal_backdrop()
+
+func show_outdated_fallback(reason: String) -> void:
+	_reopen_update_after_settings = false
+	_release_all_text_focus()
+	if chat_panel != null:
+		chat_panel.unfocus_input()
+	if update_modal != null:
+		update_modal.show_outdated_fallback(reason)
+	_update_modal_backdrop()
+
+func open_settings_modal(from_update_modal: bool = false) -> void:
+	HudModalCoordinator.open_settings_modal(self, from_update_modal)
 
 func _on_settings_closed() -> void:
-	if _reopen_login_after_settings and _local_entity_id <= 0:
-		_login_box.visible = true
-	_reopen_login_after_settings = false
-	_update_modal_backdrop()
+	HudModalCoordinator.on_settings_closed(self)
 
 func _close_non_settings_panels(except_kind: String) -> void:
-	if except_kind != "recipe" and recipe_panel.visible:
-		recipe_panel.set_panel_visible(false)
-	if except_kind != "social" and social_panel.is_panel_visible():
-		social_panel.set_panel_visible(false)
-	if except_kind != "admin" and admin_panel.visible:
-		admin_panel.set_panel_visible(false)
-	if except_kind != "keybinds" and keybinds_modal.visible:
-		keybinds_modal.set_panel_visible(false)
+	HudModalCoordinator.close_non_settings_panels(self, except_kind)
 
 func toggle_exclusive_panel(panel_kind: String) -> void:
-	if death_modal.is_modal_open():
-		return
-	_release_all_text_focus()
-	if settings_page.visible:
-		settings_page.close_panel(true)
-	_close_non_settings_panels(panel_kind)
-	if panel_kind == "recipe":
-		recipe_panel.toggle_panel()
-	elif panel_kind == "social":
-		social_panel.toggle_panel()
-	elif panel_kind == "admin":
-		admin_panel.toggle_panel()
-	elif panel_kind == "keybinds":
-		keybinds_modal.toggle_panel()
-	_update_modal_backdrop()
+	HudModalCoordinator.toggle_exclusive_panel(self, panel_kind)
 
 func get_lineage_eve_id() -> int:
 	return _lineage_eve_id
@@ -373,7 +327,7 @@ func refresh_debug_overlay(force: bool = false) -> void:
 	HudStatsBinder.refresh_debug(self, force)
 
 func cycle_hint(dir: int) -> void:
-	if ClientSettings.get_int("tutorialEnabled", 1) == 0:
+	if not _game_ui_active or ClientSettings.get_int("hideGameUI", 0) == 1 or ClientSettings.get_int("tutorialEnabled", 1) == 0:
 		if _hint_panel != null:
 			_hint_panel.visible = false
 		return
@@ -414,24 +368,7 @@ func reset_session_panels() -> void:
 	HudStatsBinder.reset_session(self)
 
 func show_death_modal(msg: Dictionary) -> void:
-	_release_all_text_focus()
-	_login_box.visible = false
-	chat_panel.unfocus_input()
-	chat_panel.visible = false
-	social_panel.reset()
-	recipe_panel.reset()
-	keybinds_modal.reset()
-	reconnect_modal.reset()
-	admin_panel.set_admin_enabled(false)
-	if settings_page.visible:
-		settings_page.close_panel(true)
-	_reopen_login_after_settings = false
-	_hint_panel.visible = false
-	_vog_banner.visible = false
-	for btn: Button in [_social_btn, _recipe_btn, _help_btn, _admin_btn]:
-		btn.visible = false
-	death_modal.show_death(msg)
-	_update_modal_backdrop()
+	HudModalCoordinator.show_death_modal(self, msg)
 
 func show_reconnect_modal(reason: String = "", can_reconnect: bool = true) -> void:
 	if death_modal.is_modal_open():
@@ -450,6 +387,8 @@ func show_login_panel(reason: String = "") -> void:
 	if reason != "":
 		set_status(reason)
 		set_login_feedback(reason, "失败" in reason or "错误" in reason or "拒绝" in reason or "断开" in reason)
+	else:
+		set_login_feedback("", false)
 	_update_modal_backdrop()
 
 func set_status(txt: String) -> void:

@@ -165,6 +165,19 @@ func unfocus_input() -> void:
 	if _input != null:
 		_input.release_focus()
 
+func adapt_to_viewport(vp_size: Vector2) -> void:
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return
+	offset_left = 12.0
+	if vp_size.x < 1100.0:
+		offset_top = -356.0
+		offset_bottom = -176.0
+		offset_right = minf(360.0, vp_size.x * 0.36)
+	else:
+		offset_top = -308.0
+		offset_bottom = -108.0
+		offset_right = 400.0
+
 func clear_log() -> void:
 	_messages.clear()
 	_history.clear()

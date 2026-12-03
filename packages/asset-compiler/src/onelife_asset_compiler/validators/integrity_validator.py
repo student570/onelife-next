@@ -315,6 +315,8 @@ def validate_assets(
             ("target", rule.target),
             ("new_actor", rule.new_actor),
             ("new_target", rule.new_target),
+            ("new_actor_no_change", rule.new_actor_no_change),
+            ("new_target_no_change", rule.new_target_no_change),
         ):
             if ref_id > 0 and ref_id not in expanded_objects and ref_id not in categories:
                 fatal.append(f"Transition ({rule.actor}, {rule.target}) {role}={ref_id} not found")

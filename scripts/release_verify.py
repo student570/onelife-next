@@ -24,7 +24,17 @@ PRESET_PLATFORMS: dict[str, str] = {
     "Linux/X11": "Linux",
     "Windows Desktop": "Windows Desktop",
 }
-REQUIRED_INCLUDES: tuple[str, ...] = ("*.msgpack", "*.png", "*.wav", "*.ogg")
+REQUIRED_INCLUDES: tuple[str, ...] = (
+    "*.msgpack",
+    "*.png",
+    "*.wav",
+    "*.ogg",
+    "*.ttc",
+    "*.ttf",
+    "*.otf",
+    "assets/client_endpoint.txt",
+    "assets/client_config.json",
+)
 REQUIRED_EXCLUDES: tuple[str, ...] = (
     "addons/onelife_tools/*",
     "tests/*",
@@ -57,6 +67,7 @@ class AssetSummary:
     ground_texture_count: int
     sound_count: int
     base_object_count: int
+    music_count: int = 0
 
 
 def _parse_filter_tokens(raw: str) -> set[str]:
@@ -234,6 +245,54 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
             s_path = _resolve_safe_asset_path(assets_root, meta.rel_path, "sound")
             if not s_path.is_file():
                 raise FileNotFoundError(f"Missing sound file: {s_path}")
+    for track_name, rel in cat.music.items():
+        if not rel:
+            raise ValueError(f"Music track {track_name!r} has empty rel_path")
+        m_path = _resolve_safe_asset_path(assets_root, rel, "music")
+        if not m_path.is_file():
+            raise FileNotFoundError(f"Missing music file for {track_name!r}: {m_path}")
+
+    if cat.base_objects:
+        cjk_obj_count = sum(
+            1
+            for oid in cat.base_objects
+            if any("\u4e00" <= ch <= "\u9fff" for ch in cat.i18n.objects_chinese.get(oid, ""))
+        )
+        cjk_ratio = cjk_obj_count / len(cat.base_objects)
+        if cjk_ratio < 0.90:
+            raise ValueError(
+                f"Chinese i18n CJK coverage too low for base_objects: "
+                f"{cjk_obj_count}/{len(cat.base_objects)} ({cjk_ratio:.1%} < 90.0%)"
+            )
+    if cat.i18n.chinese_ui:
+        cjk_ui_count = sum(
+            1
+            for text in cat.i18n.chinese_ui.values()
+            if any("\u4e00" <= ch <= "\u9fff" for ch in text)
+        )
+        if cjk_ui_count == 0:
+            raise ValueError("client_catalog.msgpack chinese_ui contains no CJK characters")
+
+    i18n_dir = assets_root / "i18n"
+    if i18n_dir.exists():
+        resolved_i18n = _resolve_safe_asset_path(assets_root, "i18n", "i18n_dir")
+        if not resolved_i18n.is_dir():
+            raise ValueError(f"i18n asset entry is not a directory: {resolved_i18n}")
+        i18n_files = [p for p in sorted(resolved_i18n.rglob("*")) if p.is_file()]
+        if not i18n_files:
+            raise ValueError(f"i18n directory has no files: {resolved_i18n}")
+        has_cjk_file = False
+        for i18n_file in i18n_files:
+            _resolve_safe_asset_path(
+                assets_root, i18n_file.relative_to(assets_root).as_posix(), "i18n_asset"
+            )
+            content = i18n_file.read_text(encoding="utf-8")
+            if any("\u4e00" <= ch <= "\u9fff" for ch in content):
+                has_cjk_file = True
+        if not has_cjk_file:
+            raise ValueError(
+                f"assets/i18n files contain no Chinese CJK characters: {resolved_i18n}"
+            )
 
     ui_dir = assets_root / "ui"
     if ui_dir.exists():
@@ -262,6 +321,7 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
         ground_texture_count=len(cat.ground_textures),
         sound_count=len(cat.sounds),
         base_object_count=len(cat.base_objects),
+        music_count=len(cat.music),
     )
 
 
@@ -325,6 +385,14 @@ def verify_pck_contents(pck_path: Path) -> list[str]:
             raise ValueError(
                 f"PCK {pck_path} includes assets/ui/ but is missing font files "
                 "under assets/ui/fonts/"
+            )
+    if any(p.startswith("assets/audio/music/") for p in paths):
+        if not any(
+            p.startswith("assets/audio/music/") and p.lower().endswith((".ogg", ".wav"))
+            for p in paths
+        ):
+            raise ValueError(
+                f"PCK {pck_path} includes assets/audio/music/ but is missing .ogg/.wav music files"
             )
 
     for p in paths:

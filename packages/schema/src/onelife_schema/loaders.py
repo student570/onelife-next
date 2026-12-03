@@ -19,6 +19,7 @@ from onelife_schema.bundles import (
     ClientAnimationsBundle,
     ClientCatalogBundle,
     ServerWorldBundle,
+    validate_client_base_object_consistency,
 )
 from onelife_schema.inheritance import resolve_all_client_objects
 from onelife_schema.version import (
@@ -164,6 +165,10 @@ def decode_client_catalog(
         raise BundleCorruptError(f"{artifact_name}: invalid bundle payload ({exc})") from exc
 
     try:
+        for oid, base_obj in bundle.base_objects.items():
+            if base_obj.id != oid:
+                raise ValueError(f"{artifact_name}: base_objects[{oid}].id={base_obj.id} mismatch")
+            validate_client_base_object_consistency(base_obj)
         for page_idx, page_path in enumerate(bundle.atlas_pages):
             validate_safe_rel_path(page_path, f"{artifact_name}.atlas_pages[{page_idx}]")
         for ground_key, tex_path in bundle.ground_textures.items():

@@ -1,0 +1,315 @@
+class_name WorldViewChunks
+extends RefCounted
+## Chunk delta ingestion, far-chunk culling, hydration budget, and view pool draining for WorldView.
+
+
+static func free_pooled_views(wv: WorldView, in_exit_tree: bool = false) -> void:
+	for pv: LayeredObjectView in wv._view_pool:
+		if is_instance_valid(pv):
+			if pv.get_parent() == null:
+				pv.free()
+			elif not in_exit_tree:
+				pv.queue_free()
+	wv._view_pool.clear()
+	for rv: LayeredObjectView in wv._pending_recycle_views:
+		if is_instance_valid(rv):
+			if rv.get_parent() == null:
+				rv.free()
+			elif not in_exit_tree:
+				rv.queue_free()
+	wv._pending_recycle_views.clear()
+	for cn: Node in wv._pending_cull_queue:
+		if is_instance_valid(cn):
+			if cn.get_parent() == null:
+				cn.free()
+			elif not in_exit_tree:
+				cn.queue_free()
+	wv._pending_cull_queue.clear()
+
+
+static func clear_world(wv: WorldView) -> void:
+	wv._ground_renderer.clear()
+	for fn_v: Variant in wv._floor_nodes.values():
+		if fn_v is Node:
+			var n: Node = fn_v
+			if is_instance_valid(n):
+				n.queue_free()
+	for sp_v: Variant in wv._tile_nodes.values():
+		if sp_v is Node:
+			var n: Node = sp_v
+			if is_instance_valid(n):
+				n.queue_free()
+	for en_v: Variant in wv._entity_nodes.values():
+		if en_v is Node:
+			var n: Node = en_v
+			if is_instance_valid(n):
+				n.queue_free()
+	free_pooled_views(wv, false)
+	wv._floor_nodes.clear()
+	wv._tiles.clear()
+	wv._tile_nodes.clear()
+	wv._tile_contained_cache.clear()
+	wv._chunk_tile_coords.clear()
+	wv._chunk_floor_coords.clear()
+	wv._hydrated_chunks.clear()
+	wv._chunk_syncing_chunks.clear()
+	wv._loaded_chunk_biomes.clear()
+	wv._animated_tile_keys.clear()
+	wv._moving_tiles.clear()
+	wv._entities.clear()
+	wv._entity_nodes.clear()
+	wv._entity_last_tile.clear()
+	wv._has_initial_entities = false
+	wv._hydration_queue.clear()
+	wv._has_cull_chunk = false
+	wv._has_hover_tile = false
+	wv._local_visual_queue.clear()
+	wv._carried_eids_buf.clear()
+	wv._finished_moving_tiles_buf.clear()
+	wv._stale_animated_tiles_buf.clear()
+	wv.local_entity_id = 0
+	wv._vog_enabled = false
+	wv._vog_pos = Vector2.ZERO
+	wv._camera_paused = false
+	wv._target_zoom = 1.0
+	if wv._camera != null and is_instance_valid(wv._camera):
+		wv._camera.position = Vector2.ZERO
+		wv._camera.zoom = Vector2.ONE
+		wv._camera.reset_smoothing()
+	wv._queue_hover_redraw()
+
+
+static func drain_cull_queue(wv: WorldView) -> void:
+	if wv._pending_cull_queue.is_empty():
+		return
+	var processed: int = 0
+	while not wv._pending_cull_queue.is_empty() and processed < WorldView.MAX_CULL_NODES_PER_FRAME:
+		var node: Node = wv._pending_cull_queue.pop_back()
+		processed += 1
+		if node == null or not is_instance_valid(node):
+			continue
+		if node is LayeredObjectView:
+			var lv: LayeredObjectView = node
+			wv._release_object_view(lv)
+		else:
+			if node.get_parent() != null:
+				node.get_parent().remove_child(node)
+			node.queue_free()
+
+
+static func drain_recycle_queue(wv: WorldView) -> void:
+	if wv._pending_recycle_views.is_empty():
+		return
+	var start_usec: int = Time.get_ticks_usec()
+	var processed: int = 0
+	while not wv._pending_recycle_views.is_empty():
+		var rv: LayeredObjectView = wv._pending_recycle_views.pop_back()
+		wv._release_object_view(rv)
+		processed += 1
+		if processed >= 8 and (Time.get_ticks_usec() - start_usec) >= WorldView.RECYCLE_BUDGET_USEC:
+			break
+
+
+static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
+	wv._ensure_layers()
+	var has_chunk_key: bool = msg.has("chunk_x") and msg.has("chunk_y")
+	var chunk_key: Vector2i = Vector2i(int(msg.get("chunk_x", 0)), int(msg.get("chunk_y", 0)))
+
+	if has_chunk_key:
+		var quads: Array = wv._to_arr(msg.get("biome_quads", []))
+		var biome_grid_raw: Variant = msg.get("biome_grid", null)
+		var updated_biomes: bool = wv._ground_renderer.update_chunk(chunk_key, biome_grid_raw, quads, wv.asset_loader)
+		if updated_biomes:
+			var biome_bytes: PackedByteArray = wv._ground_renderer.get_chunk_biome_bytes(chunk_key)
+			if not biome_bytes.is_empty():
+				wv.chunk_biome_bytes_updated.emit(chunk_key.x, chunk_key.y, biome_bytes)
+			var biome_arr: PackedInt32Array = wv._ground_renderer.get_chunk_biomes_int_array(chunk_key)
+			if not biome_arr.is_empty():
+				wv._loaded_chunk_biomes[chunk_key] = biome_arr
+				wv.chunk_biomes_updated.emit(chunk_key.x, chunk_key.y, biome_arr)
+
+	var tiles_arr: Array = wv._to_arr(msg.get("tiles", []))
+	var sync_apply: bool = (not has_chunk_key) or tiles_arr.size() <= WorldView.SYNC_TILE_THRESHOLD
+	var is_chunk_syncing: bool = has_chunk_key and wv._chunk_syncing_chunks.has(chunk_key)
+	var is_hydrated: bool = has_chunk_key and wv._hydrated_chunks.has(chunk_key) and not is_chunk_syncing and sync_apply
+	if has_chunk_key and not sync_apply:
+		wv._chunk_syncing_chunks[chunk_key] = true
+
+	var has_local: bool = wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id)
+	var local_tile: Vector2i = wv.get_local_tile_pos() if has_local else Vector2i.ZERO
+	var derived_chunks: Dictionary = {}
+	var moving_deltas: Array[Dictionary] = []
+	var regular_tiles: Array[Dictionary] = []
+
+	for t_v: Variant in tiles_arr:
+		var td: Dictionary = wv._to_dict(t_v)
+		if WorldViewTiles.is_moving_tile_delta(td):
+			moving_deltas.append(td)
+		else:
+			regular_tiles.append(td)
+
+	if not moving_deltas.is_empty():
+		var detached_by_from: Dictionary = {}
+		for mtd: Dictionary in moving_deltas:
+			var from_c: Vector2i = Vector2i(int(mtd["from_x"]), int(mtd["from_y"]))
+			var to_c: Vector2i = Vector2i(int(mtd.get("x", 0)), int(mtd.get("y", 0)))
+			if from_c != to_c and not detached_by_from.has(from_c):
+				var snap: Dictionary = WorldViewTiles.detach_moving_source(wv, from_c, to_c)
+				if not snap.is_empty():
+					detached_by_from[from_c] = snap
+		for mtd: Dictionary in moving_deltas:
+			var tx_m: int = int(mtd.get("x", 0))
+			var ty_m: int = int(mtd.get("y", 0))
+			var coord_m: Vector2i = Vector2i(tx_m, ty_m)
+			var from_c: Vector2i = Vector2i(int(mtd["from_x"]), int(mtd["from_y"]))
+			var oid_m: int = int(mtd.get("object_id", 0))
+			var floor_m: int = int(mtd.get("floor_id", 0))
+			var dur_ms: int = int(mtd.get("move_duration_ms", 0))
+			var facing_m: int = int(mtd.get("facing", 0))
+			var m_hydrated: bool = is_hydrated
+			if not has_chunk_key:
+				var dck_m: Vector2i = ChunkHydrationQueue.tile_to_chunk(coord_m, WorldView.CHUNK_SIZE)
+				m_hydrated = wv._hydrated_chunks.has(dck_m) and not wv._chunk_syncing_chunks.has(dck_m)
+				derived_chunks[dck_m] = true
+			wv._tiles[coord_m] = mtd
+			wv._register_chunk_coord(wv._chunk_tile_coords, coord_m)
+			wv._hydration_queue.remove_coord(coord_m)
+			WorldViewTiles.refresh_floor_visual(wv, coord_m, floor_m)
+			var snap_v: Variant = detached_by_from.get(from_c, {})
+			var snap_d: Dictionary = snap_v if snap_v is Dictionary else {}
+			if not snap_d.is_empty():
+				var _ed: bool = detached_by_from.erase(from_c)
+			WorldViewTiles.attach_moving_tile_visual(wv, from_c, coord_m, oid_m, dur_ms, facing_m, m_hydrated, snap_d)
+			wv.tile_object_moved.emit(from_c, coord_m, oid_m)
+
+	for td: Dictionary in regular_tiles:
+		var tx: int = int(td.get("x", 0))
+		var ty: int = int(td.get("y", 0))
+		var oid: int = int(td.get("object_id", 0))
+		var coord: Vector2i = Vector2i(tx, ty)
+		wv._tiles[coord] = td
+		wv._register_chunk_coord(wv._chunk_tile_coords, coord)
+		var floor_id: int = int(td.get("floor_id", 0))
+		var tile_hydrated: bool = is_hydrated
+		if not has_chunk_key:
+			var derived_ck: Vector2i = ChunkHydrationQueue.tile_to_chunk(coord, WorldView.CHUNK_SIZE)
+			tile_hydrated = wv._hydrated_chunks.has(derived_ck) and not wv._chunk_syncing_chunks.has(derived_ck)
+			derived_chunks[derived_ck] = true
+		if sync_apply:
+			wv._hydration_queue.remove_coord(coord)
+			var _em: bool = wv._moving_tiles.erase(coord)
+			WorldViewTiles.refresh_floor_visual(wv, coord, floor_id)
+			WorldViewTiles.refresh_tile_visual(wv, coord, oid, tile_hydrated)
+		else:
+			var priority_near: bool = has_local and coord.distance_squared_to(local_tile) <= WorldView.NEAR_PRIORITY_RADIUS_SQ
+			wv._hydration_queue.enqueue(coord, oid, 0, false, false, floor_id, priority_near)
+
+	if has_chunk_key:
+		if sync_apply and not wv._chunk_syncing_chunks.has(chunk_key):
+			wv._hydrated_chunks[chunk_key] = true
+	else:
+		for dck_v: Variant in derived_chunks.keys():
+			var dck: Vector2i = dck_v
+			if not wv._chunk_syncing_chunks.has(dck):
+				wv._hydrated_chunks[dck] = true
+
+
+static func maybe_cull_far_chunks(wv: WorldView) -> void:
+	var has_center: bool = false
+	var cull_tile: Vector2i = Vector2i.ZERO
+	if wv._vog_enabled:
+		has_center = true
+		cull_tile = Vector2i(roundi(wv._vog_pos.x / WorldView.TILE_SIZE), roundi(-wv._vog_pos.y / WorldView.TILE_SIZE))
+	elif wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id):
+		has_center = true
+		cull_tile = wv.get_local_tile_pos()
+	if not has_center:
+		return
+	var p_chunk: Vector2i = ChunkHydrationQueue.tile_to_chunk(cull_tile, WorldView.CHUNK_SIZE)
+	if not wv._has_cull_chunk or p_chunk != wv._last_cull_chunk:
+		wv._has_cull_chunk = true
+		wv._last_cull_chunk = p_chunk
+		cull_far_chunks(wv, p_chunk)
+
+
+static func cull_far_chunks(wv: WorldView, center_chunk: Vector2i) -> void:
+	var candidate_chunks: Dictionary = wv._hydrated_chunks.duplicate()
+	for sck_v: Variant in wv._chunk_syncing_chunks:
+		candidate_chunks[sck_v] = true
+	for bck_v: Variant in wv._loaded_chunk_biomes:
+		candidate_chunks[bck_v] = true
+	for tck_v: Variant in wv._chunk_tile_coords:
+		candidate_chunks[tck_v] = true
+	for fck_v: Variant in wv._chunk_floor_coords:
+		candidate_chunks[fck_v] = true
+	var unload_set: Dictionary = wv._hydration_queue.collect_far_chunks(center_chunk, WorldView.CULL_RADIUS_CHUNKS, candidate_chunks)
+	if unload_set.is_empty():
+		return
+	wv._hydration_queue.purge_chunks_set(unload_set, WorldView.CHUNK_SIZE)
+	wv._ground_renderer.cull_chunks(unload_set)
+	for ck_v: Variant in unload_set.keys():
+		var ck: Vector2i = ck_v
+		var _eh: bool = wv._hydrated_chunks.erase(ck)
+		var _es: bool = wv._chunk_syncing_chunks.erase(ck)
+		var _eb: bool = wv._loaded_chunk_biomes.erase(ck)
+		if wv._chunk_tile_coords.has(ck):
+			var tcoords: Dictionary = wv._chunk_tile_coords[ck]
+			for c_v: Variant in tcoords.keys():
+				var c: Vector2i = c_v
+				var _et: bool = wv._tiles.erase(c)
+				var _ec: bool = wv._tile_contained_cache.erase(c)
+				var _ea: bool = wv._animated_tile_keys.erase(c)
+				var _em: bool = wv._moving_tiles.erase(c)
+				if wv._tile_nodes.has(c):
+					var tn_v: Variant = wv._tile_nodes[c]
+					if tn_v is CanvasItem:
+						var tci: CanvasItem = tn_v
+						if is_instance_valid(tci):
+							tci.visible = false
+					if tn_v is Node:
+						var tnode: Node = tn_v
+						if is_instance_valid(tnode):
+							wv._pending_cull_queue.append(tnode)
+					var _etn: bool = wv._tile_nodes.erase(c)
+			var _ect: bool = wv._chunk_tile_coords.erase(ck)
+		if wv._chunk_floor_coords.has(ck):
+			var fcoords: Dictionary = wv._chunk_floor_coords[ck]
+			for fc_v: Variant in fcoords.keys():
+				var fc: Vector2i = fc_v
+				if wv._floor_nodes.has(fc):
+					var fn_v: Variant = wv._floor_nodes[fc]
+					if fn_v is CanvasItem:
+						var fci: CanvasItem = fn_v
+						if is_instance_valid(fci):
+							fci.visible = false
+					if fn_v is Node:
+						var fnode: Node = fn_v
+						if is_instance_valid(fnode):
+							wv._pending_cull_queue.append(fnode)
+					var _efn: bool = wv._floor_nodes.erase(fc)
+			var _ecf: bool = wv._chunk_floor_coords.erase(ck)
+
+
+static func process_hydration_budget(wv: WorldView) -> void:
+	if wv._hydration_queue.pending_count() <= 0:
+		if not wv._chunk_syncing_chunks.is_empty():
+			for sck_v: Variant in wv._chunk_syncing_chunks.keys():
+				wv._hydrated_chunks[sck_v] = true
+			wv._chunk_syncing_chunks.clear()
+		return
+	var start_usec: int = Time.get_ticks_usec()
+	var processed: int = 0
+	while wv._hydration_queue.pending_count() > 0:
+		var job: Dictionary = wv._hydration_queue.pop_one()
+		if job.is_empty():
+			break
+		var coord: Vector2i = job["coord"]
+		WorldViewTiles.refresh_floor_visual(wv, coord, int(job.get("floor_id", 0)))
+		WorldViewTiles.refresh_tile_visual(wv, coord, int(job["oid"]), bool(job["is_hydrated"]))
+		processed += 1
+		if processed >= 1 and (Time.get_ticks_usec() - start_usec) >= WorldView.HYDRATE_BUDGET_USEC:
+			break
+	if wv._hydration_queue.pending_count() <= 0 and not wv._chunk_syncing_chunks.is_empty():
+		for sck_v: Variant in wv._chunk_syncing_chunks.keys():
+			wv._hydrated_chunks[sck_v] = true
+		wv._chunk_syncing_chunks.clear()

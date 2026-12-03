@@ -207,10 +207,10 @@ def _handle_account_upsert(
 
     email = raw_email.strip().lower()
     key = raw_key.strip()
-    prev_rec = ctx.account_store.get_by_identifier(email) if email else None
+    prev_rec = ctx.account_store.get_by_email(email) if email else None
     if not email or (not key and prev_rec is None):
         return 400, {"error": "email_and_key_required"}
-    effective_key = key if key else (prev_rec.key if prev_rec is not None else "")
+    effective_key: str | None = key if key else None
 
     role_raw = raw_role.strip().lower()
     if role_raw not in ("admin", "player"):
@@ -319,7 +319,7 @@ def _handle_account_delete(
     if _has_control_chars(email):
         return 400, {"error": "invalid_control_characters"}
 
-    rec_before = ctx.account_store.get_by_identifier(email)
+    rec_before = ctx.account_store.get_by_email(email)
     if not ctx.account_store.delete_account(email):
         return 404, {"error": "account_not_found"}
     if ctx.kick_account_fn is not None:

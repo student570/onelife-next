@@ -3,7 +3,10 @@ extends PanelContainer
 ## Bottom-right graphical amber-gold homing compass with clickable explored-area minimap popup.
 
 const MAX_EXPLORED_TILES: int = 800
-const MAX_BIOME_TILES: int = 16384
+const MAX_BIOME_CHUNKS: int = 64
+const BIOME_CHUNK_SIZE: int = 32
+const BIOME_CHUNK_BYTES: int = BIOME_CHUNK_SIZE * BIOME_CHUNK_SIZE
+const BIOME_EMPTY_BYTE: int = 255
 const DEFAULT_CHUNK_SIZE: int = 16
 const BIOME_COLORS: Dictionary = {
 	0: Color(0.38, 0.58, 0.30, 0.90),  # Grassland
@@ -22,14 +25,15 @@ var _dial: _CompassDial = null
 var _coord_lbl: Label = null
 var _dist_lbl: Label = null
 var _minimap_popup: PanelContainer = null
-var _minimap_canvas: _MinimapCanvas = null
+var _minimap_canvas: CompassMinimapCanvas = null
 
 var _has_home: bool = false
 var _home_x: int = 0
 var _home_y: int = 0
 var _player_tile: Vector2i = Vector2i.ZERO
 var _explored_tiles: Dictionary = {}
-var _biome_tiles: Dictionary = {}
+var _biome_chunks: Dictionary = {}
+var _biome_chunk_order: Array[Vector2i] = []
 
 
 class _CompassDial:
@@ -80,70 +84,10 @@ class _CompassDial:
 		draw_circle(c, 2.5, UiTheme.COLOR_CREAM)
 
 
-class _MinimapCanvas:
-	extends Control
-
-	var explored: Dictionary = {}
-	var biome_tiles: Dictionary = {}
-	var player_tile: Vector2i = Vector2i.ZERO
-	var has_home: bool = false
-	var home_tile: Vector2i = Vector2i.ZERO
-
-	func _init() -> void:
-		custom_minimum_size = Vector2(220.0, 180.0)
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	func _draw() -> void:
-		var rect: Rect2 = Rect2(Vector2.ZERO, size)
-		draw_rect(rect, Color(0.08, 0.06, 0.045, 0.96), true)
-		draw_rect(rect, UiTheme.COLOR_AMBER, false, 1.5)
-		var center: Vector2 = size * 0.5
-		var scale_px: float = 3.5
-
-		# Grid crosshair
-		draw_line(Vector2(center.x, 4.0), Vector2(center.x, size.y - 4.0), Color(0.35, 0.25, 0.16, 0.35), 1.0)
-		draw_line(Vector2(4.0, center.y), Vector2(size.x - 4.0, center.y), Color(0.35, 0.25, 0.16, 0.35), 1.0)
-
-		# Biome-colored explored terrain tiles relative to player
-		for bv: Variant in biome_tiles.keys():
-			if bv is Vector2i:
-				var bt: Vector2i = bv
-				var bdx: float = float(bt.x - player_tile.x) * scale_px
-				var bdy: float = -float(bt.y - player_tile.y) * scale_px
-				var bp: Vector2 = center + Vector2(bdx, bdy)
-				if rect.has_point(bp):
-					var bid: int = int(biome_tiles[bv])
-					var bcol: Color = CompassWidget.get_biome_color(bid)
-					draw_rect(Rect2(bp - Vector2(1.75, 1.75), Vector2(3.5, 3.5)), bcol, true)
-
-		# Player footprint trail relative to player
-		for tv: Variant in explored.keys():
-			if tv is Vector2i:
-				var t: Vector2i = tv
-				var dx: float = float(t.x - player_tile.x) * scale_px
-				var dy: float = -float(t.y - player_tile.y) * scale_px
-				var p: Vector2 = center + Vector2(dx, dy)
-				if rect.has_point(p):
-					var trail_col: Color = Color(0.95, 0.85, 0.62, 0.55) if not biome_tiles.is_empty() else Color(0.62, 0.48, 0.30, 0.72)
-					draw_rect(Rect2(p - Vector2(1.2, 1.2), Vector2(2.4, 2.4)), trail_col, true)
-
-		# Home marker
-		if has_home:
-			var hdx: float = float(home_tile.x - player_tile.x) * scale_px
-			var hdy: float = -float(home_tile.y - player_tile.y) * scale_px
-			var hp: Vector2 = center + Vector2(
-				clampf(hdx, -center.x + 8.0, center.x - 8.0),
-				clampf(hdy, -center.y + 8.0, center.y - 8.0),
-			)
-			draw_circle(hp, 4.5, UiTheme.COLOR_GOLD)
-
-		# Player marker at center
-		draw_circle(center, 4.0, UiTheme.COLOR_MINT)
-
-
 func _init() -> void:
 	set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	offset_left = -196.0
+	grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	offset_left = -204.0
 	offset_right = -12.0
 	offset_top = -172.0
 	offset_bottom = -110.0
@@ -185,6 +129,8 @@ func _init() -> void:
 	_minimap_popup.z_index = 15
 	_minimap_popup.top_level = true
 	_minimap_popup.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_minimap_popup.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	_minimap_popup.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	_minimap_popup.offset_left = -256.0
 	_minimap_popup.offset_right = -12.0
 	_minimap_popup.offset_top = -404.0
@@ -207,7 +153,7 @@ func _init() -> void:
 	_ce = mclose.pressed.connect(close_minimap)
 	mhdr.add_child(mclose)
 
-	_minimap_canvas = _MinimapCanvas.new()
+	_minimap_canvas = CompassMinimapCanvas.new()
 	mv.add_child(_minimap_canvas)
 
 	var legend: Label = UiTheme.make_label("绿点=自身  金点=归巢  色块=生态地形", UiTheme.COLOR_MUTED, 11)
@@ -220,6 +166,7 @@ func _on_gui_input(event: InputEvent) -> void:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			toggle_minimap()
+			accept_event()
 
 
 func set_home(has_home: bool, hx: int, hy: int) -> void:
@@ -260,7 +207,7 @@ func _refresh_visuals() -> void:
 			_dist_lbl.text = "距家 %d 格 (%d,%d)" % [dist_h, _home_x, _home_y]
 	if _minimap_canvas != null:
 		_minimap_canvas.explored = _explored_tiles
-		_minimap_canvas.biome_tiles = _biome_tiles
+		_minimap_canvas.biome_chunks = _biome_chunks
 		_minimap_canvas.player_tile = _player_tile
 		_minimap_canvas.has_home = _has_home
 		_minimap_canvas.home_tile = Vector2i(_home_x, _home_y)
@@ -301,84 +248,38 @@ static func get_biome_color(biome_id: int) -> Color:
 	return Color(0.54, 0.45, 0.34, 0.85)
 
 
-func set_tile_biome(tile: Vector2i, biome_id: int) -> void:
-	if not _biome_tiles.has(tile) and _biome_tiles.size() >= MAX_BIOME_TILES:
-		var oldest: Variant = _biome_tiles.keys()[0]
-		var _er: bool = _biome_tiles.erase(oldest)
-	_biome_tiles[tile] = biome_id
+func _store_chunk_bytes(ck: Vector2i, packed: PackedByteArray) -> bool:
+	return CompassBiomeStore.store_chunk_bytes(self, ck, packed)
 
 
-func update_biome_chunks(chunks_data: Variant) -> void:
-	if not (chunks_data is Dictionary):
-		return
-	var cd: Dictionary = chunks_data
-	var updated: bool = false
-	for key_v: Variant in cd.keys():
-		if not (key_v is Vector2i):
-			continue
-		var kvec: Vector2i = key_v
-		var val_v: Variant = cd[key_v]
-		if typeof(val_v) == TYPE_INT or typeof(val_v) == TYPE_FLOAT:
-			set_tile_biome(kvec, int(val_v))
-			updated = true
-		elif val_v is PackedInt32Array:
-			var p_arr: PackedInt32Array = val_v
-			_apply_chunk_biome_packed(kvec, p_arr)
-			updated = true
-		elif val_v is Array:
-			var a_arr: Array = val_v
-			_apply_chunk_biome_array(kvec, a_arr)
-			updated = true
-		elif val_v is Dictionary:
-			var sub: Dictionary = val_v
-			var raw_b: Variant = sub.get("biomes", [])
-			var csize_d: int = int(sub.get("chunk_size", DEFAULT_CHUNK_SIZE))
-			if csize_d <= 0:
-				csize_d = DEFAULT_CHUNK_SIZE
-			if raw_b is PackedInt32Array:
-				var pb_arr: PackedInt32Array = raw_b
-				_apply_chunk_biome_packed(kvec, pb_arr, csize_d)
-				updated = true
-			elif raw_b is Array:
-				var ab_arr: Array = raw_b
-				_apply_chunk_biome_array(kvec, ab_arr, csize_d)
-				updated = true
-	if updated:
+func update_chunk_biome(cx: int, cy: int, packed: PackedByteArray) -> void:
+	if _store_chunk_bytes(Vector2i(cx, cy), packed):
 		_refresh_visuals()
 
 
-func _apply_chunk_biome_packed(cc: Vector2i, arr: PackedInt32Array, explicit_size: int = 0) -> void:
-	var arr_len: int = arr.size()
-	if arr_len <= 0:
-		return
-	var csize: int = explicit_size if explicit_size > 0 else DEFAULT_CHUNK_SIZE
-	if explicit_size <= 0:
-		var side: int = roundi(sqrt(float(arr_len)))
-		if side * side == arr_len and side > 0:
-			csize = side
-	for idx: int in range(arr_len):
-		var lx: int = idx % csize
-		var ly: int = idx / csize
-		set_tile_biome(Vector2i(cc.x * csize + lx, cc.y * csize + ly), arr[idx])
+func set_tile_biome(tile: Vector2i, biome_id: int) -> void:
+	CompassBiomeStore.set_tile_biome(self, tile, biome_id)
 
 
-func _apply_chunk_biome_array(cc: Vector2i, arr: Array, explicit_size: int = 0) -> void:
-	var arr_len: int = arr.size()
-	if arr_len <= 0:
-		return
-	var csize: int = explicit_size if explicit_size > 0 else DEFAULT_CHUNK_SIZE
-	if explicit_size <= 0:
-		var side: int = roundi(sqrt(float(arr_len)))
-		if side * side == arr_len and side > 0:
-			csize = side
-	for idx: int in range(arr_len):
-		var lx: int = idx % csize
-		var ly: int = idx / csize
-		set_tile_biome(Vector2i(cc.x * csize + lx, cc.y * csize + ly), int(arr[idx]))
+func update_biome_chunks(chunks_data: Variant) -> void:
+	if CompassBiomeStore.update_biome_chunks(self, chunks_data):
+		_refresh_visuals()
+
+
+func _apply_chunk_biome_packed(cc: Vector2i, arr: PackedInt32Array, explicit_size: int = 0) -> bool:
+	return CompassBiomeStore.apply_chunk_biome_packed(self, cc, arr, explicit_size)
+
+
+func _apply_chunk_biome_array(cc: Vector2i, arr: Array, explicit_size: int = 0) -> bool:
+	return CompassBiomeStore.apply_chunk_biome_array(self, cc, arr, explicit_size)
+
+
+func get_biome_chunk_count() -> int:
+	return _biome_chunks.size()
 
 
 func get_biome_tile_count() -> int:
-	return _biome_tiles.size()
+	return CompassBiomeStore.get_biome_tile_count(self)
 
 
 func adapt_to_viewport(vp_size: Vector2) -> void:
@@ -395,6 +296,9 @@ func reset() -> void:
 	_home_y = 0
 	_player_tile = Vector2i.ZERO
 	_explored_tiles.clear()
-	_biome_tiles.clear()
+	_biome_chunks.clear()
+	_biome_chunk_order.clear()
+	if _minimap_canvas != null:
+		_minimap_canvas.mark_terrain_dirty()
 	close_minimap()
 	_refresh_visuals()

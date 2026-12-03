@@ -6,14 +6,12 @@ from collections.abc import Callable, Mapping
 
 import msgspec
 from onelife_schema import (
-    DeathSummary,
     PlayerStatsUpdate,
     ServerObjectDef,
     ServerWorldBundle,
     TileDelta,
 )
 
-from onelife_server.core.movement import is_tile_blocked
 from onelife_server.core.physiology import (
     BASE_HUNGER_INTERVAL_SEC,
     STARVATION_GRACE_MS,
@@ -24,205 +22,32 @@ from onelife_server.core.physiology import (
 from onelife_server.core.social import SocialModifiers
 from onelife_server.core.step_kernel import AuditEventDelta
 from onelife_server.core.transition_engine import TransitionIndex
-from onelife_server.world.advanced_ops import GridTileView
 from onelife_server.world.biome_gen import get_biome
-from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
-from onelife_server.world.decay_ops import drop_item_to_world, find_nearest_empty_tile
+from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.indoors_ops import compute_indoors_status
+from onelife_server.world.lifecycle_ops_death import (
+    DROP_SEARCH_MAX_RADIUS as DROP_SEARCH_MAX_RADIUS,
+)
+from onelife_server.world.lifecycle_ops_death import (
+    _find_drop_tile as _find_drop_tile,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.world.lifecycle_ops_death import (
+    _find_unblocked_release_tile as _find_unblocked_release_tile,  # pyright: ignore[reportPrivateUsage]
+)
+from onelife_server.world.lifecycle_ops_death import (
+    drop_player_belongings as drop_player_belongings,
+)
+from onelife_server.world.lifecycle_ops_death import (
+    settle_player_death as settle_player_death,
+)
 from onelife_server.world.timing_wheel import DecayTimingWheel
 
 NURSE_INTERVAL_MS: int = 4_000
 NURSE_MIN_AGE: float = 14.0
 NURSE_MAX_AGE: float = 40.0
-DROP_SEARCH_MAX_RADIUS: int = 8
 ENV_CACHE_TTL_MS: int = 500
 ENV_CACHE_INVALIDATE_RADIUS: int = 6
-
-
-def _find_unblocked_release_tile(
-    grid: ChunkGrid,
-    world_objects: Mapping[int, ServerObjectDef],
-    x: int,
-    y: int,
-    *,
-    max_radius: int = 2,
-    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
-) -> tuple[int, int]:
-    """Return `(x, y)` if unblocked, else nearest unblocked tile within `max_radius`."""
-    tile_view = GridTileView(grid)
-
-    def _ok(tx: int, ty: int) -> bool:
-        cc, _ = world_to_chunk(tx, ty)
-        if not grid.has_chunk(cc) and ensure_chunk_fn is not None:
-            ensure_chunk_fn(cc)
-        return not is_tile_blocked(tx, ty, tile_view, world_objects)
-
-    if _ok(x, y):
-        return (x, y)
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = x + dx, y + dy
-                if _ok(tx, ty):
-                    return (tx, ty)
-    return (x, y)
-
-
-def _find_drop_tile(
-    grid: ChunkGrid,
-    world_objects: Mapping[int, ServerObjectDef] | None,
-    cx: int,
-    cy: int,
-    *,
-    max_radius: int = DROP_SEARCH_MAX_RADIUS,
-    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
-) -> tuple[int, int] | None:
-    """Find nearest empty unblocked tile in Chebyshev spiral `0..max_radius`."""
-    tile_view = GridTileView(grid) if world_objects is not None else None
-
-    def _ensure(tx: int, ty: int) -> bool:
-        cc, _ = world_to_chunk(tx, ty)
-        if not grid.has_chunk(cc):
-            if ensure_chunk_fn is not None:
-                ensure_chunk_fn(cc)
-                if not grid.has_chunk(cc):
-                    return False
-        return True
-
-    def _is_empty_unblocked(tx: int, ty: int) -> bool:
-        if not _ensure(tx, ty):
-            return False
-        if grid.get_tile(tx, ty).object_id != 0:
-            return False
-        if world_objects is not None and tile_view is not None:
-            return not is_tile_blocked(tx, ty, tile_view, world_objects)
-        return True
-
-    if _is_empty_unblocked(cx, cy):
-        return (cx, cy)
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = cx + dx, cy + dy
-                if _is_empty_unblocked(tx, ty):
-                    return (tx, ty)
-    return find_nearest_empty_tile(
-        grid, cx, cy, max_radius=max_radius, ensure_chunk_fn=ensure_chunk_fn
-    )
-
-
-def drop_player_belongings(
-    ent: PlayerEntity,
-    *,
-    grid: ChunkGrid,
-    timing_wheel: DecayTimingWheel,
-    transition_index: TransitionIndex,
-    epoch_seconds: int,
-    now_ms: int,
-    changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
-    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
-    world_objects: Mapping[int, ServerObjectDef] | None = None,
-) -> None:
-    """Drop player's held item, clothing (with contents), and mount safely to ground."""
-
-    def _drop_one(
-        oid: int,
-        eta_ms: int,
-        *,
-        contained_ids: tuple[int, ...] = (),
-        contained_etas_ms: tuple[int, ...] = (),
-        contained_sub_ids: tuple[tuple[int, ...], ...] = (),
-        contained_sub_etas_ms: tuple[tuple[int, ...], ...] = (),
-        metadata_id: int = 0,
-        decay_time_stretch: float = 1.0,
-    ) -> None:
-        spot = _find_drop_tile(
-            grid,
-            world_objects,
-            ent.x,
-            ent.y,
-            max_radius=DROP_SEARCH_MAX_RADIUS,
-            ensure_chunk_fn=ensure_chunk_fn,
-        )
-        tx, ty = spot if spot is not None else (ent.x, ent.y)
-        drop_item_to_world(
-            grid=grid,
-            timing_wheel=timing_wheel,
-            transition_index=transition_index,
-            epoch_seconds=epoch_seconds,
-            cx=tx,
-            cy=ty,
-            oid=oid,
-            eta_ms=eta_ms,
-            contained_ids=contained_ids,
-            contained_etas_ms=contained_etas_ms,
-            contained_sub_ids=contained_sub_ids,
-            contained_sub_etas_ms=contained_sub_etas_ms,
-            metadata_id=metadata_id,
-            decay_time_stretch=decay_time_stretch,
-            max_radius=0 if spot is not None else DROP_SEARCH_MAX_RADIUS,
-            now_ms=now_ms,
-            changed_tiles_by_chunk=changed_tiles_by_chunk,
-            ensure_chunk_fn=ensure_chunk_fn,
-        )
-
-    if ent.held_object_id > 0:
-        _drop_one(
-            ent.held_object_id,
-            ent.held_decay_eta_ms,
-            contained_ids=ent.held_contained_ids,
-            contained_etas_ms=ent.held_contained_etas_ms,
-            contained_sub_ids=ent.held_contained_sub_ids,
-            contained_sub_etas_ms=ent.held_contained_sub_etas_ms,
-            metadata_id=ent.held_metadata_id,
-            decay_time_stretch=ent.held_decay_time_stretch,
-        )
-        ent.held_object_id = 0
-        ent.held_contained_ids = ()
-        ent.held_contained_etas_ms = ()
-        ent.held_contained_sub_ids = ()
-        ent.held_contained_sub_etas_ms = ()
-        ent.held_decay_eta_ms = 0
-        ent.held_decay_time_stretch = 1.0
-        ent.held_metadata_id = 0
-
-    for slot, worn_oid in list(ent.clothing_slots.items()):
-        if worn_oid > 0:
-            _drop_one(
-                worn_oid,
-                ent.clothing_decay_etas_ms.get(slot, 0),
-                contained_ids=tuple(ent.clothing_contained.get(slot, ())),
-                contained_etas_ms=tuple(ent.clothing_contained_etas_ms.get(slot, ())),
-            )
-    ent.clothing_slots.clear()
-    ent.clothing_decay_etas_ms.clear()
-    ent.clothing_contained.clear()
-    ent.clothing_contained_etas_ms.clear()
-
-    if ent.mounted_object_id > 0:
-        _drop_one(
-            ent.mounted_object_id,
-            ent.mounted_decay_eta_ms,
-            contained_ids=ent.mounted_contained_ids,
-            contained_etas_ms=ent.mounted_contained_etas_ms,
-            contained_sub_ids=ent.mounted_contained_sub_ids,
-            contained_sub_etas_ms=ent.mounted_contained_sub_etas_ms,
-            metadata_id=ent.mounted_metadata_id,
-            decay_time_stretch=ent.mounted_decay_time_stretch,
-        )
-        ent.mounted_object_id = 0
-        ent.mounted_contained_ids = ()
-        ent.mounted_contained_etas_ms = ()
-        ent.mounted_contained_sub_ids = ()
-        ent.mounted_contained_sub_etas_ms = ()
-        ent.mounted_decay_eta_ms = 0
-        ent.mounted_decay_time_stretch = 1.0
-        ent.mounted_metadata_id = 0
 
 
 def sample_nearby_heat(
@@ -271,126 +96,6 @@ def _has_nearby_structure(
     return False
 
 
-def settle_player_death(
-    ent: PlayerEntity,
-    *,
-    death_reason: str,
-    entities: EntityTable,
-    grid: ChunkGrid,
-    timing_wheel: DecayTimingWheel,
-    transition_index: TransitionIndex,
-    world_bundle: ServerWorldBundle,
-    epoch_seconds: int,
-    grave_object_id: int,
-    now_ms: int,
-    schedule_tile_fn: Callable[[int, int, int, int], int],
-    remove_session_fn: Callable[[int], None],
-    changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
-    phys_events: list[AuditEventDelta],
-    per_session: dict[int, list[bytes]],
-    bond_count_fn: Callable[[int], int] | None = None,
-    on_death_fn: Callable[[PlayerEntity, str, int], None] | None = None,
-    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
-    write_grave_metadata_fn: Callable[[int, int, str], int] | None = None,
-) -> int | None:
-    """Settle standard player death (release baby, drop items, place grave, send DeathSummary)."""
-    sid = ent.session_id
-    if ent.held_player_id > 0:
-        if (carried := entities.get_by_entity_id(ent.held_player_id)) is not None:
-            rx, ry = _find_unblocked_release_tile(
-                grid,
-                world_bundle.objects,
-                ent.x,
-                ent.y,
-                ensure_chunk_fn=ensure_chunk_fn,
-            )
-            carried.x, carried.y = rx, ry
-            carried.carried_by_entity_id = 0
-        ent.held_player_id = 0
-    if ent.carried_by_entity_id > 0:
-        if (carrier := entities.get_by_entity_id(ent.carried_by_entity_id)) is not None:
-            if carrier.held_player_id == ent.entity_id:
-                carrier.held_player_id = 0
-        ent.carried_by_entity_id = 0
-
-    drop_player_belongings(
-        ent,
-        grid=grid,
-        timing_wheel=timing_wheel,
-        transition_index=transition_index,
-        epoch_seconds=epoch_seconds,
-        now_ms=now_ms,
-        changed_tiles_by_chunk=changed_tiles_by_chunk,
-        ensure_chunk_fn=ensure_chunk_fn,
-        world_objects=world_bundle.objects,
-    )
-
-    grave_spot = _find_drop_tile(
-        grid,
-        world_bundle.objects,
-        ent.x,
-        ent.y,
-        max_radius=DROP_SEARCH_MAX_RADIUS,
-        ensure_chunk_fn=ensure_chunk_fn,
-    )
-    recorded_grave_id = 0
-    gx, gy = ent.x, ent.y
-    if grave_spot is not None:
-        gx, gy = grave_spot
-        recorded_grave_id = grave_object_id
-        schedule_tile_fn(gx, gy, grave_object_id, now_ms)
-        grave_meta_id = 0
-        if write_grave_metadata_fn is not None:
-            epitaph_name = ent.character_name.upper()[:32] if ent.character_name else "UNNAMED"
-            epitaph = f"{epitaph_name} (age {round(ent.age)}, {death_reason})"
-            grave_meta_id = write_grave_metadata_fn(gx, gy, epitaph)
-        grave_tile = grid.get_tile(gx, gy)
-        c_coord, _ = world_to_chunk(gx, gy)
-        changed_tiles_by_chunk.setdefault(c_coord, []).append(
-            TileDelta(
-                x=gx,
-                y=gy,
-                object_id=grave_object_id,
-                metadata_id=grave_meta_id or grave_tile.metadata_id,
-                floor_id=grave_tile.floor_id,
-            )
-        )
-
-    if sid > 0:
-        final_food = 0 if death_reason == "starvation" else ent.food
-        death_stats = PlayerStatsUpdate(
-            age=ent.age,
-            food=final_food,
-            max_food=ent.max_food,
-            temperature=ent.temperature,
-            yum_bonus=ent.yum_bonus,
-            last_ate_id=ent.last_ate_id,
-            craving_id=ent.craving_id,
-            fever=ent.fever_until_ms > now_ms,
-        )
-        per_session.setdefault(sid, []).append(msgspec.msgpack.encode(death_stats))
-        summary = DeathSummary(
-            age_years=round(ent.age),
-            character_name=ent.character_name.upper()[:32],
-            soul_id=ent.soul_id if ent.age >= 18.0 else None,
-            lineage_eve_id=ent.lineage_eve_id,
-            death_reason=death_reason,
-            yum_bonus=ent.yum_bonus,
-            active_bond_count=bond_count_fn(ent.entity_id) if bond_count_fn else 0,
-        )
-        per_session.setdefault(sid, []).append(msgspec.msgpack.encode(summary))
-    phys_events.append(
-        AuditEventDelta("player_death", now_ms, ent.entity_id, gx, gy, recorded_grave_id)
-    )
-    if on_death_fn is not None:
-        on_death_fn(ent, death_reason, now_ms)
-    if sid > 0:
-        remove_session_fn(sid)
-        return sid
-    entities.remove_entity(ent.entity_id)
-    return None
-
-
 def step_all_physiology(
     *,
     entities: EntityTable,
@@ -416,6 +121,7 @@ def step_all_physiology(
     edible_canonical_ids: tuple[int, ...] | None = None,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     write_grave_metadata_fn: Callable[[int, int, str], int] | None = None,
+    remove_entity_fn: Callable[[int], None] | None = None,
 ) -> tuple[bool, tuple[int, ...]]:
     """Advance physiology for all live players; handle nursing, death drops, graves & stats."""
     entity_dirty = False
@@ -543,9 +249,10 @@ def step_all_physiology(
         )
 
         is_bleeding = ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms
-        if not is_bleeding and ent.bleeding_until_ms > 0:
+        if not is_bleeding and (ent.bleeding_until_ms > 0 or ent.last_attacker_entity_id > 0):
             ent.bleeding_until_ms = 0
             ent.bleed_lethal_at_ms = 0
+            ent.last_attacker_entity_id = 0
             entity_dirty = True
         is_intoxicated = ent.alcohol_until_ms > now_ms
         if not is_intoxicated and ent.alcohol_until_ms > 0:
@@ -610,6 +317,7 @@ def step_all_physiology(
             starvation_grace_ms=STARVATION_GRACE_MS,
             bleeding=is_bleeding,
             bleed_lethal_at_ms=ent.bleed_lethal_at_ms,
+            last_attacker_entity_id=ent.last_attacker_entity_id,
         )
         new_temp = (
             0.5 + (res.new_temperature - 0.5) * 0.25 if is_carried_baby else res.new_temperature
@@ -645,6 +353,7 @@ def step_all_physiology(
                 on_death_fn=on_death_fn,
                 ensure_chunk_fn=ensure_chunk_fn,
                 write_grave_metadata_fn=write_grave_metadata_fn,
+                remove_entity_fn=remove_entity_fn,
             )
             if dead_sid is not None:
                 disconnect_sids.append(dead_sid)

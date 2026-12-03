@@ -190,6 +190,11 @@ def test_bug03_portal_ban_kicks_online_session_and_bug05_bug06_sqlite(tmp_path: 
         ent, _ = eng.spawn_player_session(
             1, "bad_player", soul_id="BADSOUL", account_email="bad@example.com"
         )
+        import time
+
+        deadline = time.monotonic() + 1.0
+        while not worker.can_accept_event() and time.monotonic() < deadline:
+            time.sleep(0.005)
         ctx = AdminRouteContext(
             account_store=store,
             persistence=worker,

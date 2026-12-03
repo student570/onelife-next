@@ -258,6 +258,7 @@ def step_physiology(
     starvation_grace_ms: int = 0,
     bleeding: bool = False,
     bleed_lethal_at_ms: int = 0,
+    last_attacker_entity_id: int = 0,
 ) -> PhysiologyStepOutcome:
     """Advance player age, temperature, hunger, bleeding, and check death conditions."""
     safe_dt = max(0.0, _finite_or(dt_sec, 0.0))
@@ -301,7 +302,7 @@ def step_physiology(
     if new_age >= FORCE_DEATH_AGE:
         death_reason = "old_age"
     elif bleeding and bleed_lethal_at_ms > 0 and now_ms >= bleed_lethal_at_ms:
-        death_reason = "bleeding"
+        death_reason = "murder" if last_attacker_entity_id > 0 else "bleeding"
     elif new_food <= 0 and new_yum <= 0:
         if starvation_grace_ms <= 0:
             death_reason = "starvation"

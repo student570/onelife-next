@@ -263,9 +263,8 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
             assert bot_b.stats is not None and bot_b.stats.food <= bot_b.stats.max_food - 2
             pre_feed_food = bot_b.stats.food
 
-            # Mother feeds Berry (31) to Baby at (3, 0) -> food increases & last_ate_id == 31
-            await bot_a.move(3, 0)
-            await bot_a.feed(3, 0)
+            # Mother feeds Berry (31) to Baby at (1, 0) (baby <3 yrs cannot walk away)
+            await bot_a.feed(1, 0)
             fed_ok = False
             deadline_feed = anyio.current_time() + 1.5
             while anyio.current_time() < deadline_feed:
@@ -280,10 +279,9 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
                         break
             assert fed_ok is True
 
-            # Baby steps off (3, 0) so mother picks up Stone (33) rather than carrying baby
-            await bot_b.move(2, 0)
-            await anyio.sleep(0.1)
             # Mother picks up Stone (33) at (3, 0), moves to (5, 5), and waits for old_age death
+            await bot_a.move(3, 0)
+            await anyio.sleep(0.1)
             await bot_a.pickup(3, 0)
             await anyio.sleep(0.1)
             await bot_a.move(5, 5)

@@ -69,8 +69,8 @@ jobs:
             exit 1
           fi
 
-      - name: Module line-count review warning (non-blocking)
-        run: uv run python scripts/check_loc.py
+      - name: Module line-count & GDScript strict gate
+        run: uv run python scripts/check_loc.py --strict
 
   godot-ci:
     runs-on: ubuntu-24.04
@@ -104,18 +104,44 @@ jobs:
           export PATH="$HOME/.local/bin:$PATH"
           godot --version
           godot --headless --path client --import
-          for script in \
-            res://tests/test_scene_smoke.gd \
-            res://tests/test_msgpack_and_protocol.gd \
-            res://tests/test_asset_loader.gd \
-            res://tests/test_phase3b1_rendering.gd \
-            res://tests/test_phase3b2_anim_clothing_audio.gd \
-            res://tests/test_phase3b3_ui_panels.gd \
-            res://tests/test_phase4a_editor_plugin.gd \
-            res://tests/test_phase4c_client_ux.gd \
-            res://tests/test_ui_panels_complete.gd \
-            res://tests/test_update_manager.gd \
-            res://tests/test_ui_ux_regressions.gd; do
+          count=0
+          for test_file in client/tests/test_*.gd; do
+            base="$(basename "${test_file}")"
+            case "${base}" in
+              test_ws_e2e_client.gd)
+                echo "=== Skipping live-server E2E test ${base} ==="
+                continue
+                ;;
+              test_phase3b1_rendering.gd|test_phase3b2_anim_clothing_audio.gd|test_phase4a_editor_plugin.gd)
+                # Requires --catalog/--animations/--assets-root fixtures; executed in the next pytest step.
+                echo "=== Skipping fixture-driven test ${base} (run by pytest fixture step below) ==="
+                continue
+                ;;
+            esac
+            script="res://tests/${base}"
             echo "=== Running ${script} ==="
             godot --headless --path client --script "${script}"
+            count=$((count + 1))
           done
+          if [ "${count}" -eq 0 ]; then
+            echo "[CI ERROR] No Godot client tests were executed" >&2
+            exit 1
+          fi
+          echo "=== Passed ${count} Godot client test scripts ==="
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python 3.12 workspace
+        run: uv sync --python 3.12 --frozen
+
+      - name: Run Godot 4.3 pytest fixture-driven asset tests
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          uv run pytest -q \
+            tests/golden/test_godot_phase3b1_rendering.py \
+            tests/golden/test_godot_phase3b2_anim_clothing_audio.py \
+            tests/integration/test_godot_phase4a_editor_plugin.py

@@ -31,71 +31,81 @@ _log = get_logger("ws_auth")
 
 _LOGIN_FAIL_WINDOW_SEC: float = 60.0
 _LOGIN_FAIL_THRESHOLD: int = 5
+_LOGIN_IP_FAIL_THRESHOLD: int = 20
 _LOGIN_MAX_BACKOFF_SEC: float = 60.0
 _LOGIN_TRACKER_MAX_KEYS: int = 4096
 
 
 class LoginRateLimiter:
-    """In-memory per-(peer_ip, identifier) failed-login counter with exponential backoff."""
+    """In-memory per-(peer_ip, identifier) and per-peer_ip failed-login limiter with backoff."""
 
     def __init__(
         self,
         *,
         window_sec: float = _LOGIN_FAIL_WINDOW_SEC,
         threshold: int = _LOGIN_FAIL_THRESHOLD,
+        ip_threshold: int | None = None,
         max_backoff_sec: float = _LOGIN_MAX_BACKOFF_SEC,
         max_keys: int = _LOGIN_TRACKER_MAX_KEYS,
     ) -> None:
         self._window_sec = window_sec
         self._threshold = threshold
+        self._ip_threshold = (
+            max(1, ip_threshold)
+            if ip_threshold is not None
+            else max(_LOGIN_IP_FAIL_THRESHOLD, threshold * 4)
+        )
         self._max_backoff_sec = max_backoff_sec
         self._max_keys = max(1, max_keys)
         # key -> (fail_count, first_fail_ts, blocked_until_ts)
         self._entries: dict[tuple[str, str], tuple[int, float, float]] = {}
+        self._ip_entries: dict[str, tuple[int, float, float]] = {}
 
-    def _evict_if_needed(self, now: float) -> None:
-        if len(self._entries) < self._max_keys:
+    def _evict_dict[K](self, table: dict[K, tuple[int, float, float]], now: float) -> None:
+        if len(table) < self._max_keys:
             return
         expired = [
             k
-            for k, (_cnt, first_ts, blocked_until) in self._entries.items()
+            for k, (_cnt, first_ts, blocked_until) in table.items()
             if now - first_ts > self._window_sec and now >= blocked_until
         ]
         for k in expired:
-            self._entries.pop(k, None)
-        if len(self._entries) >= self._max_keys:
+            table.pop(k, None)
+        if len(table) >= self._max_keys:
             unblocked = [
-                k
-                for k, (_cnt, _first_ts, blocked_until) in self._entries.items()
-                if now >= blocked_until
+                k for k, (_cnt, _first_ts, blocked_until) in table.items() if now >= blocked_until
             ]
             for k in unblocked:
-                if len(self._entries) < self._max_keys:
+                if len(table) < self._max_keys:
                     break
-                self._entries.pop(k, None)
-        while len(self._entries) >= self._max_keys:
-            soonest = min(self._entries, key=lambda k: self._entries[k][2])
-            self._entries.pop(soonest, None)
+                table.pop(k, None)
+        while len(table) >= self._max_keys:
+            soonest = min(table, key=lambda k: table[k][2])
+            table.pop(soonest, None)
 
-    def check_blocked_seconds(self, peer_ip: str, identifier: str) -> float:
-        now = time.monotonic()
-        key = (peer_ip, identifier.strip().lower())
-        entry = self._entries.get(key)
+    def _check_table[K](
+        self, table: dict[K, tuple[int, float, float]], key: K, now: float
+    ) -> float:
+        entry = table.get(key)
         if entry is None:
             return 0.0
         _cnt, first_ts, blocked_until = entry
         if now < blocked_until:
             return blocked_until - now
         if now - first_ts > self._window_sec:
-            self._entries.pop(key, None)
+            table.pop(key, None)
         return 0.0
 
-    def record_failure(self, peer_ip: str, identifier: str) -> tuple[int, float]:
-        now = time.monotonic()
-        key = (peer_ip, identifier.strip().lower())
-        if key not in self._entries:
-            self._evict_if_needed(now)
-        entry = self._entries.get(key)
+    def _record_table[K](
+        self,
+        table: dict[K, tuple[int, float, float]],
+        key: K,
+        now: float,
+        threshold: int,
+    ) -> tuple[int, float]:
+        if key not in table:
+            self._evict_dict(table, now)
+        entry = table.get(key)
         if entry is None or (now - entry[1] > self._window_sec and now >= entry[2]):
             cnt = 1
             first_ts = now
@@ -103,13 +113,32 @@ class LoginRateLimiter:
             cnt = entry[0] + 1
             first_ts = entry[1]
         backoff = 0.0
-        if cnt >= self._threshold:
-            exp = min(cnt - self._threshold, 30)
+        if cnt >= threshold:
+            exp = min(cnt - threshold, 30)
             backoff = min(self._max_backoff_sec, float(1 << exp))
         blocked_until = now + backoff
-        self._entries.pop(key, None)
-        self._entries[key] = (cnt, first_ts, blocked_until)
+        table.pop(key, None)
+        table[key] = (cnt, first_ts, blocked_until)
         return cnt, backoff
+
+    def check_blocked_seconds(self, peer_ip: str, identifier: str) -> float:
+        now = time.monotonic()
+        pair_wait = self._check_table(self._entries, (peer_ip, identifier.strip().lower()), now)
+        ip_wait = self._check_table(self._ip_entries, peer_ip, now) if peer_ip else 0.0
+        return max(pair_wait, ip_wait)
+
+    def record_failure(self, peer_ip: str, identifier: str) -> tuple[int, float]:
+        now = time.monotonic()
+        pair_cnt, pair_backoff = self._record_table(
+            self._entries, (peer_ip, identifier.strip().lower()), now, self._threshold
+        )
+        if peer_ip:
+            ip_cnt, ip_backoff = self._record_table(
+                self._ip_entries, peer_ip, now, self._ip_threshold
+            )
+            if ip_backoff > pair_backoff:
+                return ip_cnt, ip_backoff
+        return pair_cnt, pair_backoff
 
     def reset(self, peer_ip: str, identifier: str) -> None:
         self._entries.pop((peer_ip, identifier.strip().lower()), None)

@@ -71,6 +71,7 @@ reportUnusedImport = "error"
 reportUnusedVariable = "error"
 
 [tool.pytest.ini_options]
+pythonpath = ["."]
 testpaths = [
     "packages/schema/tests",
     "packages/asset-compiler/tests",

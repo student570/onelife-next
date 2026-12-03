@@ -1,0 +1,128 @@
+"""Shared builders for Round 2 core gameplay & container fix tests."""
+
+from __future__ import annotations
+
+from onelife_schema import (
+    ServerObjectDef,
+    ServerWorldBundle,
+    TransitionRule,
+)
+
+
+def obj(
+    oid: int,
+    name: str,
+    *,
+    permanent: bool = False,
+    containable: bool = True,
+    contain_size: float = 1.0,
+    num_slots: int = 0,
+    slot_size: float = 0.0,
+    slot_time_stretch: float = 1.0,
+    slots_locked: bool = False,
+    rideable: bool = False,
+    speed_mult: float = 1.0,
+    food_value: int = 0,
+    clothing: str = "n",
+    floor: bool = False,
+    blocks_walking: bool = False,
+    left_blocking_radius: int = 0,
+    right_blocking_radius: int = 0,
+    road_parent_id: int = 0,
+    may_have_metadata: bool = False,
+) -> ServerObjectDef:
+    return ServerObjectDef(
+        id=oid,
+        raw_description=name,
+        base_name=name,
+        biomes=(),
+        permanent=permanent,
+        min_pickup_age=0,
+        max_pickup_age=-1,
+        containable=containable,
+        contain_size=contain_size,
+        vert_slot_rot=0.0,
+        held_in_hand=False,
+        rideable=rideable,
+        blocks_walking=blocks_walking,
+        left_blocking_radius=left_blocking_radius,
+        right_blocking_radius=right_blocking_radius,
+        map_chance=0.0,
+        heat_value=0,
+        r_value=0.0,
+        food_value=food_value,
+        speed_mult=speed_mult,
+        clothing=clothing,
+        deadly_distance=0,
+        use_distance=1,
+        num_slots=num_slots,
+        slot_size=slot_size,
+        slot_time_stretch=slot_time_stretch,
+        slots_locked=slots_locked,
+        num_uses=1,
+        use_chance=1.0,
+        is_person=False,
+        race=0,
+        person_no_spawn=False,
+        male=False,
+        death_marker=False,
+        home_marker=False,
+        floor=floor,
+        floor_hugging=False,
+        wall_layer=False,
+        apocalypse_trigger=False,
+        monument_step=False,
+        monument_done=False,
+        monument_call=False,
+        become_use_target=0,
+        var_is_numeral=False,
+        use_var_serial_numbers=False,
+        road_parent_id=road_parent_id,
+        may_have_metadata=may_have_metadata,
+    )
+
+
+def rule(
+    actor: int,
+    target: int,
+    new_actor: int,
+    new_target: int,
+) -> TransitionRule:
+    return TransitionRule(
+        actor=actor,
+        target=target,
+        new_actor=new_actor,
+        new_target=new_target,
+        auto_decay_seconds=0,
+        epoch_auto_decay=0,
+        last_use_actor=False,
+        last_use_target=False,
+        actor_min_use_fraction=0.0,
+        target_min_use_fraction=0.0,
+        reverse_use_actor=False,
+        reverse_use_target=False,
+        no_use_actor=False,
+        no_use_target=False,
+        move=0,
+        desired_move_dist=0,
+        actor_change_chance=1.0,
+        target_change_chance=1.0,
+        new_actor_no_change=-1,
+        new_target_no_change=-1,
+        source_kind="direct",
+    )
+
+
+def bundle(
+    objects: dict[int, ServerObjectDef],
+    rules: tuple[TransitionRule, ...] = (),
+) -> ServerWorldBundle:
+    return ServerWorldBundle(
+        schema_version=1,
+        data_version=1,
+        source_commit="r2_test",
+        objects=objects,
+        categories={},
+        transitions=rules,
+        ground_heat={},
+    )

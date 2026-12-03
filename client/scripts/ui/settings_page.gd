@@ -3,9 +3,9 @@ extends PanelContainer
 ## Grouped in-game system menu & login settings modal (display, audio, controls, debug & updates).
 
 const VSYNC_VALUES: Array[int] = [-1, 0, 1, 2]
-const VSYNC_LABELS: Array[String] = ["自动默认 (-1)", "关闭 (0)", "垂直同步开启 (1)", "自适应垂直同步 (2)"]
+const VSYNC_LABELS: Array[String] = ["自动默认", "关闭", "开启垂直同步", "自适应垂直同步"]
 const FPS_VALUES: Array[int] = [-1, 30, 60, 120, 144, 240]
-const FPS_LABELS: Array[String] = ["自动匹配 (-1)", "30 FPS", "60 FPS", "120 FPS", "144 FPS", "240 FPS"]
+const FPS_LABELS: Array[String] = ["自动匹配", "30 FPS", "60 FPS", "120 FPS", "144 FPS", "240 FPS"]
 
 signal settings_applied
 signal closed
@@ -41,6 +41,7 @@ var _manifest_edit: LineEdit = null
 var _check_update_btn: Button = null
 var _hint_lbl: Label = null
 var _close_btn: Button = null
+var _scroll: ScrollContainer = null
 var _disconnect_btn: Button = null
 var _quit_btn: Button = null
 
@@ -62,164 +63,7 @@ var _initial_hover_hi: bool = true
 
 
 func _init() -> void:
-	anchor_left = 0.5
-	anchor_right = 0.5
-	anchor_top = 0.5
-	anchor_bottom = 0.5
-	grow_horizontal = Control.GROW_DIRECTION_BOTH
-	grow_vertical = Control.GROW_DIRECTION_BOTH
-	custom_minimum_size = Vector2(520.0, 490.0)
-	visible = false
-	z_index = 40
-	theme = UiTheme.get_theme()
-	add_theme_stylebox_override("panel", UiTheme.make_card_style())
-
-	var vbox: VBoxContainer = VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 6)
-	add_child(vbox)
-
-	var hdr: HBoxContainer = HBoxContainer.new()
-	vbox.add_child(hdr)
-	var title: Label = UiTheme.make_label("系统菜单与设置 [ESC]", UiTheme.COLOR_GOLD, 17)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hdr.add_child(title)
-	_close_btn = UiTheme.make_button("返回")
-	var _ce: int = _close_btn.pressed.connect(func() -> void: close_panel(false))
-	hdr.add_child(_close_btn)
-
-	var scroll: ScrollContainer = ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.custom_minimum_size = Vector2(0.0, 290.0)
-	vbox.add_child(scroll)
-
-	var opts_box: VBoxContainer = VBoxContainer.new()
-	opts_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	opts_box.add_theme_constant_override("separation", 8)
-	scroll.add_child(opts_box)
-
-	# Group 1: Display
-	var disp_v: VBoxContainer = _make_group_box(opts_box, "画面显示")
-	_fs_check = _add_check(disp_v, "全屏模式 (fullscreen)")
-	_ce = _fs_check.toggled.connect(_on_fullscreen_toggled)
-	_bl_check = _add_check(disp_v, "无边框窗口 (borderless)")
-	_vsync_opt = _add_option_row(disp_v, "垂直同步 (countingOnVsync)", VSYNC_LABELS)
-	_fps_cap_opt = _add_option_row(disp_v, "目标帧率 (targetFrameRate)", FPS_LABELS)
-
-	# Group 2: Audio
-	var audio_v: VBoxContainer = _make_group_box(opts_box, "音频设置")
-	_mute_check = _add_check(audio_v, "静音全部音效 (soundEffectsOff)")
-	var sfx_row: HBoxContainer = HBoxContainer.new()
-	audio_v.add_child(sfx_row)
-	_sfx_lbl = UiTheme.make_label("音效音量: 100%", UiTheme.COLOR_CREAM, 13)
-	_sfx_lbl.custom_minimum_size = Vector2(128.0, 0.0)
-	sfx_row.add_child(_sfx_lbl)
-	_sfx_slider = _make_volume_slider(_on_sfx_slider_changed)
-	sfx_row.add_child(_sfx_slider)
-
-	_music_off_check = _add_check(audio_v, "关闭背景音乐 (musicOff)")
-	_ce = _music_off_check.toggled.connect(_on_music_off_toggled)
-	var mus_row: HBoxContainer = HBoxContainer.new()
-	audio_v.add_child(mus_row)
-	_music_lbl = UiTheme.make_label("音乐音量: 100%", UiTheme.COLOR_CREAM, 13)
-	_music_lbl.custom_minimum_size = Vector2(128.0, 0.0)
-	mus_row.add_child(_music_lbl)
-	_music_slider = _make_volume_slider(_on_music_slider_changed)
-	mus_row.add_child(_music_slider)
-
-	# Group 3: Controls & UI
-	var ctrl_v: VBoxContainer = _make_group_box(opts_box, "操控与界面")
-	_ekey_check = _add_check(ctrl_v, "E 键模拟右键 (eKeyForRightClick)")
-	_hover_hi_check = _add_check(ctrl_v, "悬停物体高亮提示 (showMouseOverHighlights)")
-	_ce = _hover_hi_check.toggled.connect(_on_hover_hi_toggled)
-	_tut_check = _add_check(ctrl_v, "启用新手教程提示 (tutorialEnabled)")
-	_nochat_check = _add_check(ctrl_v, "屏蔽玩家聊天 (noChat)")
-	_hideui_check = _add_check(ctrl_v, "隐藏游戏 HUD (hideGameUI)")
-
-	# Group 4: Debug & Update
-	var dbg_v: VBoxContainer = _make_group_box(opts_box, "调试与更新")
-	var dbg_row: HBoxContainer = HBoxContainer.new()
-	dbg_v.add_child(dbg_row)
-	_fps_check = _add_check(dbg_row, "显示 FPS")
-	_ping_check = _add_check(dbg_row, "显示延迟")
-	_net_check = _add_check(dbg_row, "显示网络")
-	dbg_v.add_child(UiTheme.make_label("增量更新清单地址 (updateManifestUrl)", UiTheme.COLOR_MUTED, 12))
-	var man_row: HBoxContainer = HBoxContainer.new()
-	man_row.add_theme_constant_override("separation", 6)
-	dbg_v.add_child(man_row)
-	_manifest_edit = LineEdit.new()
-	_manifest_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_manifest_edit.placeholder_text = "留空使用默认通道，或填写 https://.../manifest.json"
-	man_row.add_child(_manifest_edit)
-	_check_update_btn = UiTheme.make_button("检查更新")
-	_ce = _check_update_btn.pressed.connect(_on_check_update_pressed)
-	man_row.add_child(_check_update_btn)
-
-	_hint_lbl = UiTheme.make_label("", UiTheme.COLOR_AMBER, 12)
-	_hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_hint_lbl.custom_minimum_size = Vector2(0.0, 20.0)
-	vbox.add_child(_hint_lbl)
-
-	var save_btn: Button = UiTheme.make_button("保存并应用")
-	_ce = save_btn.pressed.connect(_on_save_pressed)
-	vbox.add_child(save_btn)
-
-	var action_row: HBoxContainer = HBoxContainer.new()
-	action_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(action_row)
-	_disconnect_btn = UiTheme.make_button("返回登录界面 (断开连接)")
-	_disconnect_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_ce = _disconnect_btn.pressed.connect(_on_disconnect_pressed)
-	action_row.add_child(_disconnect_btn)
-
-	_quit_btn = UiTheme.make_button("退出游戏")
-	_quit_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_ce = _quit_btn.pressed.connect(_on_quit_pressed)
-	action_row.add_child(_quit_btn)
-
-
-func _make_group_box(parent: VBoxContainer, title: String) -> VBoxContainer:
-	var card: PanelContainer = PanelContainer.new()
-	card.add_theme_stylebox_override(
-		"panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT_DEEP, Color(0.55, 0.40, 0.22, 0.60), 1, 6)
-	)
-	parent.add_child(card)
-	var gv: VBoxContainer = VBoxContainer.new()
-	gv.add_theme_constant_override("separation", 4)
-	card.add_child(gv)
-	gv.add_child(UiTheme.make_section_header(title))
-	return gv
-
-
-func _add_check(parent: Container, text_val: String) -> CheckButton:
-	var cb: CheckButton = CheckButton.new()
-	cb.text = text_val
-	parent.add_child(cb)
-	return cb
-
-
-func _add_option_row(parent: Container, label_txt: String, items: Array[String]) -> OptionButton:
-	var row: HBoxContainer = HBoxContainer.new()
-	parent.add_child(row)
-	var lbl: Label = UiTheme.make_label(label_txt, UiTheme.COLOR_CREAM, 13)
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(lbl)
-	var opt: OptionButton = OptionButton.new()
-	opt.custom_minimum_size = Vector2(175.0, 0.0)
-	for s: String in items:
-		opt.add_item(s)
-	row.add_child(opt)
-	return opt
-
-
-func _make_volume_slider(on_change: Callable) -> HSlider:
-	var sl: HSlider = HSlider.new()
-	sl.min_value = 0.0
-	sl.max_value = 1.0
-	sl.step = 0.05
-	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var _ce: int = sl.value_changed.connect(on_change)
-	return sl
+	SettingsPageBuilder.build_ui(self)
 
 
 func _select_value(opt: OptionButton, values: Array[int], target: int) -> void:
@@ -324,6 +168,21 @@ func _set_hint(msg: String) -> void:
 
 func set_update_check_status(text: String) -> void:
 	_set_hint(text)
+
+
+func adapt_to_viewport(vp_size: Vector2) -> void:
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return
+	var avail: Vector2 = vp_size - Vector2(32.0, 32.0)
+	var target_w: float = clampf(520.0, 240.0, maxf(240.0, avail.x))
+	var target_h: float = clampf(490.0, 240.0, maxf(240.0, avail.y))
+	custom_minimum_size = Vector2(target_w, target_h)
+	offset_left = -target_w * 0.5
+	offset_right = target_w * 0.5
+	offset_top = -target_h * 0.5
+	offset_bottom = target_h * 0.5
+	if _scroll != null:
+		_scroll.custom_minimum_size = Vector2(0.0, clampf(target_h - 200.0, 120.0, 290.0))
 
 
 func open_panel(in_game: bool = false, show_fps: bool = false, show_ping: bool = false, show_net: bool = false) -> void:

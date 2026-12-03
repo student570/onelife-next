@@ -98,7 +98,10 @@ static func _sanitize_value(key: String, raw: Variant) -> Variant:
 		"cursorMode":
 			return clampi(_to_int_safe(raw, int(DEFAULTS[key])), 0, 2)
 		"updateManifestUrl":
-			return str(raw).strip_edges()
+			if typeof(raw) != TYPE_STRING:
+				return str(DEFAULTS[key])
+			var url_s: String = String(raw).strip_edges()
+			return url_s
 		"musicLoudness", "soundEffectsLoudness":
 			var lv: float = _to_float_safe(raw, float(DEFAULTS[key]))
 			return clampf(lv, 0.0, 1.0)
@@ -114,12 +117,21 @@ static func ensure_loaded() -> void:
 		return
 	_values = DEFAULTS.duplicate()
 	var cfg: ConfigFile = ConfigFile.new()
-	if cfg.load(SETTINGS_PATH) == OK:
+	var load_err: Error = cfg.load(SETTINGS_PATH)
+	if load_err == OK:
 		for k: Variant in DEFAULTS.keys():
 			var ks: String = str(k)
 			if cfg.has_section_key(SECTION, ks):
 				var raw_val: Variant = cfg.get_value(SECTION, ks, DEFAULTS[ks])
 				_values[ks] = _sanitize_value(ks, raw_val)
+	elif FileAccess.file_exists(SETTINGS_PATH):
+		var bak_path: String = SETTINGS_PATH + ".corrupt.bak"
+		push_warning("ClientSettings: corrupted settings file %s (err=%d); backing up to %s" % [SETTINGS_PATH, load_err, bak_path])
+		var abs_src: String = ProjectSettings.globalize_path(SETTINGS_PATH)
+		var abs_bak: String = ProjectSettings.globalize_path(bak_path)
+		if FileAccess.file_exists(bak_path):
+			var _rm_old: Error = DirAccess.remove_absolute(abs_bak)
+		var _mv_err: Error = DirAccess.rename_absolute(abs_src, abs_bak)
 	_loaded = true
 
 
@@ -130,7 +142,10 @@ static func get_int(key: String, default_val: int = 0) -> int:
 
 static func get_string(key: String, default_val: String = "") -> String:
 	ensure_loaded()
-	return str(_values.get(key, default_val)).strip_edges()
+	var raw: Variant = _values.get(key, default_val)
+	if typeof(raw) != TYPE_STRING:
+		return default_val
+	return String(raw).strip_edges()
 
 
 static func get_float(key: String, default_val: float = 0.0) -> float:

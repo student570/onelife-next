@@ -111,6 +111,19 @@ def _read_data_version(data_dir: Path) -> int:
     return ver
 
 
+def _contains_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf" for ch in text)
+
+
+def _compute_zh_coverage(objects_chinese: dict[int, str]) -> tuple[int, int, float]:
+    total = len(objects_chinese)
+    if total == 0:
+        return 0, 0, 0.0
+    cjk_count = sum(1 for name in objects_chinese.values() if _contains_cjk(name))
+    pct = round((cjk_count / total) * 100.0, 2)
+    return cjk_count, total, pct
+
+
 def _print_truncated(prefix: str, items: list[str] | tuple[str, ...], limit: int) -> None:
     for item in items[:limit]:
         print(f"[{prefix}] {item}", file=sys.stderr)
@@ -312,6 +325,15 @@ def compile_assets(
             chinese_ui=i18n.chinese_ui,
             objects_chinese=filled_zh,
         )
+    zh_cjk_count, zh_total_count, zh_coverage_pct = _compute_zh_coverage(
+        effective_i18n.objects_chinese
+    )
+    if allow_missing_i18n and zh_coverage_pct == 0.0:
+        print(
+            "[WARN] --allow-missing-i18n enabled with 0.0% Chinese (CJK) coverage "
+            f"(0/{zh_total_count} objects); object names fell back to English base_name.",
+            file=sys.stderr,
+        )
 
     out_resolved = out_dir.resolve()
     out_resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -356,11 +378,16 @@ def compile_assets(
             music=music_assets,
         )
 
+        stats_payload: dict[str, Any] = dict(report.stats)
+        stats_payload["zh_coverage_pct"] = zh_coverage_pct
+        stats_payload["zh_cjk_objects"] = zh_cjk_count
+        stats_payload["zh_total_objects"] = zh_total_count
         report_payload = {
             "data_version": manifest.data_version,
             "source_commit": manifest.source_commit,
             "counts": manifest.counts,
-            "stats": report.stats,
+            "zh_coverage_pct": zh_coverage_pct,
+            "stats": stats_payload,
             "split_bundle_bytes": {
                 name: manifest.artifacts[name].size_bytes
                 for name in (

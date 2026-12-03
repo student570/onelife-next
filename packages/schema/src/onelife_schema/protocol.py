@@ -85,6 +85,7 @@ class EntityDelta(msgspec.Struct, frozen=True):
     held_contained_sub_ids: tuple[tuple[int, ...], ...] = ()
     fever: bool = False
     leader_entity_id: int = 0
+    mounted_contained_sub_ids: tuple[tuple[int, ...], ...] = ()
 
 
 class SocialBondInfo(msgspec.Struct, frozen=True):

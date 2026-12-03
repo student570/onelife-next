@@ -3,10 +3,6 @@ class_name LayeredObjectView
 extends Node2D
 ## Static multi-layer object renderer consuming AssetBundleLoader.resolve_object() + get_sprite_texture().
 ## Preserves 1:1 source layer indices (including hidden bone rest poses) for Phase 3B-2 animation tracks.
-## Coordinate handedness note: OneLife uses Y-up (+Y up, positive rotation in turns), while Godot 2D uses
-## Y-down (+Y down, positive rotation clockwise in radians). Layer Y offsets and sprite center anchors are
-## negated accordingly, and per-layer `h_flip` is recorded in `_rest_poses` so LayeredAnimator mirrors
-## rotCenterOffset.x consistently.
 
 const ONELIFE_TILE_PX: float = 128.0
 const BASE_TILE_SIZE: float = 48.0
@@ -38,6 +34,9 @@ var _slot_views: Array[Node2D] = []
 var _slot_rest_poses: Array[Dictionary] = []
 var _no_flip: bool = false
 var _facing_flipped: bool = false
+var _applied_effective_flip: bool = false
+var _facing_dirty: bool = true
+var facing_sync_count: int = 0
 
 
 static func _get_mul_material() -> CanvasItemMaterial:
@@ -125,15 +124,12 @@ func set_object(
 			var smeta: Dictionary = loader.get_sprite_meta(sid)
 			var sprite_scale: float = loader.get_sprite_scale(sid)
 			var eff_scale: float = LAYER_SCALE / sprite_scale
-			var layer_no_flip: bool = bool(smeta.get("no_flip", false))
-			# Convert OneLife Y-up coordinates into Godot Y-down local space.
 			var base_pos: Vector2 = Vector2(float(layer.get("x", 0.0)), -float(layer.get("y", 0.0))) * LAYER_SCALE
 			var base_rot: float = float(layer.get("rot", 0.0)) * TAU
 			var base_mod: Color = Color(
 				float(layer.get("r", 1.0)), float(layer.get("g", 1.0)), float(layer.get("b", 1.0)), 1.0
 			)
 			var is_flipped: bool = bool(layer.get("h_flip", false))
-			# Preserve hidden bone rest pose, h_flip & parent link even if skipped
 			_rest_poses[raw_idx] = {
 				"position": base_pos,
 				"rotation": base_rot,
@@ -141,7 +137,7 @@ func set_object(
 				"scale": Vector2(eff_scale, eff_scale),
 				"parent": int(layer.get("parent", -1)),
 				"h_flip": is_flipped,
-				"no_flip": layer_no_flip,
+				"no_flip": bool(smeta.get("no_flip", false)),
 			}
 
 			if bool(layer.get("skip_drawing", false)):
@@ -167,7 +163,6 @@ func set_object(
 			var anchor_x: float = float(smeta.get("center_anchor_x", 0.0))
 			var anchor_y: float = float(smeta.get("center_anchor_y", 0.0))
 			var is_behind_slot: bool = bool(layer.get("behind_slots", false))
-			var is_behind_player: bool = bool(layer.get("behind_player", false))
 			if is_behind_slot:
 				any_behind = true
 
@@ -178,7 +173,7 @@ func set_object(
 			sp.flip_h = is_flipped
 			sp.modulate = base_mod
 			sp.scale = Vector2(eff_scale, eff_scale)
-			sp.z_index = -1 if is_behind_player else 0
+			sp.z_index = -1 if bool(layer.get("behind_player", false)) else 0
 			if bool(layer.get("additive_blend", false)):
 				sp.material = _get_add_material()
 			elif bool(smeta.get("multiplicative_blend", false)):
@@ -194,30 +189,10 @@ func set_object(
 	has_behind_slots = any_behind
 	_trim_layer_pool(pool_idx)
 	_reorder_children_for_slots()
+	_facing_dirty = true
 	set_facing_flipped(_facing_flipped)
-
 	if _active_sprites.is_empty():
-		var fb_tex: Texture2D = loader.get_object_texture(oid)
-		if fb_tex != null:
-			if _fallback_sprite == null:
-				_fallback_sprite = Sprite2D.new()
-				_fallback_sprite.name = "Fallback"
-				add_child(_fallback_sprite)
-			_fallback_sprite.texture = fb_tex
-			_fallback_sprite.position = Vector2.ZERO
-			_fallback_sprite.offset = Vector2.ZERO
-			_fallback_sprite.rotation = 0.0
-			_fallback_sprite.flip_h = false
-			_fallback_sprite.modulate = Color.WHITE
-			var fb_sz: Vector2 = fb_tex.get_size()
-			if fb_sz.x > 0.0 and fb_sz.y > 0.0:
-				var fit_scale: float = BASE_TILE_SIZE / maxf(fb_sz.x, fb_sz.y)
-				_fallback_sprite.scale = Vector2(fit_scale, fit_scale)
-			else:
-				_fallback_sprite.scale = Vector2.ONE
-			_fallback_sprite.material = null
-			_fallback_sprite.z_index = 0
-			_fallback_sprite.visible = true
+		_fallback_sprite = LayeredObjectSlots.apply_fallback_sprite(self, _fallback_sprite, oid, loader)
 
 
 func set_contained_items(
@@ -227,78 +202,9 @@ func set_contained_items(
 	contained_sub_ids: Array = [],
 ) -> void:
 	clear_contained_items(container_node_name)
-	if contained_ids.is_empty() or loader == null:
-		return
-	var has_any: bool = false
-	for cid_check: int in contained_ids:
-		if cid_check > 0:
-			has_any = true
-			break
-	if not has_any:
-		return
-	var odef: Dictionary = loader.resolve_object(object_id) if object_id > 0 else {}
-	var slots_v: Variant = odef.get("slots", [])
-	var odef_slots: Array = slots_v if slots_v is Array else []
-
-	var cont_root: Node2D = Node2D.new()
-	cont_root.name = container_node_name
-	cont_root.z_index = 0
-	add_child(cont_root)
-	_contained_root = cont_root
-
-	for ci: int in range(contained_ids.size()):
-		var coid: int = contained_ids[ci]
-		if coid <= 0:
-			continue
-		var cv: LayeredObjectView = LayeredObjectView.new()
-		var rest_pos: Vector2 = Vector2.ZERO
-		var rest_rot: float = 0.0
-		var rest_scale: Vector2 = Vector2(0.55, 0.55)
-		var parent_layer: int = -1
-		if ci < odef_slots.size() and odef_slots[ci] is Dictionary:
-			var slot_d: Dictionary = odef_slots[ci]
-			rest_pos = Vector2(
-				float(slot_d.get("x", 0.0)),
-				-float(slot_d.get("y", 0.0)),
-			) * LAYER_SCALE
-			rest_scale = Vector2(0.75, 0.75)
-			parent_layer = int(slot_d.get("parent_layer", -1))
-			if bool(slot_d.get("vertical", false)):
-				var cdef: Dictionary = loader.resolve_object(coid)
-				var ctags_v: Variant = cdef.get("tags", {})
-				if ctags_v is Dictionary:
-					var ctags: Dictionary = ctags_v
-					var vrot: float = float(ctags.get("vert_slot_rot", 0.0))
-					if vrot != 0.0:
-						rest_rot = vrot * TAU
-		else:
-			rest_pos = Vector2(float(ci & 1) * 14.0 - 7.0, -float(ci >> 1) * 12.0 - 6.0)
-
-		cv.position = rest_pos
-		cv.rotation = rest_rot
-		cv.scale = rest_scale
-		cont_root.add_child(cv)
-		cv.set_object(coid, loader, false, -1.0, false, false, true)
-		if ci < contained_sub_ids.size() and contained_sub_ids[ci] is Array:
-			var raw_sub: Array = contained_sub_ids[ci]
-			var sub_ids: Array[int] = []
-			var has_sub: bool = false
-			for sv: Variant in raw_sub:
-				var soid: int = int(sv)
-				sub_ids.append(soid if soid > 0 else 0)
-				if soid > 0:
-					has_sub = true
-			if has_sub:
-				cv.set_contained_items(sub_ids, loader, "SubContained")
-		_slot_views.append(cv)
-		_slot_rest_poses.append({
-			"position": rest_pos,
-			"rotation": rest_rot,
-			"scale": rest_scale,
-			"parent_layer": parent_layer,
-			"slot_index": ci,
-		})
-
+	_contained_root = LayeredObjectSlots.build_contained_items(
+		self, object_id, contained_ids, loader, container_node_name, contained_sub_ids, _slot_views, _slot_rest_poses
+	)
 	_reorder_children_for_slots()
 
 
@@ -317,30 +223,9 @@ func clear_contained_items(container_node_name: String = "Contained") -> void:
 
 
 func _reorder_children_for_slots() -> void:
-	if _contained_root == null or not is_instance_valid(_contained_root):
-		return
-	var cursor: int = 0
-	if has_behind_slots:
-		for i: int in range(_active_sprites.size()):
-			if i < _active_behind_flags.size() and _active_behind_flags[i]:
-				var sp_b: Sprite2D = _active_sprites[i]
-				if is_instance_valid(sp_b) and sp_b.get_parent() == self:
-					move_child(sp_b, cursor)
-					cursor += 1
-		move_child(_contained_root, cursor)
-		cursor += 1
-		for i: int in range(_active_sprites.size()):
-			if i >= _active_behind_flags.size() or not _active_behind_flags[i]:
-				var sp_f: Sprite2D = _active_sprites[i]
-				if is_instance_valid(sp_f) and sp_f.get_parent() == self:
-					move_child(sp_f, cursor)
-					cursor += 1
-	else:
-		for sp_all: Sprite2D in _active_sprites:
-			if is_instance_valid(sp_all) and sp_all.get_parent() == self:
-				move_child(sp_all, cursor)
-				cursor += 1
-		move_child(_contained_root, cursor)
+	LayeredObjectSlots.reorder_children_for_slots(
+		self, _contained_root, has_behind_slots, _active_sprites, _active_behind_flags
+	)
 
 
 func get_slot_count() -> int:
@@ -360,11 +245,17 @@ func get_slot_rest_pose(slot_index: int) -> Dictionary:
 
 
 func set_facing_flipped(flipped: bool) -> void:
+	var effective_flip: bool = flipped and not _no_flip
+	if not _facing_dirty and flipped == _facing_flipped and effective_flip == _applied_effective_flip:
+		if (effective_flip and scale.x < 0.0) or (not effective_flip and scale.x > 0.0):
+			return
 	_facing_flipped = flipped
+	_applied_effective_flip = effective_flip
+	_facing_dirty = false
+	facing_sync_count += 1
 	var mag: float = absf(scale.x)
 	if mag <= 0.0001:
 		mag = 1.0
-	var effective_flip: bool = flipped and not _no_flip
 	scale.x = -mag if effective_flip else mag
 	_sync_no_flip_layers(effective_flip)
 
@@ -421,11 +312,7 @@ func set_layer_live_pose(raw_index: int, pos: Vector2, rot: float, fade: float) 
 			pose["rotation"] = rot
 			pose["fade"] = fade
 			return
-	_live_poses[raw_index] = {
-		"position": pos,
-		"rotation": rot,
-		"fade": fade,
-	}
+	_live_poses[raw_index] = {"position": pos, "rotation": rot, "fade": fade}
 
 
 func get_layer_live_pose(raw_index: int) -> Dictionary:
@@ -454,45 +341,17 @@ func reset_to_rest_poses() -> void:
 			sp.modulate = rest.get("modulate", Color.WHITE)
 			sp.scale = rest.get("scale", Vector2(LAYER_SCALE, LAYER_SCALE))
 	_sync_no_flip_layers(_facing_flipped and not _no_flip)
-	for si: int in range(_slot_views.size()):
-		var sv: Node2D = _slot_views[si]
-		if sv == null or not is_instance_valid(sv):
-			continue
-		var srest: Dictionary = get_slot_rest_pose(si)
-		if not srest.is_empty():
-			sv.position = srest.get("position", Vector2.ZERO)
-			sv.rotation = float(srest.get("rotation", 0.0))
-			sv.scale = srest.get("scale", Vector2(0.75, 0.75))
-			sv.modulate = Color.WHITE
+	LayeredObjectSlots.reset_slot_views_to_rest(_slot_views, _slot_rest_poses)
 
 
 func _update_age_bracket(layer: Dictionary, render_age: float) -> void:
-	var age_start: float = float(layer.get("age_start", -1.0))
-	var age_end: float = float(layer.get("age_end", -1.0))
-	if age_start >= 0.0:
-		if age_start <= render_age:
-			_age_bracket_min = maxf(_age_bracket_min, age_start)
-		else:
-			_age_bracket_max = minf(_age_bracket_max, age_start)
-	if age_end >= 0.0 and age_end < 60.0:
-		if age_end <= render_age:
-			_age_bracket_min = maxf(_age_bracket_min, age_end)
-		else:
-			_age_bracket_max = minf(_age_bracket_max, age_end)
+	var bracket: Vector2 = LayeredObjectSlots.update_age_bracket(layer, render_age, _age_bracket_min, _age_bracket_max)
+	_age_bracket_min = bracket.x
+	_age_bracket_max = bracket.y
 
 
 func _is_age_filtered(layer: Dictionary, render_age: float) -> bool:
-	if render_age < 0.0:
-		return false
-	var age_start: float = float(layer.get("age_start", -1.0))
-	var age_end: float = float(layer.get("age_end", -1.0))
-	if age_start < 0.0 and age_end < 0.0:
-		return false
-	if age_start >= 0.0 and render_age < age_start:
-		return true
-	if age_end >= 0.0 and age_end < 60.0 and render_age >= age_end:
-		return true
-	return false
+	return LayeredObjectSlots.is_age_filtered(layer, render_age)
 
 
 func _reset_visuals() -> void:
@@ -503,29 +362,8 @@ func _reset_visuals() -> void:
 	_live_poses.clear()
 	has_behind_slots = false
 	_no_flip = false
-	for sp: Sprite2D in _layer_pool:
-		if not is_instance_valid(sp):
-			continue
-		sp.visible = false
-		sp.texture = null
-		sp.offset = Vector2.ZERO
-		sp.position = Vector2.ZERO
-		sp.rotation = 0.0
-		sp.flip_h = false
-		sp.modulate = Color.WHITE
-		sp.scale = Vector2.ONE
-		sp.material = null
-		sp.z_index = 0
-	if _fallback_sprite != null and is_instance_valid(_fallback_sprite):
-		_fallback_sprite.visible = false
-		_fallback_sprite.texture = null
-		_fallback_sprite.offset = Vector2.ZERO
-		_fallback_sprite.position = Vector2.ZERO
-		_fallback_sprite.rotation = 0.0
-		_fallback_sprite.flip_h = false
-		_fallback_sprite.modulate = Color.WHITE
-		_fallback_sprite.scale = Vector2.ONE
-		_fallback_sprite.material = null
+	_facing_dirty = true
+	LayeredObjectSlots.reset_sprite_pool(_layer_pool, _fallback_sprite)
 
 
 func _trim_layer_pool(active_count: int) -> void:

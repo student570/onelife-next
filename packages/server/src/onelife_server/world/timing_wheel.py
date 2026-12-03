@@ -13,6 +13,7 @@ from __future__ import annotations
 import heapq
 import itertools
 import math
+from collections.abc import Callable
 
 import msgspec
 from onelife_schema import TransitionRule
@@ -259,7 +260,11 @@ class DecayTimingWheel:
         self._maybe_compact()
         return due
 
-    def rebuild_from_grid(self, grid: ChunkGrid) -> int:
+    def rebuild_from_grid(
+        self,
+        grid: ChunkGrid,
+        is_ephemeral_fn: Callable[[int], bool] | None = None,
+    ) -> int:
         """Rebuild active main-tile and contained-slot timers from persisted ChunkGrid in O(N)."""
         self._heap.clear()
         self._active.clear()
@@ -273,13 +278,17 @@ class DecayTimingWheel:
             if state.object_id > 0 and state.decay_eta_ms > 0:
                 seq = next(self._seq)
                 stretch = _safe_time_stretch(state.decay_time_stretch)
+                ephemeral = (
+                    bool(is_ephemeral_fn(state.object_id)) if is_ephemeral_fn is not None else False
+                )
                 key: TimerKey = (x, y, -1)
-                self._active[key] = (state.decay_eta_ms, seq, state.object_id, stretch, False)
+                self._active[key] = (state.decay_eta_ms, seq, state.object_id, stretch, ephemeral)
                 self._heap.append((state.decay_eta_ms, seq, x, y, -1, state.object_id, stretch))
                 self._chunk_timer_counts[cc] = self._chunk_timer_counts.get(cc, 0) + 1
-                self._persistent_chunk_timer_counts[cc] = (
-                    self._persistent_chunk_timer_counts.get(cc, 0) + 1
-                )
+                if not ephemeral:
+                    self._persistent_chunk_timer_counts[cc] = (
+                        self._persistent_chunk_timer_counts.get(cc, 0) + 1
+                    )
                 self._chunk_keys.setdefault(cc, set()).add(key)
                 restored += 1
             for idx, (c_oid, c_eta) in enumerate(

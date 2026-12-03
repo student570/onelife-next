@@ -31,13 +31,13 @@ static func age_stage_label(age: float) -> String:
 
 
 static func temp_stage_label(temp: float) -> String:
-	if temp < 0.2:
+	if temp < StatusVignette.TEMP_COLD_THRESHOLD:
 		return "极冷"
 	if temp < 0.35:
 		return "偏冷"
 	if temp <= 0.65:
 		return "适温"
-	if temp <= 0.8:
+	if temp <= StatusVignette.TEMP_HOT_THRESHOLD:
 		return "偏热"
 	return "过热"
 
@@ -54,18 +54,19 @@ static func net_dot_color(status_txt: String) -> Color:
 static func refresh_condition(hud: HudPanel) -> void:
 	if hud._curse_lbl == null:
 		return
+	var parts: PackedStringArray = []
 	if hud._is_dying:
-		hud._curse_lbl.text = "濒死！立即进食或等待喂食"
-		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
-	elif hud._is_bleeding:
-		hud._curse_lbl.text = "流血中！请速用绷带/无菌羊毛垫 /heal"
-		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
-	elif hud._is_fever:
-		hud._curse_lbl.text = "黄热病/发烧！注意保暖进食"
-		hud._curse_lbl.add_theme_color_override("font_color", Color(1.0, 0.72, 0.16))
-	elif hud._is_cursed:
-		hud._curse_lbl.text = "诅咒: C+ (被诅咒)"
-		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
+		parts.append("濒死！立即进食或等待喂食")
+	if hud._is_bleeding:
+		parts.append("流血中！请速用绷带/无菌羊毛垫 /heal")
+	if hud._is_fever:
+		parts.append("黄热病/发烧！注意保暖进食")
+	if hud._is_cursed and parts.is_empty():
+		parts.append("诅咒: C+ (被诅咒)")
+	if not parts.is_empty():
+		hud._curse_lbl.text = " | ".join(parts)
+		var col: Color = UiTheme.COLOR_CRIMSON if (hud._is_dying or hud._is_bleeding or hud._is_cursed) else Color(1.0, 0.72, 0.16)
+		hud._curse_lbl.add_theme_color_override("font_color", col)
 	else:
 		hud._curse_lbl.text = "状态: 正常"
 		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
@@ -111,13 +112,30 @@ static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
 	refresh_lineage(hud)
 
 
+static func _sync_equipment_world_view(hud: HudPanel) -> void:
+	if hud.equipment_bar == null:
+		return
+	if hud.equipment_bar.world_view != null and is_instance_valid(hud.equipment_bar.world_view):
+		return
+	var parent_node: Node = hud.get_parent()
+	if parent_node != null and is_instance_valid(parent_node):
+		var raw_wv: Variant = parent_node.get("world_view")
+		if raw_wv is WorldView:
+			var wv: WorldView = raw_wv
+			if is_instance_valid(wv):
+				hud.equipment_bar.world_view = wv
+
+
 static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
-	hud._char_name = str(ed.get("name", ""))
+	var new_name: String = str(ed.get("name", ""))
+	var name_changed: bool = new_name != hud._char_name
+	hud._char_name = new_name
+	_sync_equipment_world_view(hud)
 	var held_pid: int = int(ed.get("held_player_id", 0))
 	var held_oid: int = int(ed.get("held_object_id", 0))
 	var held_txt: String = "空"
 	if held_pid > 0:
-		var baby_name: String = str(ed.get("held_player_name", "")).strip_edges()
+		var baby_name: String = hud.equipment_bar.resolve_held_player_name(ed, held_pid) if hud.equipment_bar != null else str(ed.get("held_player_name", "")).strip_edges()
 		held_txt = ("婴儿 %s (#%d)" % [baby_name, held_pid]) if baby_name != "" else ("婴儿 #%d" % held_pid)
 	elif held_oid > 0:
 		held_txt = hud._resolve_food_name(held_oid)
@@ -131,7 +149,8 @@ static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
 		hud._is_fever = bool(ed.get("fever", false))
 	hud.status_vignette.update_state(hud._last_temperature, hud._is_dying, hud._is_bleeding, hud._is_fever)
 	refresh_condition(hud)
-	refresh_lineage(hud)
+	if name_changed:
+		refresh_lineage(hud)
 
 
 static func refresh_debug(hud: HudPanel, force: bool) -> void:
@@ -211,7 +230,7 @@ static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
 	hud._last_ate_lbl.text = "上次进食: " + ate_name if ate_name != "" else ""
 	hud._last_ate_lbl.visible = ate_name != ""
 	hud._temp_lbl.text = "体温: %s (%.2f)" % [temp_stage_label(temp), temp]
-	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_FROST if temp < 0.25 else (Color(1.0, 0.52, 0.36) if temp > 0.75 else UiTheme.COLOR_CREAM))
+	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_FROST if temp < StatusVignette.TEMP_COLD_THRESHOLD else (Color(1.0, 0.52, 0.36) if temp > StatusVignette.TEMP_HOT_THRESHOLD else UiTheme.COLOR_CREAM))
 	hud.set_status("年龄: %.1f/60 (%s) | 位置: (%d,%d)" % [age, age_stage_label(age), hud._player_tile.x, hud._player_tile.y])
 
 
@@ -239,6 +258,7 @@ static func reset_session(hud: HudPanel) -> void:
 	hud._food_lbl.text = "饱食: 0/20 | +0"
 	hud._craving_lbl.text = "渴望: 无"
 	hud._temp_lbl.text = "体温: 适温 (0.50)"
+	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CREAM)
 	hud._home_lbl.text = "归巢: 无"
 	hud._held_lbl.text = "手持: 空"
 	hud._equip_lbl.text = "衣物: 0/6"
@@ -257,9 +277,10 @@ static func reset_session(hud: HudPanel) -> void:
 	ClientSettings.ensure_loaded()
 	hud._sync_flags_from_settings()
 	hud.refresh_debug_overlay(true)
+	hud._reopen_update_after_settings = false
+	hud._reopen_login_after_settings = false
 	if hud.settings_page.visible:
 		hud.settings_page.close_panel(true)
-	hud._reopen_login_after_settings = false
 	hud.login_screen.clear_secret_key()
 	hud.login_screen.clear_pending()
 	hud.login_screen.set_login_busy(false)

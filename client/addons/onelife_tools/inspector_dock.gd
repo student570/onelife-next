@@ -53,82 +53,7 @@ func _initial_reload() -> void:
 		var _res: Dictionary = reload()
 
 func _build_ui() -> void:
-	_search_timer = Timer.new()
-	_search_timer.one_shot = true
-	_search_timer.wait_time = SEARCH_DEBOUNCE_SEC
-	var _ce: int = _search_timer.timeout.connect(_apply_search_filter)
-	add_child(_search_timer)
-
-	_search_edit = LineEdit.new()
-	_search_edit.placeholder_text = "ID / 中文名 / base_name"
-	_ce = _search_edit.text_changed.connect(_on_search_changed)
-	add_child(_search_edit)
-
-	_results = ItemList.new()
-	_results.custom_minimum_size = Vector2(0.0, 100.0)
-	_ce = _results.item_selected.connect(_on_result_selected)
-	add_child(_results)
-
-	_preview_host = Control.new()
-	_preview_host.custom_minimum_size = Vector2(0.0, 140.0)
-	_preview_host.clip_contents = true
-	_ce = _preview_host.resized.connect(_center_preview)
-	add_child(_preview_host)
-	preview_view = LayeredObjectView.new()
-	preview_view.position = Vector2(130.0, 100.0)
-	_preview_host.add_child(preview_view)
-	_center_preview()
-
-	var age_row: HFlowContainer = HFlowContainer.new()
-	add_child(age_row)
-	for a: float in AGES:
-		var ab: Button = Button.new()
-		ab.text = "age %d" % int(a)
-		_ce = ab.pressed.connect(set_preview_age.bind(a))
-		age_row.add_child(ab)
-	_worn_check = CheckBox.new()
-	_worn_check.text = "worn"
-	_ce = _worn_check.toggled.connect(set_preview_worn)
-	age_row.add_child(_worn_check)
-	_held_check = CheckBox.new()
-	_held_check.text = "held"
-	_ce = _held_check.toggled.connect(set_preview_held)
-	age_row.add_child(_held_check)
-
-	var anim_row: HFlowContainer = HFlowContainer.new()
-	add_child(anim_row)
-	var names: Array[String] = ["GROUND", "MOVING", "HELD"]
-	var types: Array[int] = [LayeredAnimator.ANIM_GROUND, LayeredAnimator.ANIM_MOVING, LayeredAnimator.ANIM_HELD]
-	for i: int in range(names.size()):
-		var b: Button = Button.new()
-		b.text = names[i]
-		_ce = b.pressed.connect(play_anim.bind(types[i]))
-		anim_row.add_child(b)
-	var pause_btn: Button = Button.new()
-	pause_btn.text = "Pause"
-	_ce = pause_btn.pressed.connect(toggle_pause)
-	anim_row.add_child(pause_btn)
-	var reset_btn: Button = Button.new()
-	reset_btn.text = "Reset"
-	_ce = reset_btn.pressed.connect(reset_anim)
-	anim_row.add_child(reset_btn)
-
-	_info = _make_log(120.0)
-	add_child(_info)
-
-	var tool_row: HBoxContainer = HBoxContainer.new()
-	add_child(tool_row)
-	var reload_btn: Button = Button.new()
-	reload_btn.text = "Reload"
-	_ce = reload_btn.pressed.connect(reload)
-	tool_row.add_child(reload_btn)
-	var audit_btn: Button = Button.new()
-	audit_btn.text = "Audit"
-	_ce = audit_btn.pressed.connect(run_audit)
-	tool_row.add_child(audit_btn)
-
-	_report = _make_log(160.0)
-	add_child(_report)
+	OneLifeInspectorDockUi.build_ui(self)
 
 func _center_preview() -> void:
 	if preview_view == null or _preview_host == null:
@@ -140,12 +65,7 @@ func _center_preview() -> void:
 		preview_view.position = Vector2(130.0, 100.0)
 
 func _make_log(min_h: float) -> RichTextLabel:
-	var rt: RichTextLabel = RichTextLabel.new()
-	rt.bbcode_enabled = false
-	rt.selection_enabled = true
-	rt.scroll_following = false
-	rt.custom_minimum_size = Vector2(0.0, min_h)
-	return rt
+	return OneLifeInspectorDockUi.make_log(min_h)
 
 func cleanup() -> void:
 	_initial_reload_done = true
@@ -358,63 +278,13 @@ func step_anim(delta: float) -> void:
 	LayeredAnimator.apply(preview_view, def, anim_elapsed)
 
 func get_info_lines() -> Array[String]:
-	var lines: Array[String] = []
-	if loader == null or selected_id <= 0:
-		return lines
-	var oid: int = selected_id
-	var d: Dictionary = loader.resolve_object(oid)
-	lines.append("id: %d" % oid)
-	lines.append("name: %s" % loader.get_object_display_name(oid))
-	lines.append("zh: %s" % _chinese_name(oid))
-	lines.append("base_name: %s" % _base_name(oid))
-	var chain: Array[String] = []
-	var cur: int = oid
-	var guard: int = 0
-	while (loader.dummy_overrides.has(cur) or loader.dummy_overrides.has(str(cur))) and guard <= AssetAudit.MAX_DEPTH:
-		var ov_v: Variant = loader.dummy_overrides[cur] if loader.dummy_overrides.has(cur) else loader.dummy_overrides[str(cur)]
-		var ov: Dictionary = ov_v if ov_v is Dictionary else {}
-		cur = int(ov.get("parent_id", 0))
-		chain.append(str(cur))
-		guard += 1
-	lines.append("parents: %s" % (" -> ".join(chain) if not chain.is_empty() else "(base)"))
-	var layers_v: Variant = d.get("layers", [])
-	var layer_count: int = 0
-	if layers_v is Array:
-		var layers_arr: Array = layers_v
-		layer_count = layers_arr.size()
-	lines.append("layers: %d" % layer_count)
-	lines.append("active_layers: %d" % (preview_view.get_active_layer_count() if preview_view != null else 0))
-	lines.append("clothing: %s" % str(d.get("clothing", "")))
-	lines.append("creation_sound: %s" % str(d.get("creation_sound", "")))
-	var anims: Array[String] = []
-	var type_names: Dictionary = {
-		LayeredAnimator.ANIM_GROUND: "GROUND",
-		LayeredAnimator.ANIM_MOVING: "MOVING",
-		LayeredAnimator.ANIM_HELD: "HELD",
-	}
-	for t_v: Variant in type_names.keys():
-		var t: int = int(t_v)
-		if anim_loader != null and anim_loader.has_animation(oid, t, loader):
-			anims.append(str(type_names[t_v]))
-	lines.append("animations: %s" % (", ".join(anims) if not anims.is_empty() else "(none)"))
-	return lines
+	return OneLifeInspectorDockUi.build_info_lines(self)
 
 func _show_info() -> void:
 	_write_log(_info, get_info_lines())
 
 func _write_log(rt: RichTextLabel, lines: Array[String]) -> void:
-	if rt == null:
-		return
-	rt.clear()
-	var n: int = mini(lines.size(), MAX_LOG_LINES)
-	for i: int in range(n):
-		var is_err: bool = lines[i].begins_with("  !")
-		var col: Color = Color(1.0, 0.5, 0.4) if is_err else Color(0.9, 0.9, 0.85)
-		for seg: String in lines[i].split("\n"):
-			rt.push_color(col)
-			rt.add_text(seg)
-			rt.pop()
-			rt.newline()
+	OneLifeInspectorDockUi.write_log(rt, lines, MAX_LOG_LINES)
 
 func run_audit() -> Dictionary:
 	last_audit = AssetAudit.run(loader, anim_loader, assets_root)

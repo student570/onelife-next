@@ -4,13 +4,18 @@ extends Control
 
 const TEMP_COLD_THRESHOLD: float = 0.25
 const TEMP_HOT_THRESHOLD: float = 0.75
+const PULSE_REDRAW_INTERVAL: float = 1.0 / 15.0
 
 var _temperature: float = 0.5
 var _is_dying: bool = false
 var _is_bleeding: bool = false
 var _is_fever: bool = false
 var _pulse_time: float = 0.0
+var _pulse_redraw_accum: float = 0.0
+var _last_state_key: String = ""
+var _had_active_crisis: bool = false
 var _is_headless: bool = false
+var redraw_request_count: int = 0
 
 
 class TempGauge:
@@ -39,7 +44,10 @@ class TempGauge:
 		_grad_tex.fill_to = Vector2(1.0, 0.5)
 
 	func set_temperature(temp: float) -> void:
-		temperature = clampf(temp, 0.0, 1.0)
+		var clamped: float = clampf(temp, 0.0, 1.0)
+		if absf(clamped - temperature) < 0.005:
+			return
+		temperature = clamped
 		queue_redraw()
 
 	func _draw() -> void:
@@ -70,18 +78,44 @@ func _init() -> void:
 
 
 func _ready() -> void:
-	set_process(not _is_headless and visible and is_crisis_active())
+	set_process(not _is_headless and visible and _is_pulsing_active())
+
+
+func _is_pulsing_active() -> bool:
+	return _is_dying or _is_bleeding or _is_fever
+
+
+func _quantized_state_key(temp: float, is_dying: bool, is_bleeding: bool, is_fever: bool) -> String:
+	var temp_q: int = -1
+	if temp < TEMP_COLD_THRESHOLD or temp > TEMP_HOT_THRESHOLD:
+		temp_q = roundi(temp * 50.0)
+	return "%d:%d:%d:%d" % [temp_q, 1 if is_dying else 0, 1 if is_bleeding else 0, 1 if is_fever else 0]
+
+
+func _request_redraw() -> void:
+	redraw_request_count += 1
+	if not _is_headless:
+		queue_redraw()
 
 
 func update_state(temperature: float, is_dying: bool, is_bleeding: bool, is_fever: bool = false) -> void:
-	_temperature = clampf(temperature, 0.0, 1.0)
+	var clamped_t: float = clampf(temperature, 0.0, 1.0)
+	_temperature = clamped_t
 	_is_dying = is_dying
 	_is_bleeding = is_bleeding
 	_is_fever = is_fever
 	var active: bool = is_crisis_active()
-	set_process(not _is_headless and visible and active)
-	if not _is_headless:
-		queue_redraw()
+	var pulsing: bool = _is_pulsing_active()
+	set_process(not _is_headless and visible and pulsing)
+	if not pulsing:
+		_pulse_redraw_accum = 0.0
+	var state_key: String = _quantized_state_key(clamped_t, is_dying, is_bleeding, is_fever)
+	if state_key == _last_state_key:
+		return
+	_last_state_key = state_key
+	if active or _had_active_crisis:
+		_had_active_crisis = active
+		_request_redraw()
 
 
 func is_crisis_active() -> bool:
@@ -102,22 +136,47 @@ func get_crisis_kind() -> String:
 	return "normal"
 
 
+func get_active_crises() -> PackedStringArray:
+	var active: PackedStringArray = []
+	if _is_dying:
+		active.append("dying")
+	if _is_bleeding:
+		active.append("bleeding")
+	if _is_fever:
+		active.append("fever")
+	if _temperature < TEMP_COLD_THRESHOLD:
+		active.append("cold")
+	elif _temperature > TEMP_HOT_THRESHOLD:
+		active.append("hot")
+	return active
+
+
 func reset() -> void:
+	var was_active: bool = _had_active_crisis or is_crisis_active()
 	_temperature = 0.5
 	_is_dying = false
 	_is_bleeding = false
 	_is_fever = false
 	_pulse_time = 0.0
+	_pulse_redraw_accum = 0.0
+	_last_state_key = ""
+	_had_active_crisis = false
 	set_process(false)
-	if not _is_headless:
-		queue_redraw()
+	if was_active:
+		_request_redraw()
 
 
 func _process(delta: float) -> void:
-	if _is_headless or not visible or not is_crisis_active():
+	if not visible or not is_crisis_active():
+		_pulse_redraw_accum = 0.0
+		return
+	if not _is_pulsing_active():
 		return
 	_pulse_time += delta
-	queue_redraw()
+	_pulse_redraw_accum += delta
+	if _pulse_redraw_accum >= PULSE_REDRAW_INTERVAL:
+		_pulse_redraw_accum = fmod(_pulse_redraw_accum, PULSE_REDRAW_INTERVAL)
+		_request_redraw()
 
 
 func _draw() -> void:
@@ -129,7 +188,7 @@ func _draw() -> void:
 
 	var pulse: float = 0.72 + 0.28 * sin(_pulse_time * 5.2)
 	if _is_dying or _is_bleeding:
-		var base_a: float = (0.34 if _is_dying else 0.22) * pulse
+		var base_a: float = (0.40 if (_is_dying and _is_bleeding) else (0.34 if _is_dying else 0.22)) * pulse
 		_draw_edge_glow(sz, Color(0.88, 0.14, 0.12, base_a), 58.0)
 
 	if _is_fever:

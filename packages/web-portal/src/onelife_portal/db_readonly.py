@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import sqlite3
 import threading
 import time
@@ -15,28 +14,22 @@ from urllib.parse import quote
 
 import msgspec
 
+from onelife_portal.db_leaderboards import (
+    as_int as _as_int,
+)
+from onelife_portal.db_leaderboards import (
+    build_leaderboard_snapshot,
+    slice_leaderboard_snapshot,
+)
+
 MAX_LEADERBOARD_LIMIT: int = 100
 MAX_HISTORY_PAGE_SIZE: int = 100
 MAX_AUDIT_LIMIT: int = 200
 DEFAULT_MAX_EVENT_SCAN_ROWS: int = 10_000
 _SQL_BATCH_SIZE: int = 500
+_REQUIRED_CORE_TABLES: frozenset[str] = frozenset({"chunks", "append_events"})
 
 logger = logging.getLogger(__name__)
-
-
-def _as_int(val: object, default: int = 0) -> int:
-    if isinstance(val, bool):
-        return int(val)
-    if isinstance(val, int):
-        return val
-    if isinstance(val, float):
-        return int(val) if math.isfinite(val) else default
-    if isinstance(val, str):
-        try:
-            return int(val)
-        except ValueError:
-            return default
-    return default
 
 
 class ReadOnlyPortalDB:
@@ -53,6 +46,7 @@ class ReadOnlyPortalDB:
         self._backup_status_path = backup_status_path
         self._max_event_scan_rows = max(1, int(max_event_scan_rows))
         self._lb_lock = threading.Lock()
+        self._lb_rebuild_lock = threading.Lock()
         self._lb_snapshot: tuple[float, dict[str, object]] | None = None
 
     @property
@@ -78,6 +72,28 @@ class ReadOnlyPortalDB:
                 except sqlite3.Error:
                     pass
             return None
+
+    def check_health(self) -> str:
+        conn = self.connect_ro()
+        if conn is None:
+            return "unavailable"
+        try:
+            conn.execute("SELECT 1").fetchone()
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'table' AND name IN ('chunks', 'append_events')"
+            ).fetchall()
+            present = {str(r[0]) for r in rows if r}
+            if not _REQUIRED_CORE_TABLES.issubset(present):
+                return "schema_missing"
+            return "ok"
+        except sqlite3.Error:
+            return "unavailable"
+        finally:
+            conn.close()
+
+    def ping(self) -> bool:
+        return self.check_health() == "ok"
 
     def _decode_event_rows(
         self,
@@ -209,16 +225,7 @@ class ReadOnlyPortalDB:
     def _slice_leaderboard_snapshot(
         self, snapshot: dict[str, object], capped: int
     ) -> dict[str, object]:
-        longevity = cast(list[dict[str, object]], snapshot["longevity"])
-        evergreen = cast(list[dict[str, object]], snapshot["evergreen"])
-        bonds = cast(list[dict[str, object]], snapshot["bonds"])
-        summary = cast(dict[str, object], snapshot["summary"])
-        return {
-            "longevity": longevity[:capped],
-            "evergreen": evergreen[:capped],
-            "bonds": bonds[:capped],
-            "summary": dict(summary),
-        }
+        return slice_leaderboard_snapshot(snapshot, capped)
 
     def get_leaderboards(self, *, limit: int = 20, cache_ttl_sec: float = 5.0) -> dict[str, object]:
         capped = max(1, min(limit, MAX_LEADERBOARD_LIMIT))
@@ -231,126 +238,23 @@ class ReadOnlyPortalDB:
             ):
                 return self._slice_leaderboard_snapshot(self._lb_snapshot[1], capped)
 
-        soul_life: dict[str, dict[str, object]] = {}
-        life_count = 0
-        for _seq, _ts_ms, rec in self._iter_events("life_history"):
-            life_count += 1
-            soul_id = rec.get("soul_id")
-            if not isinstance(soul_id, str) or not soul_id.strip():
-                continue
-            soul_key = soul_id.strip().lower()
-            age = _as_int(rec.get("age_years"))
-            is_eve = bool(rec.get("is_eve", False))
-            char_name = str(rec.get("character_name", ""))
-            ts_val = _as_int(rec.get("ts_ms"))
-            eve_id = _as_int(rec.get("lineage_eve_id"))
-            agg = soul_life.get(soul_key)
-            if agg is None:
-                soul_life[soul_key] = {
-                    "soulId": soul_id.strip(),
-                    "bestAge": age,
-                    "bestLifeChar": char_name,
-                    "bestLifeTs": ts_val,
-                    "lineageEveId": eve_id,
-                    "totalLives": 1,
-                    "totalYears": age,
-                    "eveCount": 1 if is_eve else 0,
-                }
-            else:
-                agg["totalLives"] = _as_int(agg["totalLives"]) + 1
-                agg["totalYears"] = _as_int(agg["totalYears"]) + age
-                if is_eve:
-                    agg["eveCount"] = _as_int(agg["eveCount"]) + 1
-                if age > _as_int(agg["bestAge"]):
-                    agg["bestAge"] = age
-                    agg["bestLifeChar"] = char_name
-                    agg["bestLifeTs"] = ts_val
-                    agg["lineageEveId"] = eve_id
+        with self._lb_rebuild_lock:
+            now_m = time.monotonic()
+            with self._lb_lock:
+                if (
+                    cache_ttl_sec > 0.0
+                    and self._lb_snapshot is not None
+                    and (now_m - self._lb_snapshot[0]) < cache_ttl_sec
+                ):
+                    return self._slice_leaderboard_snapshot(self._lb_snapshot[1], capped)
+            return self._rebuild_leaderboards_unlocked(capped)
 
-        longevity = sorted(
-            soul_life.values(),
-            key=lambda x: (-_as_int(x["bestAge"]), -_as_int(x["totalLives"]), str(x["soulId"])),
-        )[:MAX_LEADERBOARD_LIMIT]
-        evergreen = sorted(
-            soul_life.values(),
-            key=lambda x: (
-                -_as_int(x["totalYears"]),
-                -_as_int(x["totalLives"]),
-                str(x["soulId"]),
-            ),
-        )[:MAX_LEADERBOARD_LIMIT]
-
-        bond_stats: dict[str, dict[str, object]] = {}
-        partners_by_soul: dict[str, set[str]] = {}
-        rel_count = 0
-        for _seq, _ts_ms, rec in self._iter_events("relation_history"):
-            rel_count += 1
-            soul_a = rec.get("soul_a")
-            soul_b = rec.get("soul_b")
-            a_norm = soul_a.strip().lower() if isinstance(soul_a, str) and soul_a.strip() else ""
-            b_norm = soul_b.strip().lower() if isinstance(soul_b, str) and soul_b.strip() else ""
-            # Skip self-referential relation records to prevent double-counting.
-            if a_norm and a_norm == b_norm:
-                continue
-            btype = str(rec.get("bond_type", ""))
-            event = str(rec.get("event", ""))
-            for me, other in ((soul_a, soul_b), (soul_b, soul_a)):
-                if not isinstance(me, str) or not me.strip():
-                    continue
-                me_key = me.strip().lower()
-                entry = bond_stats.setdefault(
-                    me_key,
-                    {
-                        "soulId": me.strip(),
-                        "formedCount": 0,
-                        "loverCount": 0,
-                        "bestieCount": 0,
-                        "broCount": 0,
-                        "familyCount": 0,
-                        "goldenCoupleCount": 0,
-                        "uniquePartners": 0,
-                    },
-                )
-                if event == "formed":
-                    entry["formedCount"] = _as_int(entry["formedCount"]) + 1
-                    key_map = {
-                        "lover": "loverCount",
-                        "bestie": "bestieCount",
-                        "bro": "broCount",
-                        "family": "familyCount",
-                    }
-                    if btype in key_map:
-                        k = key_map[btype]
-                        entry[k] = _as_int(entry[k]) + 1
-                elif event == "golden_couple":
-                    entry["goldenCoupleCount"] = _as_int(entry["goldenCoupleCount"]) + 1
-                if isinstance(other, str) and other.strip():
-                    other_key = other.strip().lower()
-                    if other_key != me_key:
-                        partners_by_soul.setdefault(me_key, set()).add(other_key)
-        for sid, pset in partners_by_soul.items():
-            if sid in bond_stats:
-                bond_stats[sid]["uniquePartners"] = len(pset)
-
-        bonds = sorted(
-            bond_stats.values(),
-            key=lambda x: (
-                -_as_int(x["formedCount"]),
-                -_as_int(x["goldenCoupleCount"]),
-                str(x["soulId"]),
-            ),
-        )[:MAX_LEADERBOARD_LIMIT]
-
-        snapshot: dict[str, object] = {
-            "longevity": longevity,
-            "evergreen": evergreen,
-            "bonds": bonds,
-            "summary": {
-                "totalLives": life_count,
-                "totalSouls": len(soul_life),
-                "totalRelations": rel_count,
-            },
-        }
+    def _rebuild_leaderboards_unlocked(self, capped: int) -> dict[str, object]:
+        snapshot = build_leaderboard_snapshot(
+            self._iter_events("life_history"),
+            self._iter_events("relation_history"),
+            max_limit=MAX_LEADERBOARD_LIMIT,
+        )
         with self._lb_lock:
             self._lb_snapshot = (time.monotonic(), snapshot)
         return self._slice_leaderboard_snapshot(snapshot, capped)

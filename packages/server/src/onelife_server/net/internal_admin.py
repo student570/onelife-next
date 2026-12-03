@@ -150,7 +150,9 @@ class InternalAdminServer:
         ]
         if len(token_values) != 1:
             return False
-        return hmac.compare_digest(token_values[0], self._admin_token)
+        return hmac.compare_digest(
+            token_values[0].encode("utf-8"), self._admin_token.encode("utf-8")
+        )
 
     async def _process_single_request(self, stream: SocketStream, conn: h11.Connection) -> None:
         request: h11.Request | None = None

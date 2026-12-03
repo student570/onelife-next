@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 
 import msgspec
@@ -189,6 +189,8 @@ def build_tick_broadcast(
     now_ms: int | None = None,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     fresh_gens_budget: int = MAX_FRESH_CHUNK_GENS_PER_TICK,
+    dirty_entity_ids: Collection[int] | None = None,
+    rejected_move_eids: Collection[int] | None = None,
 ) -> TickBroadcast:
     """Assemble per-session AOI ChunkDeltaBatch & AOI-filtered EntityDeltaBatch packets."""
     del removed_ids  # left_ids is derived from prev_vis - visible_now per session
@@ -198,6 +200,11 @@ def build_tick_broadcast(
     for e in all_ents:
         cc = world_to_chunk(e.x, e.y)[0]
         entities_by_chunk.setdefault(cc, []).append(e)
+
+    dirty_set: frozenset[int] = frozenset(dirty_entity_ids) if dirty_entity_ids else frozenset()
+    rejected_set: frozenset[int] = (
+        frozenset(rejected_move_eids) if rejected_move_eids else frozenset()
+    )
 
     # Pre-encode deduplicated changed chunk batches once outside the session loop
     encoded_changed_chunks: dict[ChunkCoord, list[bytes]] = {}
@@ -210,6 +217,14 @@ def build_tick_broadcast(
     # Cache full chunk snapshots across sessions entering the same chunk in this tick
     encoded_full_chunks: dict[ChunkCoord, list[bytes]] = {}
     fresh_gens_used = 0
+
+    def _get_delta(target: PlayerEntity) -> EntityDelta:
+        oid = target.entity_id
+        d = deltas_by_eid.get(oid)
+        if d is None:
+            d = target.to_delta(now_ms=now_ms)
+            deltas_by_eid[oid] = d
+        return d
 
     for sid in entities.session_ids():
         ent = entities.get_by_session(sid)
@@ -259,7 +274,7 @@ def build_tick_broadcast(
 
         # AOI-culled entity visibility in O(9 + local_ents) via chunk spatial index
         visible_now: set[int] = set()
-        visible_deltas: list[EntityDelta] = []
+        visible_entities: list[PlayerEntity] = []
         candidates: list[PlayerEntity]
         if ent.vog_enabled:
             candidates = all_ents
@@ -281,19 +296,27 @@ def build_tick_broadcast(
             if oid in visible_now:
                 continue
             visible_now.add(oid)
-            d = deltas_by_eid.get(oid)
-            if d is None:
-                d = other.to_delta(now_ms=now_ms)
-                deltas_by_eid[oid] = d
-            visible_deltas.append(d)
+            visible_entities.append(other)
 
         prev_vis = ent.visible_entity_ids
         left_ids = tuple(sorted(prev_vis - visible_now))
         entered_ids = visible_now - prev_vis
         ent.visible_entity_ids = visible_now
 
-        if entity_dirty or entered_ids or left_ids:
-            packets.extend(_encode_entity_batches_bounded(tick_number, visible_deltas, left_ids))
+        self_rejected = ent.entity_id in rejected_set
+        if entity_dirty:
+            send_deltas = [_get_delta(other) for other in visible_entities]
+            packets.extend(_encode_entity_batches_bounded(tick_number, send_deltas, left_ids))
+        else:
+            session_dirty_ids = visible_now & dirty_set
+            if session_dirty_ids or entered_ids or left_ids or self_rejected:
+                send_ids = session_dirty_ids | entered_ids
+                if self_rejected:
+                    send_ids = send_ids | {ent.entity_id}
+                send_deltas = [
+                    _get_delta(other) for other in visible_entities if other.entity_id in send_ids
+                ]
+                packets.extend(_encode_entity_batches_bounded(tick_number, send_deltas, left_ids))
 
         if not packets:
             per_session.pop(sid, None)

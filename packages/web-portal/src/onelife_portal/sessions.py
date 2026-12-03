@@ -145,7 +145,7 @@ def verify_session_cookie(
     if not payload_b64.isascii() or not provided_sig.isascii():
         return None
     expected_sig = _sign(payload_b64, secret=secret.encode("utf-8"), domain_prefix=domain_prefix)
-    if not hmac.compare_digest(provided_sig, expected_sig):
+    if not hmac.compare_digest(provided_sig.encode("utf-8"), expected_sig.encode("utf-8")):
         return None
     raw_json = _b64_decode(payload_b64)
     if raw_json is None:

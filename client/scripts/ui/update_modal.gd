@@ -6,6 +6,8 @@ signal update_confirmed(plan: Dictionary)
 signal update_cancelled()
 signal update_later_requested()
 signal restart_requested()
+signal retry_check_requested()
+signal open_settings_requested()
 
 var _panel: PanelContainer = null
 var _title_lbl: Label = null
@@ -17,6 +19,7 @@ var _status_lbl: Label = null
 var _primary_btn: Button = null
 var _later_btn: Button = null
 var _cancel_btn: Button = null
+var _settings_btn: Button = null
 var _plan: Dictionary = {}
 var _is_forced: bool = false
 var _is_downloading: bool = false
@@ -25,18 +28,18 @@ var _needs_restart: bool = false
 
 
 func _ready() -> void:
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	visible = false
 	theme = UiTheme.get_theme()
 
 	var center: CenterContainer = CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 
 	_panel = PanelContainer.new()
 	_panel.custom_minimum_size = Vector2(500.0, 340.0)
-	_panel.add_theme_stylebox_override("panel", UiTheme.make_panel_style(UiTheme.COLOR_WALNUT, UiTheme.COLOR_GOLD))
+	_panel.add_theme_stylebox_override("panel", UiTheme.make_card_style(UiTheme.COLOR_WALNUT, UiTheme.COLOR_GOLD))
 	center.add_child(_panel)
 
 	var vbox: VBoxContainer = VBoxContainer.new()
@@ -90,9 +93,23 @@ func _ready() -> void:
 	_ce = _cancel_btn.pressed.connect(_on_cancel_pressed)
 	btn_row.add_child(_cancel_btn)
 
+	_settings_btn = UiTheme.make_button("打开设置")
+	_settings_btn.visible = false
+	_ce = _settings_btn.pressed.connect(_on_settings_pressed)
+	btn_row.add_child(_settings_btn)
+
 
 func is_modal_open() -> bool:
 	return visible
+
+
+func _has_valid_plan() -> bool:
+	if not _plan.has("delta_files"):
+		return false
+	var files_raw: Variant = _plan.get("delta_files", null)
+	if not (files_raw is Array):
+		return false
+	return str(_plan.get("latest_version", "")).strip_edges() != ""
 
 
 func show_update_plan(plan: Dictionary) -> void:
@@ -139,13 +156,21 @@ func show_update_plan(plan: Dictionary) -> void:
 	if _status_lbl != null:
 		_status_lbl.text = "当前版本过旧，请更新后继续连接服务器。" if _is_forced else "更新过程中不会覆盖你的本地设置。"
 		_status_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON if _is_forced else UiTheme.COLOR_MUTED)
+	var valid_plan: bool = _has_valid_plan()
 	if _primary_btn != null:
 		_primary_btn.disabled = false
-		_primary_btn.text = "前往下载页面" if engine_up else "立即增量更新"
+		if engine_up:
+			_primary_btn.text = "前往下载页面"
+		elif not valid_plan:
+			_primary_btn.text = "重新检查更新"
+		else:
+			_primary_btn.text = "立即增量更新"
 	if _later_btn != null:
 		_later_btn.visible = not _is_forced
 	if _cancel_btn != null:
 		_cancel_btn.visible = false
+	if _settings_btn != null:
+		_settings_btn.visible = _is_forced and not valid_plan and not engine_up
 	visible = true
 
 
@@ -176,6 +201,8 @@ func show_outdated_fallback(reason: String) -> void:
 		_later_btn.visible = false
 	if _cancel_btn != null:
 		_cancel_btn.visible = false
+	if _settings_btn != null:
+		_settings_btn.visible = false
 	visible = true
 
 
@@ -200,6 +227,8 @@ func set_progress(done_bytes: int, total_bytes: int, done_files: int, total_file
 		_later_btn.visible = false
 	if _cancel_btn != null:
 		_cancel_btn.visible = true
+	if _settings_btn != null:
+		_settings_btn.visible = false
 
 
 func set_completed(needs_restart: bool) -> void:
@@ -219,20 +248,25 @@ func set_completed(needs_restart: bool) -> void:
 		_cancel_btn.visible = false
 	if _later_btn != null:
 		_later_btn.visible = false
+	if _settings_btn != null:
+		_settings_btn.visible = false
 
 
 func set_error(err_msg: String) -> void:
 	_is_downloading = false
+	var valid_plan: bool = _has_valid_plan()
 	if _status_lbl != null:
 		_status_lbl.text = "更新失败: " + err_msg
 		_status_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
 	if _primary_btn != null:
 		_primary_btn.disabled = false
-		_primary_btn.text = "重试增量更新"
+		_primary_btn.text = "重试增量更新" if valid_plan else "重新检查更新"
 	if _cancel_btn != null:
 		_cancel_btn.visible = false
 	if _later_btn != null:
 		_later_btn.visible = not _is_forced
+	if _settings_btn != null:
+		_settings_btn.visible = _is_forced and not valid_plan
 
 
 func _on_primary_pressed() -> void:
@@ -246,7 +280,17 @@ func _on_primary_pressed() -> void:
 		if url != "":
 			var _err: Error = OS.shell_open(url)
 		return
+	if not _has_valid_plan():
+		if _primary_btn != null:
+			_primary_btn.disabled = true
+			_primary_btn.text = "检查更新中..."
+		retry_check_requested.emit()
+		return
 	update_confirmed.emit(_plan)
+
+
+func _on_settings_pressed() -> void:
+	open_settings_requested.emit()
 
 
 func _on_later_pressed() -> void:

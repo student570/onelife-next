@@ -36,10 +36,10 @@ def _finite_or(val: float, default: float) -> float:
 
 
 def compute_age_speed_mult(age: float) -> float:
-    """Return OHOL age-based movement speed multiplier (slow toddler, peak adult, slower elder)."""
+    """Return OHOL age-based speed multiplier (immobile baby <3, child, adult, elder)."""
     safe_age = _finite_or(age, 20.0)
     if safe_age < 3.0:
-        return 0.6 + 0.1 * max(0.0, safe_age)
+        return 0.0
     if safe_age < 14.0:
         return 0.9 + 0.1 * ((safe_age - 3.0) / 11.0)
     if safe_age <= 45.0:

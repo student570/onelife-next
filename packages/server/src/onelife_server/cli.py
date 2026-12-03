@@ -72,7 +72,15 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(_LOG_LEVELS.keys()),
         help="Structured logging level",
     )
-    parser.add_argument("--data-version", type=int, default=441)
+    parser.add_argument(
+        "--data-version",
+        type=int,
+        default=None,
+        help=(
+            "Optional expected data_version to enforce against server_world.msgpack "
+            "(default: trust bundle header)"
+        ),
+    )
     parser.add_argument("--tick-hz", type=float, default=20.0)
     parser.add_argument("--seconds-per-year", type=float, default=60.0)
     parser.add_argument("--base-hunger-interval-sec", type=float, default=15.0)

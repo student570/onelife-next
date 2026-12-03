@@ -55,6 +55,82 @@ static func _to_arr(v: Variant) -> Array:
 	return []
 
 
+static func _is_valid_int_field(raw: Variant) -> bool:
+	match typeof(raw):
+		TYPE_INT:
+			return true
+		TYPE_FLOAT:
+			var fv: float = raw
+			return not is_nan(fv) and not is_inf(fv)
+		TYPE_STRING:
+			return String(raw).strip_edges().is_valid_int()
+		_:
+			return false
+
+
+static func _to_int_safe(raw: Variant, fallback: int) -> int:
+	match typeof(raw):
+		TYPE_INT:
+			var iv: int = raw
+			return iv
+		TYPE_FLOAT:
+			var fv: float = raw
+			if is_nan(fv) or is_inf(fv):
+				return fallback
+			return int(fv)
+		TYPE_BOOL:
+			var bv: bool = raw
+			return 1 if bv else 0
+		TYPE_STRING:
+			var sv: String = String(raw).strip_edges()
+			if sv.is_valid_int():
+				return int(sv)
+			return fallback
+		_:
+			return fallback
+
+
+static func _is_valid_numeric_track(track_v: Variant) -> bool:
+	if track_v is PackedFloat32Array:
+		var pf32: PackedFloat32Array = track_v
+		if pf32.size() < EXPECTED_TRACK_FIELD_COUNT:
+			return false
+		for v: float in pf32:
+			if is_nan(v) or is_inf(v):
+				return false
+		return true
+	if track_v is PackedFloat64Array:
+		var pf64: PackedFloat64Array = track_v
+		if pf64.size() < EXPECTED_TRACK_FIELD_COUNT:
+			return false
+		for v: float in pf64:
+			if is_nan(v) or is_inf(v):
+				return false
+		return true
+	if track_v is PackedInt32Array:
+		var pi32: PackedInt32Array = track_v
+		return pi32.size() >= EXPECTED_TRACK_FIELD_COUNT
+	if track_v is PackedInt64Array:
+		var pi64: PackedInt64Array = track_v
+		return pi64.size() >= EXPECTED_TRACK_FIELD_COUNT
+	if not (track_v is Array):
+		return false
+	var arr: Array = track_v
+	if arr.size() < EXPECTED_TRACK_FIELD_COUNT:
+		return false
+	for elem: Variant in arr:
+		var t: int = typeof(elem)
+		if t == TYPE_INT:
+			continue
+		if t == TYPE_FLOAT:
+			var fv: float = elem
+			if is_nan(fv) or is_inf(fv):
+				return false
+			continue
+		return false
+	return true
+
+
 func _get_dummy_override(catalog_loader: AssetBundleLoader, oid: int) -> Dictionary:
 	if catalog_loader == null:
 		return {}
@@ -80,10 +156,16 @@ static func decode_animations_payload(anim_path: String) -> Dictionary:
 		return {"ok": false, "error": "animations_must_be_map"}
 
 	var root: Dictionary = dec.value
-	var schema_ver: int = int(root.get("schema_version", -1))
+	var raw_schema_ver: Variant = root.get("schema_version", -1)
+	if not _is_valid_int_field(raw_schema_ver):
+		return {"ok": false, "error": "invalid_schema_version_type"}
+	var schema_ver: int = _to_int_safe(raw_schema_ver, -1)
 	if schema_ver != EXPECTED_SCHEMA_VERSION:
 		return {"ok": false, "error": "schema_version_mismatch:%d" % schema_ver}
-	var track_ver: int = int(root.get("track_schema_version", -1))
+	var raw_track_ver: Variant = root.get("track_schema_version", -1)
+	if not _is_valid_int_field(raw_track_ver):
+		return {"ok": false, "error": "invalid_track_schema_version_type"}
+	var track_ver: int = _to_int_safe(raw_track_ver, -1)
 	if track_ver != EXPECTED_TRACK_SCHEMA_VERSION:
 		return {"ok": false, "error": "track_schema_version_mismatch:%d" % track_ver}
 	var field_order: Array = _to_arr(root.get("track_field_order", []))
@@ -96,21 +178,37 @@ static func decode_animations_payload(anim_path: String) -> Dictionary:
 				"error": "track_field_order_mismatch:%d:%s!=%s" % [fi, str(field_order[fi]), EXPECTED_TRACK_FIELD_ORDER[fi]],
 			}
 
-	var parsed_data_version: int = int(root.get("data_version", 0))
+	var raw_data_ver: Variant = root.get("data_version", 0)
+	if root.has("data_version") and not _is_valid_int_field(raw_data_ver):
+		return {"ok": false, "error": "invalid_data_version_type"}
+	var parsed_data_version: int = _to_int_safe(raw_data_ver, 0)
 	var by_obj_type: Dictionary = {}
 	var total_count: int = 0
-	var anims: Array = _to_arr(root.get("animations", []))
+	var anims_raw: Variant = root.get("animations", [])
+	if root.has("animations") and not (anims_raw is Array):
+		return {"ok": false, "error": "animations_field_not_array"}
+	var anims: Array = _to_arr(anims_raw)
 	for a_v: Variant in anims:
 		var ad: Dictionary = _to_dict(a_v)
 		if ad.is_empty():
 			continue
-		var oid: int = int(ad.get("object_id", 0))
+		var raw_oid: Variant = ad.get("object_id", 0)
+		if not _is_valid_int_field(raw_oid):
+			return {"ok": false, "error": "invalid_object_id_type"}
+		var oid: int = _to_int_safe(raw_oid, 0)
 		if oid <= 0:
 			continue
 		var tracks_v: Variant = ad.get("sprite_tracks", null)
 		if not (tracks_v is Array):
-			continue
-		var atype: int = int(ad.get("anim_type", 0))
+			return {"ok": false, "error": "invalid_sprite_tracks_type"}
+		var tracks_arr: Array = tracks_v
+		for tr_v: Variant in tracks_arr:
+			if not _is_valid_numeric_track(tr_v):
+				return {"ok": false, "error": "invalid_sprite_track_values"}
+		var raw_atype: Variant = ad.get("anim_type", 0)
+		if ad.has("anim_type") and not _is_valid_int_field(raw_atype):
+			return {"ok": false, "error": "invalid_anim_type"}
+		var atype: int = _to_int_safe(raw_atype, 0)
 		var key: String = "%d:%d" % [oid, atype]
 		if not by_obj_type.has(key):
 			by_obj_type[key] = []
@@ -133,9 +231,9 @@ func apply_decoded_animations(payload: Dictionary) -> Dictionary:
 	loaded = false
 	if not bool(payload.get("ok", false)):
 		return {"ok": false, "error": str(payload.get("error", "animations_decode_failed"))}
-	data_version = int(payload.get("data_version", 0))
+	data_version = _to_int_safe(payload.get("data_version", 0), 0)
 	_by_obj_type = _to_dict(payload.get("by_obj_type", {}))
-	_total_anim_count = int(payload.get("anim_count", 0))
+	_total_anim_count = _to_int_safe(payload.get("anim_count", 0), 0)
 	loaded = true
 	return {
 		"ok": true,
@@ -179,13 +277,13 @@ func get_animation(
 				var bucket_ex: Array = _to_arr(_by_obj_type[key_ex])
 				for item_v: Variant in bucket_ex:
 					var item: Dictionary = _to_dict(item_v)
-					if int(item.get("extra_index", -1)) == extra_index:
+					if _to_int_safe(item.get("extra_index", -1), -1) == extra_index:
 						_query_cache[cache_key] = item
 						return item
 			var ov_ex: Dictionary = _get_dummy_override(catalog_loader, cur_ex)
 			if ov_ex.is_empty():
 				break
-			cur_ex = int(ov_ex.get("parent_id", 0))
+			cur_ex = _to_int_safe(ov_ex.get("parent_id", 0), 0)
 		if not allow_extra_fallback:
 			_query_cache[cache_key] = {}
 			return {}
@@ -207,7 +305,7 @@ func get_animation(
 		var ov: Dictionary = _get_dummy_override(catalog_loader, cur_id)
 		if ov.is_empty():
 			break
-		cur_id = int(ov.get("parent_id", 0))
+		cur_id = _to_int_safe(ov.get("parent_id", 0), 0)
 	_query_cache[cache_key] = {}
 	return {}
 

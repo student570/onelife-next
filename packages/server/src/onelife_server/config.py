@@ -49,7 +49,7 @@ class ServerConfig(msgspec.Struct, frozen=True):
     admin_port: int = 8008
     admin_token: str = ""
     expected_protocol_version: int = PROTOCOL_VERSION
-    expected_data_version: int = 441
+    expected_data_version: int | None = None
     tick_hz: float = 20.0
     max_connections: int = 128
     handshake_timeout_sec: float = 5.0
@@ -99,6 +99,8 @@ class ServerConfig(msgspec.Struct, frozen=True):
             raise ValueError("checkpoint_every_batches must be >= 1")
         if self.reconnect_grace_ms < 0:
             raise ValueError("reconnect_grace_ms must be >= 0")
+        if self.expected_data_version is not None and self.expected_data_version < 0:
+            raise ValueError("expected_data_version must be >= 0 when explicitly set")
         if self.require_local_auth and self.accounts_tsv_path is None:
             raise ValueError("require_local_auth=True requires accounts_tsv_path to be configured")
 
@@ -115,6 +117,10 @@ class ServerConfig(msgspec.Struct, frozen=True):
 
 
 def load_server_world_bundle(config: ServerConfig) -> ServerWorldBundle:
-    """Load and strictly validate server_world.msgpack version headers."""
+    """Load and validate server_world.msgpack version headers.
+
+    Trusts the bundle header's ``data_version`` when ``config.expected_data_version``
+    is ``None``; enforces strict version equality when explicitly configured.
+    """
     raw = config.server_world_path.read_bytes()
     return decode_server_world(raw, expected_data_version=config.expected_data_version)

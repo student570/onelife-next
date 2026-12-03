@@ -35,47 +35,15 @@ func _build_synthetic_fixtures(tmp_dir: String) -> Dictionary:
 		"schema_version": GeneratedProtocol.ASSET_SCHEMA_VERSION,
 		"data_version": 999,
 		"base_objects": {
-			101: {
-				"id": 101,
-				"base_name": "Locked Chest",
-				"slots_locked": true,
-				"num_uses": 1,
-				"tags": {"slots_locked": true},
-				"layers": [{"sprite_id": 1, "skip_drawing": false}],
-			},
-			102: {
-				"id": 102,
-				"base_name": "Open Basket",
-				"slots_locked": false,
-				"num_uses": 1,
-				"tags": {"slots_locked": false},
-				"layers": [{"sprite_id": 2, "skip_drawing": false}],
-			},
-			103: {
-				"id": 103,
-				"base_name": "Tag Locked Box",
-				"num_uses": 1,
-				"tags": {"slots_locked": true},
-				"layers": [{"sprite_id": 1, "skip_drawing": false}],
-			},
+			101: {"id": 101, "base_name": "Locked Chest", "slots_locked": true, "num_uses": 1, "tags": {"slots_locked": true}, "layers": [{"sprite_id": 1, "skip_drawing": false}]},
+			102: {"id": 102, "base_name": "Open Basket", "slots_locked": false, "num_uses": 1, "tags": {"slots_locked": false}, "layers": [{"sprite_id": 2, "skip_drawing": false}]},
+			103: {"id": 103, "base_name": "Tag Locked Box", "num_uses": 1, "tags": {"slots_locked": true}, "layers": [{"sprite_id": 1, "skip_drawing": false}]},
 		},
 		"dummy_overrides": {
-			201: {
-				"id": 201,
-				"parent_id": 101,
-				"base_name": "Inherited Locked Chest",
-			},
-			202: {
-				"id": 202,
-				"parent_id": 101,
-				"base_name": "Unlocked Override Chest",
-				"slots_locked": false,
-			},
+			201: {"id": 201, "parent_id": 101, "base_name": "Inherited Locked Chest"},
+			202: {"id": 202, "parent_id": 101, "base_name": "Unlocked Override Chest", "slots_locked": false},
 		},
-		"sprites": {
-			1: {"path": "1.png"},
-			2: {"path": "2.png"},
-		},
+		"sprites": {1: {"path": "1.png"}, 2: {"path": "2.png"}},
 		"atlas_entries": {},
 		"atlas_pages": [],
 		"ground_textures": {},
@@ -95,18 +63,8 @@ func _build_synthetic_fixtures(tmp_dir: String) -> Dictionary:
 		"track_field_order": AnimationBundleLoader.EXPECTED_TRACK_FIELD_ORDER.duplicate(),
 		"data_version": 999,
 		"animations": [
-			{
-				"object_id": 101,
-				"anim_type": 0,
-				"extra_index": -1,
-				"sprite_tracks": [track_vals],
-			},
-			{
-				"object_id": 102,
-				"anim_type": 1,
-				"extra_index": 0,
-				"sprite_tracks": [track_vals],
-			},
+			{"object_id": 101, "anim_type": 0, "extra_index": -1, "sprite_tracks": [track_vals]},
+			{"object_id": 102, "anim_type": 1, "extra_index": 0, "sprite_tracks": [track_vals]},
 		],
 	}
 
@@ -124,18 +82,10 @@ func _build_synthetic_fixtures(tmp_dir: String) -> Dictionary:
 	var corrupt_path: String = tmp_dir.path_join("corrupt.msgpack")
 	var corrupt_bytes: PackedByteArray = PackedByteArray([0xDF, 0x00, 0x00, 0x00, 0x05, 0xA3, 0x61])
 
-	if not _write_bytes(cat_path, cat_enc.bytes):
-		return {}
-	if not _write_bytes(anim_path, anim_enc.bytes):
-		return {}
-	if not _write_bytes(corrupt_path, corrupt_bytes):
+	if not _write_bytes(cat_path, cat_enc.bytes) or not _write_bytes(anim_path, anim_enc.bytes) or not _write_bytes(corrupt_path, corrupt_bytes):
 		return {}
 
-	return {
-		"cat_path": cat_path,
-		"anim_path": anim_path,
-		"corrupt_path": corrupt_path,
-	}
+	return {"cat_path": cat_path, "anim_path": anim_path, "corrupt_path": corrupt_path}
 
 
 func _test_concurrent_threaded_parity(cat_path: String, anim_path: String, tmp_dir: String) -> bool:
@@ -152,18 +102,9 @@ func _test_concurrent_threaded_parity(cat_path: String, anim_path: String, tmp_d
 	var progress_stages: Array[String] = []
 
 	var _e: int = 0
-	_e = async_loader.catalog_load_progress.connect(
-		func(stage: String, _prog: float) -> void:
-			progress_stages.append(stage)
-	)
-	_e = async_loader.catalog_load_completed.connect(
-		func(res: Dictionary) -> void:
-			cat_results.append(res)
-	)
-	_e = async_loader.animations_load_completed.connect(
-		func(res: Dictionary) -> void:
-			anim_results.append(res)
-	)
+	_e = async_loader.catalog_load_progress.connect(func(stage: String, _prog: float) -> void: progress_stages.append(stage))
+	_e = async_loader.catalog_load_completed.connect(func(res: Dictionary) -> void: cat_results.append(res))
+	_e = async_loader.animations_load_completed.connect(func(res: Dictionary) -> void: anim_results.append(res))
 
 	var tid_cat: int = async_loader.load_catalog_async(cat_path, tmp_dir, true)
 	var tid_anim: int = async_loader.load_animations_async(anim_path, true)
@@ -339,21 +280,15 @@ func _test_real_v437_bundles_if_present() -> bool:
 
 	var total_objects: int = loader.base_objects.size() + loader.dummy_overrides.size()
 	if total_objects != 10810:
-		push_error("Expected 10810 total objects, got %d (base=%d, dummy=%d)" % [
-			total_objects,
-			loader.base_objects.size(),
-			loader.dummy_overrides.size(),
-		])
+		push_error("Expected 10810 total objects, got %d (base=%d, dummy=%d)" % [total_objects, loader.base_objects.size(), loader.dummy_overrides.size()])
 		return false
 
 	var locked_count: int = 0
 	for oid_v: Variant in loader.base_objects.keys():
-		var odef: Dictionary = loader.resolve_object(int(oid_v))
-		if bool(odef.get("slots_locked", false)):
+		if bool(loader.resolve_object(int(oid_v)).get("slots_locked", false)):
 			locked_count += 1
 	for oid_v: Variant in loader.dummy_overrides.keys():
-		var odef: Dictionary = loader.resolve_object(int(oid_v))
-		if bool(odef.get("slots_locked", false)):
+		if bool(loader.resolve_object(int(oid_v)).get("slots_locked", false)):
 			locked_count += 1
 	if locked_count != 106:
 		push_error("Expected 106 slots_locked=true objects, got %d" % locked_count)
@@ -366,12 +301,7 @@ func _test_real_v437_bundles_if_present() -> bool:
 
 	loader.wait_all_async()
 	print("REAL_V437_ASYNC_OK objects=%d (base=%d, dummy=%d) slots_locked=%d animations=%d elapsed_ms=%d" % [
-		total_objects,
-		loader.base_objects.size(),
-		loader.dummy_overrides.size(),
-		locked_count,
-		anim_count,
-		elapsed_ms,
+		total_objects, loader.base_objects.size(), loader.dummy_overrides.size(), locked_count, anim_count, elapsed_ms,
 	])
 	return true
 

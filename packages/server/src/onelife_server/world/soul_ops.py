@@ -11,10 +11,8 @@ from onelife_server.core.social import can_reveal_soul, can_self_name
 from onelife_server.world.entities import EntityTable, PlayerEntity
 
 CHAT_HEARING_RADIUS: int = 16
-_I_AM_RE = re.compile(r"^I\s+AM(?:\s+(.*))?$", re.IGNORECASE)
-_I_AM_UPPER_RE = re.compile(r"^I\s+AM(?:\s|$)")
-_YOU_ARE_RE = re.compile(r"^YOU\s+ARE(?:\s+(.*))?$", re.IGNORECASE)
-_YOU_ARE_UPPER_RE = re.compile(r"^YOU\s+ARE(?:\s|$)")
+_I_AM_RE = re.compile(r"^I\s+AM(?:\s+(.*))?$")
+_YOU_ARE_RE = re.compile(r"^YOU\s+ARE(?:\s+(.*))?$")
 RESERVED_NAMES: frozenset[str] = frozenset(
     {"SYSTEM", "ADMIN", "MODERATOR", "MOD", "SERVER", "UNNAMED", "GM", "OWNER", "ROOT"}
 )
@@ -88,15 +86,77 @@ def _display_name(ent: PlayerEntity) -> str:
     return ent.character_name.upper()[:32] if ent.character_name else "UNNAMED"
 
 
-def _has_unnamed_child_nearby(mother: PlayerEntity, entities: EntityTable) -> bool:
-    for ent in entities.all_entities():
-        if ent.entity_id == mother.entity_id:
-            continue
-        if ent.mother_entity_id != mother.entity_id or ent.character_name != "":
-            continue
-        if max(abs(ent.x - mother.x), abs(ent.y - mother.y)) <= 8:
-            return True
-    return False
+def format_child_name_with_surname(given_name: str, mother_name: str) -> str:
+    """Combine given name with mother's surname, trimming given name first to fit 32 chars."""
+    clean_given = given_name.strip().upper()
+    mother_parts = mother_name.strip().upper().split()
+    if len(mother_parts) >= 2 and clean_given:
+        surname = mother_parts[-1][:32]
+        if clean_given.split()[-1] != surname:
+            max_first = 32 - len(surname) - 1
+            if max_first >= 1:
+                first = clean_given[:max_first].rstrip()
+                if first:
+                    return f"{first} {surname}"
+            return surname
+    return clean_given[:32]
+
+
+def try_self_name(
+    speaker: PlayerEntity,
+    raw_name: str,
+    per_session: dict[int, list[bytes]],
+    *,
+    usage_hint: str = "用法: I AM <名字>",
+) -> bool:
+    """Validate permissions and apply self-naming; returns True if entity name changed."""
+    eve_eligible = speaker.is_eve and speaker.age >= 14.0
+    if not (can_self_name(speaker.age) or eve_eligible):
+        warn = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text="未满18岁无法自命名（夏娃需满14岁）",
+            is_system=True,
+        )
+        _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
+        return False
+    if speaker.character_name:
+        dup_warn = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text="你已经有名字了，无法重复自命名",
+            is_system=True,
+        )
+        _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(dup_warn))
+        return False
+    new_name = raw_name.strip()[:32]
+    if not new_name:
+        hint = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text=usage_hint,
+            is_system=True,
+        )
+        _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
+        return False
+    if new_name.upper() in RESERVED_NAMES:
+        res_warn = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text="该名称为系统保留名，请更换其他名字",
+            is_system=True,
+        )
+        _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
+        return False
+    speaker.character_name = new_name.upper()[:32]
+    ok_msg = ChatEvent(
+        speaker_entity_id=0,
+        speaker_name="SYSTEM",
+        text=f"已自命名为: {speaker.character_name}",
+        is_system=True,
+    )
+    _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(ok_msg))
+    return True
 
 
 def _apply_mother_naming(
@@ -120,13 +180,7 @@ def _apply_mother_naming(
         return False
     candidates.sort(key=lambda item: (item[0], item[1]))
     child = candidates[0][2]
-    clean_given = given_name.strip().upper()
-    mother_parts = mother.character_name.strip().upper().split()
-    if len(mother_parts) >= 2 and clean_given:
-        surname = mother_parts[-1]
-        if clean_given.split()[-1] != surname:
-            clean_given = f"{clean_given} {surname}"
-    child.character_name = clean_given[:32]
+    child.character_name = format_child_name_with_surname(given_name, mother.character_name)
     return True
 
 
@@ -142,90 +196,40 @@ def handle_say_or_self_name(
         return False
     iam_match = _I_AM_RE.match(cleaned)
     if iam_match is not None:
-        is_upper_iam = _I_AM_UPPER_RE.match(cleaned) is not None
-        if not (speaker.character_name and not is_upper_iam):
-            eve_eligible = speaker.is_eve and speaker.age >= 14.0
-            if not (can_self_name(speaker.age) or eve_eligible):
-                warn = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="未满18岁无法自命名（夏娃需满14岁）",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
-                return False
-            if speaker.character_name:
-                dup_warn = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="你已经有名字了，无法重复自命名",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(dup_warn))
-                return False
-            new_name = (iam_match.group(1) or "").strip()[:32]
-            if not new_name:
-                hint = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="用法: I AM <名字>",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
-                return False
-            if new_name.upper() in RESERVED_NAMES:
-                res_warn = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="该名称为系统保留名，请更换其他名字",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
-                return False
-            speaker.character_name = new_name.upper()[:32]
-            ok_msg = ChatEvent(
-                speaker_entity_id=0,
-                speaker_name="SYSTEM",
-                text=f"已自命名为: {speaker.character_name}",
-                is_system=True,
-            )
-            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(ok_msg))
-            return True
+        return try_self_name(speaker, iam_match.group(1) or "", per_session)
 
     dirty = False
     you_are_match = _YOU_ARE_RE.match(cleaned)
     if you_are_match is not None:
-        is_upper_you_are = _YOU_ARE_UPPER_RE.match(cleaned) is not None
-        if _has_unnamed_child_nearby(speaker, entities) or is_upper_you_are:
-            given_name = (you_are_match.group(1) or "").strip()[:32]
-            if not given_name:
-                hint = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="用法: YOU ARE <名字>",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
-                return False
-            if given_name.upper() in RESERVED_NAMES:
-                res_warn = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="该名称为系统保留名，请更换其他名字",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
-                return False
-            dirty = _apply_mother_naming(speaker, given_name, entities)
-            if not dirty:
-                warn = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="附近 8 格内没有可命名的无名子女",
-                    is_system=True,
-                )
-                _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
-                return False
+        given_name = (you_are_match.group(1) or "").strip()[:32]
+        if not given_name:
+            hint = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="用法: YOU ARE <名字>",
+                is_system=True,
+            )
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
+            return False
+        if given_name.upper() in RESERVED_NAMES:
+            res_warn = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="该名称为系统保留名，请更换其他名字",
+                is_system=True,
+            )
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
+            return False
+        dirty = _apply_mother_naming(speaker, given_name, entities)
+        if not dirty:
+            warn = ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="附近 8 格内没有可命名的无名子女",
+                is_system=True,
+            )
+            _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
+            return False
 
     spoken = cleaned[: max_speech_length_for_age(speaker.age)]
     evt = ChatEvent(

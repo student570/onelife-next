@@ -26,6 +26,22 @@ static var _wood_tex_path: String = ""
 static var _theme: Theme = null
 
 
+static func _apply_font_to_theme(t: Theme, font: Font) -> void:
+	if t == null or font == null:
+		return
+	t.default_font = font
+	t.set_font("font", "Label", font)
+	t.set_font("font", "Button", font)
+	t.set_font("font", "LineEdit", font)
+	t.set_font("normal_font", "RichTextLabel", font)
+	t.set_font("bold_font", "RichTextLabel", font)
+	t.set_font("italics_font", "RichTextLabel", font)
+	t.set_font("mono_font", "RichTextLabel", font)
+	t.set_font("font", "CheckButton", font)
+	t.set_font("font", "OptionButton", font)
+	t.set_font("font", "PopupMenu", font)
+
+
 static func configure_assets_root(assets_root: String) -> void:
 	if assets_root == "":
 		return
@@ -43,7 +59,8 @@ static func configure_assets_root(assets_root: String) -> void:
 		_font = _make_cjk_system_font()
 	_wood_tex = null
 	_wood_tex_path = UpdateManager.resolve_asset_path("ui/panels/wood_frame.png", assets_root)
-	_theme = null
+	if _theme != null:
+		_apply_font_to_theme(_theme, _font)
 
 
 static func clear_cached_resources() -> void:
@@ -57,12 +74,15 @@ static func _make_cjk_system_font() -> SystemFont:
 	var sf: SystemFont = SystemFont.new()
 	sf.font_names = PackedStringArray([
 		"Noto Sans CJK SC",
+		"WenQuanYi Micro Hei",
 		"Microsoft YaHei",
 		"PingFang SC",
-		"WenQuanYi Micro Hei",
 		"Source Han Sans SC",
 		"Droid Sans Fallback",
+		"DejaVu Sans",
 		"sans-serif",
+		"Segoe UI Symbol",
+		"Noto Sans Symbols 2",
 	])
 	return sf
 
@@ -166,21 +186,19 @@ static func get_theme() -> Theme:
 		return _theme
 	var t: Theme = Theme.new()
 	var font: Font = _ensure_font()
-	t.default_font = font
 	t.default_font_size = 14
+	_apply_font_to_theme(t, font)
 
 	var btn_normal: StyleBoxFlat = _make_button_style(COLOR_WALNUT_BTN, COLOR_AMBER, 1)
 	var btn_hover: StyleBoxFlat = _make_button_style(COLOR_WALNUT_HOVER, COLOR_GOLD, 1)
 	var btn_pressed: StyleBoxFlat = _make_button_style(COLOR_WALNUT_PRESSED, COLOR_AMBER, 1)
 	var btn_disabled: StyleBoxFlat = _make_button_style(COLOR_WALNUT_DISABLED, COLOR_BORDER_DISABLED, 1)
 
-	t.set_font("font", "Label", font)
 	t.set_color("font_color", "Label", COLOR_CREAM)
 	t.set_color("font_shadow_color", "Label", COLOR_SHADOW)
 	t.set_constant("shadow_offset_x", "Label", 1)
 	t.set_constant("shadow_offset_y", "Label", 1)
 
-	t.set_font("font", "Button", font)
 	t.set_color("font_color", "Button", COLOR_CREAM)
 	t.set_color("font_hover_color", "Button", COLOR_GOLD)
 	t.set_color("font_pressed_color", "Button", COLOR_AMBER)
@@ -192,26 +210,19 @@ static func get_theme() -> Theme:
 
 	var le_normal: StyleBoxFlat = _make_button_style(COLOR_WALNUT_DEEP, COLOR_AMBER, 1)
 	var le_focus: StyleBoxFlat = _make_button_style(Color(0.125, 0.092, 0.068, 0.98), COLOR_GOLD, 2)
-	t.set_font("font", "LineEdit", font)
 	t.set_color("font_color", "LineEdit", COLOR_CREAM)
 	t.set_color("font_placeholder_color", "LineEdit", COLOR_MUTED)
 	t.set_color("caret_color", "LineEdit", COLOR_GOLD)
 	t.set_stylebox("normal", "LineEdit", le_normal)
 	t.set_stylebox("focus", "LineEdit", le_focus)
 
-	t.set_font("normal_font", "RichTextLabel", font)
-	t.set_font("bold_font", "RichTextLabel", font)
-	t.set_font("italics_font", "RichTextLabel", font)
-	t.set_font("mono_font", "RichTextLabel", font)
 	t.set_color("default_color", "RichTextLabel", COLOR_CREAM)
 
-	t.set_font("font", "CheckButton", font)
 	t.set_color("font_color", "CheckButton", COLOR_CREAM)
 	t.set_color("font_hover_color", "CheckButton", COLOR_GOLD)
 	t.set_color("font_pressed_color", "CheckButton", COLOR_AMBER)
 	t.set_color("font_disabled_color", "CheckButton", COLOR_MUTED)
 
-	t.set_font("font", "OptionButton", font)
 	t.set_color("font_color", "OptionButton", COLOR_CREAM)
 	t.set_color("font_hover_color", "OptionButton", COLOR_GOLD)
 	t.set_color("font_pressed_color", "OptionButton", COLOR_AMBER)
@@ -221,7 +232,6 @@ static func get_theme() -> Theme:
 	t.set_stylebox("pressed", "OptionButton", btn_pressed)
 	t.set_stylebox("disabled", "OptionButton", btn_disabled)
 
-	t.set_font("font", "PopupMenu", font)
 	t.set_color("font_color", "PopupMenu", COLOR_CREAM)
 	t.set_color("font_hover_color", "PopupMenu", COLOR_GOLD)
 
@@ -276,7 +286,6 @@ static func make_label(txt: String = "", color: Color = COLOR_CREAM, font_size: 
 	lbl.add_theme_constant_override("shadow_offset_x", 1)
 	lbl.add_theme_constant_override("shadow_offset_y", 1)
 	lbl.add_theme_font_size_override("font_size", font_size)
-	lbl.add_theme_font_override("font", _ensure_font())
 	return lbl
 
 
@@ -297,5 +306,4 @@ static func make_button(txt: String, allow_focus: bool = false) -> Button:
 	btn.add_theme_stylebox_override("hover", _make_button_style(COLOR_WALNUT_HOVER, COLOR_GOLD, 1))
 	btn.add_theme_stylebox_override("pressed", _make_button_style(COLOR_WALNUT_PRESSED, COLOR_AMBER, 1))
 	btn.add_theme_stylebox_override("disabled", _make_button_style(COLOR_WALNUT_DISABLED, COLOR_BORDER_DISABLED, 1))
-	btn.add_theme_font_override("font", _ensure_font())
 	return btn

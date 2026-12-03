@@ -39,7 +39,9 @@ ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
 CapabilityBoundingSet=
-ReadOnlyPaths=/opt/onelife-next/data
+# SQLite WAL readers require write/mmap access to the -shm shared-memory index file
+# alongside world.sqlite under /opt/onelife-next/data even when opened with mode=ro.
+ReadWritePaths=/opt/onelife-next/data
 
 [Install]
 WantedBy=multi-user.target
