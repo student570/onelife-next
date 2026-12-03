@@ -11,7 +11,7 @@
   - 序列化与线格式：`msgspec`（资产与协议唯一真理源，**严禁使用 `pydantic`**）。
   - 异步网络与 HTTP/WS：`anyio`、`wsproto`、`h11`、`structlog`。
   - 持久化与备份：SQLite WAL（单写者线程模型）+ Cloudflare R2 离线/定时备份。
-  - 公网接入与进程托管：`systemd`（`127.0.0.1` 回环监听）+ Cloudflare Tunnel（`cloudflared`，无需开放 `80`/`443`）。
+  - 公网接入与进程托管：`systemd`（`127.0.0.1` 回环监听）；Web 门户（`onelife-portal`）与静态资产分发（R2）走 Cloudflare（`cloudflared` / R2），**实时游戏 WebSocket 流量允许通过 Nginx/Caddy TLS 反代直连公网端口**（避免跨区中转高延迟与抖动），仅在无直连条件时回退 `cloudflared`。
   - 质量门控：`ruff`、`basedpyright`（`typeCheckingMode = "strict"`）、`pytest`。
 - **Workspace 成员**：
   - `packages/schema/`：共享 `msgspec` 协议、资产与 Bundle Schema 及 GDScript 代码生成器（`onelife_schema.codegen`）。**严禁任何运行时 I/O**（禁止 import `sqlite3`、`anyio`、文件/网络操作）。
@@ -34,6 +34,7 @@
 ## 3. 20 Hz 主循环、Single-Writer 与停机规范
 
 - **事件循环零阻塞**：20 Hz 权威仿真单帧预算为 50 ms。**严禁在 `anyio` 主事件循环线程中执行任何同步磁盘或 SQLite I/O**，所有持久化写入必须经由内存背压队列异步投递给写者线程。
+- **AOI 节流与分帧下发**：服务端须限制单 Tick 新区块生成数量与单连接下发字节预算，优先推送玩家视口内近景区块，远景区块按帧平滑补发，防止跑图/高速移动时客户端瞬时水合尖峰。
 - **Single-Writer 持久化**：SQLite WAL 数据库的唯一线上写入口为 `packages/server` 内部运行在**独立 OS 线程**的 `Single-Writer Persistence Worker`（负责脏块合并、批量事务、`busy_timeout`、背压队列与受控 WAL checkpoint）。
 - **内部管理面隔离**：内部管理接口（`127.0.0.1:8008`）的权限校验、审计日志落盘及内存状态同步更新全部由 `packages/server` 统一负责，严禁暴露至公网。
 - **停机与鉴权**：
@@ -44,7 +45,7 @@
 
 ## 4. 跨语言 MessagePack 线格式铁律
 
-- `packages/schema/protocol.py` 统一采用 **Map-based Tagged Struct**（显式 `tag_field="t"`，**严禁 `array_like=True`**），消费端忽略未知字段以保持向后兼容。
+- `packages/schema/protocol.py` 顶层消息信封统一采用 **Map-based Tagged Struct**（显式 `tag_field="t"`），消费端忽略未知字段以保持向后兼容；**高频大负载字段（如 `chunk_delta` 地格列表、生物群系数组）优先采用扁平定长数组或列式紧凑二进制（`bytes`）并支持按需压缩**，避免逐地格重复编码字符串键导致客户端解码分配尖峰。
 - 协议整数字段严格限定在 **signed int64** 范围内，浮点统一 **IEEE-754 float64**。
 - 跨语言黄金夹具验收口径：**GDScript 精确解码 Python 夹具 + 往返重编码回 Python 后与原 `msgspec.Struct` 语义完全等价（Round-trip Semantic Equality）**。
 
@@ -54,7 +55,10 @@
 
 - `client/` 限定为 **Godot 4.3 Compatibility 渲染器（OpenGL 3.3 / GLES 3.0）+ 严格静态类型 GDScript（零 `:=`、零无类型声明、警告视为错误）**。
 - 客户端运行时动态加载编译产物（PNG 图集、Ogg Vorbis / WAV 音频、MsgPack 元数据），不在 Git 中预烘焙数千个 `.tres` 文件。
-- **大资产加载性能约束**：全量编译产物（如 `client_catalog.msgpack`、`client_animations.msgpack`）的解析须支持后台线程/分帧加载或按需分块，避免在启动阶段长时间阻塞渲染主线程。
+- **大资产与局内 60 FPS 性能红线**：
+  - 启动阶段全量编译产物（如 `client_catalog.msgpack`、`client_animations.msgpack`）的解析须在后台线程/分帧加载完成，禁止长时间阻塞渲染主线程。
+  - 局内主线程单帧耗时预算 **≤ 16 ms（60 FPS）**，区块水合严格分帧（单帧 ≤ 2~3 ms）。
+  - 强制实行 **视野外裁剪/休眠（仅更新屏幕内 + 2 格缓冲的动画与节点）** 与 **地格节点对象池复用**；静态高频地格物体优先使用合批渲染（`_draw` / `RenderingServer`）替代每格创建大量独立 `Sprite2D` 子树，热路径（`_process`、WS 解包）禁止产生高频临时 `Dictionary`/`String` 分配。
 - **单文件行数与静态审查红线**：核心 `.gd <= 400` 行、核心 `.py <= 500` 行，超出阈值应按职责拆分（CI 通过 `scripts/check_loc.py` 输出非阻断 Warning，排除生成代码与测试夹具；同时扫描手写 `.gd` 中的禁用语法如 `:=`）。
 
 ---
