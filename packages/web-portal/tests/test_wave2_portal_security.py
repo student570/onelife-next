@@ -406,7 +406,7 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
                     json_body={"identifier": "alice@test.local", "status": "banned"},
                     headers={"cookie": admin_cookie},
                 )
-                assert st_ban == 503 and b_ban.get("error") == "persistence_backpressure"
+                assert st_ban == 200 and b_ban.get("auditWarning") is True
             finally:
                 worker.enqueue_critical_event = orig_enqueue  # type: ignore[method-assign]
 

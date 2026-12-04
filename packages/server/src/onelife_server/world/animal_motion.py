@@ -65,6 +65,14 @@ class AnimalMotionManager:
             return True
         return False
 
+    def drain_deferred_dirty_chunks(self) -> list[ChunkCoord]:
+        coords = list(self._deferred_dirty_chunks)
+        self._deferred_dirty_chunks.clear()
+        return coords
+
+    def active_task_chunks(self) -> set[ChunkCoord]:
+        return {(pos[0] // CHUNK_SIZE, pos[1] // CHUNK_SIZE) for pos in self._tasks}
+
     def active_count(self) -> int:
         return len(self._tasks)
 
@@ -157,7 +165,7 @@ class AnimalMotionManager:
         decay_events: list[AuditEventDelta],
         source_object_id: int = 0,
         property_manager: PropertyManager | None = None,
-    ) -> None:
+    ) -> bool:
         """Start a new multi-step animal motion task and execute its first step immediately."""
         self._tasks.pop((x, y), None)
         step_ms = compute_animal_step_duration_ms(world_bundle.objects.get(object_id))
@@ -185,10 +193,12 @@ class AnimalMotionManager:
             decay_events=decay_events,
             property_manager=property_manager,
         )
-        if (task.x, task.y) != (orig_x, orig_y):
+        moved_first = (task.x, task.y) != (orig_x, orig_y)
+        if moved_first:
             self._tasks.pop((task.x, task.y), None)
         if keep:
             self._tasks[(task.x, task.y)] = task
+        return moved_first
 
     def step_all(
         self,

@@ -285,7 +285,7 @@ def test_six_slot_clothing_insulation_and_mount_speed() -> None:
     hat = _obj(30, "Hat", clothing="h", r_value=0.5)
     shoe1 = _obj(31, "ShoeL", clothing="s", r_value=0.8, speed_mult=1.1)
     shoe2 = _obj(32, "ShoeR", clothing="s", r_value=0.8, speed_mult=1.1)
-    horse = _obj(40, "Horse", permanent=True, containable=False, rideable=True, speed_mult=2.0)
+    horse = _obj(40, "Horse", permanent=False, containable=False, rideable=True, speed_mult=2.0)
     world_objects = {30: hat, 31: shoe1, 32: shoe2, 40: horse}
 
     slots: dict[str, int] = {}

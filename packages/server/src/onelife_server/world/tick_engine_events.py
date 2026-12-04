@@ -140,6 +140,11 @@ def check_monuments_and_hazards(
                         "你被蚊虫叮咬感染了黄热病 (Yellow Fever)！"
                         "体温升高且饥饿加快，注意进食，稍后会自然恢复。"
                     )
+                elif inj.last_hazard_object_id == 764:
+                    warn_text = (
+                        "你被响尾蛇咬伤中毒流血！请在 30 秒内手持抗蛇毒道具"
+                        "点击自己或让同伴为你解毒止血！"
+                    )
                 else:
                     warn_text = (
                         "你被危险生物咬伤流血！请在 30 秒内手持绷带/无菌羊毛垫"

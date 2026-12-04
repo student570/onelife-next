@@ -109,18 +109,18 @@ static func rebuild_bonds_list(panel: SocialPanel, bonds: Array) -> void:
 		var bd: Dictionary = b_v
 		var row: HBoxContainer = HBoxContainer.new()
 		panel._bonds_box.add_child(row)
-		var pname: String = str(bd.get("partner_name", ""))
+		var pname: String = HudStatsBinder.safe_str(bd, "partner_name", "")
 		var raw_soul: Variant = bd.get("partner_soul_id", null)
 		var psoul: String = str(raw_soul) if (raw_soul != null and str(raw_soul) != "") else "未觉醒"
-		var btype: String = str(bd.get("bond_type", ""))
+		var btype: String = HudStatsBinder.safe_str(bd, "bond_type", "")
 		var blabel: String = str(SocialPanel.BOND_LABELS.get(btype, btype))
-		var golden: bool = bool(bd.get("is_golden_couple", false))
+		var golden: bool = HudStatsBinder.safe_bool(bd, "is_golden_couple", false)
 		var badge: String = " [金色伴侣]" if golden else ""
 		var lbl_txt: String = "[%s] %s (%s)%s" % [blabel, pname, psoul, badge]
 		var lbl: Label = UiTheme.make_label(lbl_txt, UiTheme.COLOR_GOLD if golden else UiTheme.COLOR_CREAM, 13)
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(lbl)
-		var peid: int = int(bd.get("partner_entity_id", 0))
+		var peid: int = HudStatsBinder.safe_int(bd, "partner_entity_id", 0)
 		var unrel_target: String = str(peid) if peid > 0 else (psoul if (raw_soul != null and str(raw_soul) != "") else pname)
 		var unrel_key: String = "%s:%s" % [btype, unrel_target]
 		var unrel_btn: Button = UiTheme.make_button("解除")

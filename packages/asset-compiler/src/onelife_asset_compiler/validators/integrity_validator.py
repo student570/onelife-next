@@ -27,6 +27,8 @@ from onelife_asset_compiler._overlay_helpers import (
     resolve_sprite_hd_path,
 )
 
+AnimMismatchKey = tuple[int, int] | tuple[int, int, int]
+
 
 @dataclass(frozen=True)
 class QuirksAllowlist:
@@ -34,8 +36,8 @@ class QuirksAllowlist:
     unused_sounds: frozenset[int]
     truncated_slot_parent_objects: frozenset[int] = frozenset()
     legacy_last_use_single_use_transitions: frozenset[tuple[int, int]] = frozenset()
-    animation_sprite_track_mismatches: frozenset[tuple[int, int]] = frozenset()
-    animation_slot_track_mismatches: frozenset[tuple[int, int]] = frozenset()
+    animation_sprite_track_mismatches: frozenset[AnimMismatchKey] = frozenset()
+    animation_slot_track_mismatches: frozenset[AnimMismatchKey] = frozenset()
     source_commit: str | None = None
     data_version: int | None = None
     compatible_data_versions: frozenset[int] = frozenset()
@@ -68,48 +70,35 @@ def _parse_quirks_allowlist_toml(text: str) -> QuirksAllowlist:
             out.append(item)
         return frozenset(out)
 
-    meta = _get_table("metadata")
-    spr_tbl = _get_table("unused_sprites")
-    snd_tbl = _get_table("unused_sounds")
-    trunc_tbl = _get_table("truncated_slot_parent_objects")
-
-    def _get_pair_list(raw_val: object, label: str) -> frozenset[tuple[int, int]]:
+    def _get_pairs(sec: str, *, triple: bool = False) -> frozenset[AnimMismatchKey]:
+        raw_val = _get_table(sec).get("pairs", [])
         if not isinstance(raw_val, list):
-            raise ValueError(f"Allowlist {label} must be a list")
-        out: list[tuple[int, int]] = []
-        for raw_pair in cast(list[object], raw_val):
-            if not isinstance(raw_pair, list):
-                raise ValueError(f"Allowlist {label} entry must be [int, int], got {raw_pair!r}")
-            pair_items = cast(list[object], raw_pair)
-            if len(pair_items) != 2:
-                raise ValueError(f"Allowlist {label} entry must be [int, int], got {raw_pair!r}")
-            a_val, t_val = pair_items[0], pair_items[1]
-            if (
-                isinstance(a_val, bool)
-                or not isinstance(a_val, int)
-                or isinstance(t_val, bool)
-                or not isinstance(t_val, int)
+            raise ValueError(f"Allowlist {sec}.pairs must be a list")
+        valid = (2, 3) if triple else (2,)
+        out: list[AnimMismatchKey] = []
+        for entry in cast(list[object], raw_val):
+            if not isinstance(entry, list):
+                raise ValueError(f"Allowlist {sec}.pairs entry must be int list, got {entry!r}")
+            items = cast(list[object], entry)
+            if len(items) not in valid or any(
+                isinstance(v, bool) or not isinstance(v, int) for v in items
             ):
-                raise ValueError(f"Allowlist {label} entry must be [int, int], got {raw_pair!r}")
-            out.append((a_val, t_val))
+                raise ValueError(f"Allowlist {sec}.pairs invalid entry {entry!r}")
+            out.append(cast(AnimMismatchKey, tuple(cast(list[int], items))))
         return frozenset(out)
 
-    legacy_lu_tbl = _get_table("legacy_last_use_single_use_transitions")
-    anim_spr_tbl = _get_table("animation_sprite_track_mismatches")
-    anim_slot_tbl = _get_table("animation_slot_track_mismatches")
-
-    spr_ids = _get_int_list(spr_tbl.get("ids", []), "unused_sprites.ids")
-    snd_ids = _get_int_list(snd_tbl.get("ids", []), "unused_sounds.ids")
-    trunc_ids = _get_int_list(trunc_tbl.get("ids", []), "truncated_slot_parent_objects.ids")
-    legacy_lu_pairs = _get_pair_list(
-        legacy_lu_tbl.get("pairs", []), "legacy_last_use_single_use_transitions.pairs"
+    meta = _get_table("metadata")
+    spr_ids = _get_int_list(_get_table("unused_sprites").get("ids", []), "unused_sprites.ids")
+    snd_ids = _get_int_list(_get_table("unused_sounds").get("ids", []), "unused_sounds.ids")
+    trunc_ids = _get_int_list(
+        _get_table("truncated_slot_parent_objects").get("ids", []),
+        "truncated_slot_parent_objects.ids",
     )
-    anim_spr_pairs = _get_pair_list(
-        anim_spr_tbl.get("pairs", []), "animation_sprite_track_mismatches.pairs"
+    legacy_lu_pairs = cast(
+        frozenset[tuple[int, int]], _get_pairs("legacy_last_use_single_use_transitions")
     )
-    anim_slot_pairs = _get_pair_list(
-        anim_slot_tbl.get("pairs", []), "animation_slot_track_mismatches.pairs"
-    )
+    anim_spr_pairs = _get_pairs("animation_sprite_track_mismatches", triple=True)
+    anim_slot_pairs = _get_pairs("animation_slot_track_mismatches", triple=True)
 
     raw_commit = meta.get("source_commit")
     if raw_commit is not None and not isinstance(raw_commit, str):
@@ -203,6 +192,12 @@ def _check_layer_parent_hierarchy(obj: ObjectDef, fatal: list[str]) -> None:
                 break
             seen.add(cur)
             cur = obj.layers[cur].parent
+    for slot_idx, slot in enumerate(obj.slots):
+        if slot.parent_layer < -1 or slot.parent_layer >= num_layers:
+            fatal.append(
+                f"Object {obj.id} slot {slot_idx} has out-of-range parent_layer "
+                f"{slot.parent_layer} (num_layers={num_layers})"
+            )
 
 
 def _violates_transparent_white_rgb(hd_path: Path) -> bool:
@@ -285,14 +280,12 @@ def validate_assets(
     used_sprites: set[int] = set()
     for obj in authored_objects.values():
         _check_layer_parent_hierarchy(obj, fatal)
-        if obj.tags.yum_parent_id > 0 and obj.tags.yum_parent_id not in authored_objects:
-            fatal.append(
-                f"Object {obj.id} references missing yum_parent_id {obj.tags.yum_parent_id}"
-            )
-        if obj.tags.road_parent_id > 0 and obj.tags.road_parent_id not in authored_objects:
-            fatal.append(
-                f"Object {obj.id} references missing road_parent_id {obj.tags.road_parent_id}"
-            )
+        for field, pid in (
+            ("yum_parent_id", obj.tags.yum_parent_id),
+            ("road_parent_id", obj.tags.road_parent_id),
+        ):
+            if pid > 0 and pid not in authored_objects:
+                fatal.append(f"Object {obj.id} references missing {field} {pid}")
         for layer in obj.layers:
             used_sprites.add(layer.sprite_id)
             if layer.sprite_id not in sprites:
@@ -362,25 +355,35 @@ def validate_assets(
         if anim_obj is None:
             fatal.append(f"Animation references missing object {anim.object_id}")
         else:
-            if len(anim.sprite_tracks) != len(anim_obj.layers):
-                if (anim.object_id, anim.anim_type) in allowlist.animation_sprite_track_mismatches:
+            for kind, got, exp, allowed in (
+                (
+                    "sprite",
+                    len(anim.sprite_tracks),
+                    len(anim_obj.layers),
+                    allowlist.animation_sprite_track_mismatches,
+                ),
+                (
+                    "slot",
+                    len(anim.slot_tracks),
+                    len(anim_obj.slots),
+                    allowlist.animation_slot_track_mismatches,
+                ),
+            ):
+                if got == exp:
+                    continue
+                k3, k2 = (
+                    (anim.object_id, anim.anim_type, anim.extra_index),
+                    (anim.object_id, anim.anim_type),
+                )
+                if k3 in allowed or (anim.extra_index == -1 and k2 in allowed):
                     quirks.append(
-                        f"animation_sprite_track_mismatch:{anim.object_id}:{anim.anim_type}"
+                        f"animation_{kind}_track_mismatch:{anim.object_id}:{anim.anim_type}:{anim.extra_index}"
                     )
                 else:
+                    noun = "layers" if kind == "sprite" else "slots"
                     warnings.append(
-                        f"Animation ({anim.object_id}, type={anim.anim_type}) has "
-                        f"{len(anim.sprite_tracks)} sprite_tracks != {len(anim_obj.layers)} layers"
-                    )
-            if len(anim.slot_tracks) != len(anim_obj.slots):
-                if (anim.object_id, anim.anim_type) in allowlist.animation_slot_track_mismatches:
-                    quirks.append(
-                        f"animation_slot_track_mismatch:{anim.object_id}:{anim.anim_type}"
-                    )
-                else:
-                    warnings.append(
-                        f"Animation ({anim.object_id}, type={anim.anim_type}) has "
-                        f"{len(anim.slot_tracks)} slot_tracks != {len(anim_obj.slots)} slots"
+                        f"Animation ({anim.object_id}, type={anim.anim_type}, "
+                        f"extra_index={anim.extra_index}) has {got} {kind}_tracks != {exp} {noun}"
                     )
         for snd in anim.sounds:
             for sid in _extract_sound_ids(snd.sound_spec):

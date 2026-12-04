@@ -63,6 +63,7 @@ def obj(oid: int, name: str) -> ServerObjectDef:
 
 def bundle(extra: dict[int, ServerObjectDef] | None = None) -> ServerWorldBundle:
     objs: dict[int, ServerObjectDef] = {
+        191: obj(191, "Bone Needle"),
         192: obj(192, "Needle and Thread"),
         1126: obj(1126, "Needle and Ball of Thread"),
         1378: obj(1378, "Sterile Wool Pad"),

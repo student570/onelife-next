@@ -8,7 +8,8 @@ from collections.abc import Mapping
 
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TransitionRule
 
-from onelife_server.core.containers import stretch_eta_on_put
+from onelife_server.core._r5_helpers import is_property_barrier_object
+from onelife_server.core.containers import stretch_eta_on_put, stretch_eta_tuple
 from onelife_server.core.movement import is_tile_blocked, iter_line_steps
 from onelife_server.core.step_types import (
     DEFAULT_EPOCH_SECONDS,
@@ -50,7 +51,11 @@ def is_wall_tile(
     if mt is None or mt.object_id <= 0:
         return False
     mobj = world_objects.get(mt.object_id)
-    return mobj is not None and mobj.wall_layer and mobj.blocks_walking
+    return (
+        mobj is not None
+        and mobj.blocks_walking
+        and (mobj.wall_layer or is_property_barrier_object(mt.object_id, mobj))
+    )
 
 
 def has_wall_between(
@@ -214,7 +219,7 @@ def absorb_overflow_into_container_with_subs(
             out_ids.append(ov_oid)
             out_etas.append(stretch_eta_on_put(ov_eta, now_ms, dest_obj.slot_time_stretch))
             out_sub_ids.append(ov_sub_ids)
-            out_sub_etas.append(ov_sub_etas)
+            out_sub_etas.append(stretch_eta_tuple(ov_sub_etas, now_ms, dest_obj.slot_time_stretch))
         else:
             remaining.append((ov_oid, ov_eta, ov_sub_ids, ov_sub_etas))
     return (
@@ -334,3 +339,36 @@ def consume_held_food_id(
                 )
                 return 0, ((adult_outcome.new_actor, drop_eta, (), ()),)
     return 0, ()
+
+
+def resolve_dismount_drop_transition(
+    *,
+    orig_mount_id: int,
+    player_age: float,
+    world_objects: Mapping[int, ServerObjectDef],
+    transition_index: TransitionIndex | None,
+    world_bundle: ServerWorldBundle | None,
+    sim_rng: random.Random | None,
+) -> tuple[int, int, int]:
+    """Evaluate `(mounted_object_id, -1)` generic drop transition for dismount."""
+    if transition_index is None or world_bundle is None:
+        return orig_mount_id, 0, 0
+    orig_mount_obj = world_objects.get(orig_mount_id)
+    drop_rule, drop_last_use = lookup_generic_drop_rule(
+        transition_index, orig_mount_id, orig_mount_obj
+    )
+    if drop_rule is None or drop_rule.new_target <= 0:
+        return orig_mount_id, 0, 0
+    rng = sim_rng if sim_rng is not None else random.Random(0)  # noqa: S311
+    out = evaluate_transition(
+        transition_index,
+        world_bundle,
+        actor_id=orig_mount_id,
+        target_id=-1,
+        rng=rng,
+        player_age=player_age,
+        last_use_actor=drop_last_use,
+    )
+    if out.matched and out.new_target > 0:
+        return out.new_target, out.move, out.desired_move_dist
+    return orig_mount_id, 0, 0

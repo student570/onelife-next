@@ -176,7 +176,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--trust-proxy-headers",
         action="store_true",
         default=False,
-        help="Trust CF-Connecting-IP / X-Forwarded-For from loopback reverse proxies",
+        help="Trust X-Forwarded-For from loopback reverse proxies",
+    )
+    parser.add_argument(
+        "--trust-cloudflare",
+        action="store_true",
+        default=False,
+        help="Trust CF-Connecting-IP from Cloudflare proxies (requires --trust-proxy-headers)",
     )
     parser.add_argument(
         "--log-level",
@@ -258,6 +264,7 @@ def create_portal_from_args(args: argparse.Namespace) -> WebPortalServer:
         backup_status_path=args.backup_status_path,
         secure_cookies=secure_cookies,
         trust_proxy_headers=bool(getattr(args, "trust_proxy_headers", False)),
+        trust_cloudflare=bool(getattr(args, "trust_cloudflare", False)),
     )
 
 

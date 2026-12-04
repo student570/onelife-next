@@ -93,10 +93,22 @@ def test_fix1_resolve_client_ip_cf_connecting_ip_priority_and_validation() -> No
         "x-real-ip": "198.51.100.20",
         "x-forwarded-for": "10.0.0.1, 198.51.100.30",
     }
-    assert resolve_client_ip("127.0.0.1", hdrs, trust_proxy_headers=True) == "203.0.113.10"
-    assert resolve_client_ip("::1", hdrs, trust_proxy_headers=True) == "203.0.113.10"
-    assert resolve_client_ip("127.0.0.1", hdrs, trust_proxy_headers=False) == "127.0.0.1"
-    assert resolve_client_ip("10.0.0.5", hdrs, trust_proxy_headers=True) == "10.0.0.5"
+    assert (
+        resolve_client_ip("127.0.0.1", hdrs, trust_proxy_headers=True, trust_cloudflare=True)
+        == "203.0.113.10"
+    )
+    assert (
+        resolve_client_ip("::1", hdrs, trust_proxy_headers=True, trust_cloudflare=True)
+        == "203.0.113.10"
+    )
+    assert (
+        resolve_client_ip("127.0.0.1", hdrs, trust_proxy_headers=False, trust_cloudflare=True)
+        == "127.0.0.1"
+    )
+    assert (
+        resolve_client_ip("10.0.0.5", hdrs, trust_proxy_headers=True, trust_cloudflare=True)
+        == "10.0.0.5"
+    )
 
     # Invalid CF-Connecting-IP falls back to X-Real-IP, then rightmost XFF, then peer_ip
     h1 = {
@@ -126,6 +138,7 @@ def test_fix1_cf_connecting_ip_rate_limit_isolation_e2e(tmp_path: Path) -> None:
                 admin_port=_unused_local_port(),
                 admin_token="tok_cf",  # noqa: S106
                 trust_proxy_headers=True,
+                trust_cloudflare=True,
                 rate_limit_max_requests=1,
             )
             port = await tg.start(portal.serve)

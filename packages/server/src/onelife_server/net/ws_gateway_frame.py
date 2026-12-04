@@ -19,7 +19,6 @@ from onelife_schema import (
     SayChat,
     decode_client_msg,
     encode_msg,
-    validate_client_msg_bounds,
 )
 from wsproto.frame_protocol import CloseReason
 from wsproto.utilities import LocalProtocolError, RemoteProtocolError
@@ -36,6 +35,7 @@ from onelife_server.world.tick_engine import TickEngine
 
 ConsumeRateTokenFn = Callable[[_SessionSlot], bool]
 HandlePayloadFn = Callable[[bytes, _SessionSlot, WsSendFn], Awaitable[bool]]
+_MAX_TOTAL_FRAGMENTS_PER_MSG: int = 128
 
 
 async def run_reader_loop(
@@ -54,7 +54,9 @@ async def run_reader_loop(
     log: structlog.BoundLogger,
 ) -> None:
     msg_buf = bytearray()
-    frag_count = 0
+    tiny_frag_count = 0
+    total_frag_count = 0
+    max_total_fragments = max(_MAX_TOTAL_FRAGMENTS_PER_MSG, max_fragments_per_msg)
     awaiting_pong = False
     half_idle_sec = idle_timeout_sec / 2.0
     now_start = anyio.current_time()
@@ -104,18 +106,30 @@ async def run_reader_loop(
                     )
                     return
                 elif isinstance(ev, wsproto.events.BytesMessage):
-                    if not ev.message_finished and len(ev.data) < _TINY_FRAGMENT_BYTES:
-                        frag_count += 1
-                        if frag_count > max_fragments_per_msg:
+                    if not ev.message_finished:
+                        total_frag_count += 1
+                        if total_frag_count > max_total_fragments:
                             log.warning(
                                 "ws_too_many_fragments",
                                 session_id=slot.session_id,
-                                frag_count=frag_count,
+                                frag_count=total_frag_count,
                             )
                             await send_close_bounded(
                                 ws_send, CloseReason.POLICY_VIOLATION, "too_many_fragments"
                             )
                             return
+                        if len(ev.data) < _TINY_FRAGMENT_BYTES:
+                            tiny_frag_count += 1
+                            if tiny_frag_count > max_fragments_per_msg:
+                                log.warning(
+                                    "ws_too_many_fragments",
+                                    session_id=slot.session_id,
+                                    frag_count=tiny_frag_count,
+                                )
+                                await send_close_bounded(
+                                    ws_send, CloseReason.POLICY_VIOLATION, "too_many_fragments"
+                                )
+                                return
                     if len(msg_buf) + len(ev.data) > max_ws_message_bytes:
                         log.warning(
                             "ws_message_too_large",
@@ -132,7 +146,8 @@ async def run_reader_loop(
                     if ev.message_finished:
                         payload = bytes(msg_buf)
                         msg_buf.clear()
-                        frag_count = 0
+                        tiny_frag_count = 0
+                        total_frag_count = 0
                         if not consume_rate_token(slot):
                             log.warning("ws_rate_limited", session_id=slot.session_id)
                             await send_close_bounded(
@@ -207,6 +222,11 @@ async def run_reader_loop(
             exc_info=True,
         )
     finally:
+        if slot.closing:
+            writer_done: object = getattr(slot, "writer_done", None)
+            if isinstance(writer_done, anyio.Event):
+                with anyio.move_on_after(1.0):
+                    await writer_done.wait()
         tg_cancel_scope.cancel()
 
 
@@ -221,6 +241,7 @@ async def handle_client_payload(
     tick_engine: TickEngine,
     login_rate_limiter: LoginRateLimiter,
     log: structlog.BoundLogger,
+    pending_post_auth_packets: list[bytes] | None = None,
 ) -> bool:
     if slot.closing:
         return True
@@ -236,13 +257,6 @@ async def handle_client_payload(
         await send_close_bounded(ws_send, CloseReason.POLICY_VIOLATION, "already_authenticated")
         return False
 
-    try:
-        validate_client_msg_bounds(msg)
-    except ValueError as exc:
-        log.warning("invalid_client_payload", session_id=slot.session_id, error=str(exc))
-        await send_close_bounded(ws_send, CloseReason.INVALID_FRAME_PAYLOAD_DATA, "invalid_msgpack")
-        return False
-
     if not slot.authenticated:
         ok = await handle_unauthenticated_login(
             msg=msg,
@@ -256,6 +270,7 @@ async def handle_client_payload(
             tick_engine=tick_engine,
             peer_ip=slot.peer_ip,
             rate_limiter=login_rate_limiter,
+            pending_post_auth_packets=pending_post_auth_packets,
         )
         if ok:
             slot.authenticated = True

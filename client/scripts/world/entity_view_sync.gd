@@ -89,10 +89,10 @@ static func notify_predicted_move(ev: EntityView, dx: int, step_interval: float)
 
 
 static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: AssetBundleLoader) -> void:
-	var carried_by: int = int(ed.get("carried_by_entity_id", 0))
+	var carried_by: int = HudStatsBinder.safe_int(ed, "carried_by_entity_id", 0)
 	ev.carried_by_id = carried_by
-	ev._cached_speed_mult = clampf(float(ed.get("speed_mult", 1.0)), 0.35, 3.0)
-	var new_tile: Vector2 = Vector2(float(ed.get("x", 0.0)), float(ed.get("y", 0.0)))
+	ev._cached_speed_mult = clampf(HudStatsBinder.safe_float(ed, "speed_mult", 1.0), 0.35, 3.0)
+	var new_tile: Vector2 = Vector2(HudStatsBinder.safe_float(ed, "x", 0.0), HudStatsBinder.safe_float(ed, "y", 0.0))
 	var moved_this_delta: bool = ev._has_target and new_tile.distance_to(ev._target_tile) > 0.01
 	if carried_by > 0:
 		ev._is_moving = false
@@ -108,7 +108,7 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 	ev._target_tile = new_tile
 	ev._has_target = true
 
-	var auth_flipped: bool = int(ed.get("facing", 1)) < 0
+	var auth_flipped: bool = HudStatsBinder.safe_int(ed, "facing", 1) < 0
 	if ev._predicted_facing_lock_sec > 0.0:
 		if auth_flipped == ev._last_flipped:
 			ev._predicted_facing_lock_sec = 0.0
@@ -116,7 +116,7 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 		ev._last_flipped = auth_flipped
 	ev.z_index = 0
 
-	var mount_oid: int = int(ed.get("mounted_object_id", 0))
+	var mount_oid: int = HudStatsBinder.safe_int(ed, "mounted_object_id", 0)
 	if ev.mount_view != null and (mount_oid != ev._cached_mounted_id or ev._last_flipped != ev._cached_mounted_flipped):
 		var prev_mounted_id: int = ev._cached_mounted_id
 		ev._cached_mounted_id = mount_oid
@@ -146,8 +146,8 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 			ed.get("mounted_contained_sub_ids", []) if mount_oid > 0 else [],
 		)
 
-	var obj_id: int = int(ed.get("object_id", 19))
-	var render_age: float = float(ed.get("age", 20.0))
+	var obj_id: int = HudStatsBinder.safe_int(ed, "object_id", 19)
+	var render_age: float = HudStatsBinder.safe_float(ed, "age", 20.0)
 	ev._render_age = render_age
 	ev._age_scale = EntityView.compute_age_scale(render_age)
 	if carried_by > 0:
@@ -163,7 +163,8 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 		ev._rebuild_body_anchors(obj_id, asset_loader)
 	ev._update_label_offsets(render_age, mount_oid > 0)
 
-	var ename: String = str(ed.get("name", ""))
+	var raw_ename: Variant = ed.get("name", "")
+	var ename: String = str(raw_ename) if raw_ename != null else ""
 	var is_cursed: bool = bool(ed.get("cursed", false))
 	if not ev._has_cached_name or ename != ev._cached_name or is_cursed != ev._cached_cursed:
 		ev._has_cached_name = true
@@ -181,7 +182,7 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 			ev._name_label.text = ""
 			ev._name_label.visible = false
 
-	var held_id: int = int(ed.get("held_object_id", 0))
+	var held_id: int = HudStatsBinder.safe_int(ed, "held_object_id", 0)
 	if held_id != ev._cached_held_id or ev._last_flipped != ev._cached_held_flipped:
 		ev._cached_held_id = held_id
 		ev._cached_held_flipped = ev._last_flipped
@@ -192,8 +193,8 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 			ev._has_held_offset = false
 			if asset_loader != null:
 				var hdef: Dictionary = asset_loader.resolve_object(held_id)
-				var hox: float = float(hdef.get("held_offset_x", 0.0))
-				var hoy: float = float(hdef.get("held_offset_y", 0.0))
+				var hox: float = HudStatsBinder.safe_float(hdef, "held_offset_x", 0.0)
+				var hoy: float = HudStatsBinder.safe_float(hdef, "held_offset_y", 0.0)
 				if hox != 0.0 or hoy != 0.0:
 					ev._held_offset = Vector2(hox * EntityView.LAYER_SCALE, -hoy * EntityView.LAYER_SCALE)
 					ev._has_held_offset = true
@@ -223,9 +224,10 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 		ev._apply_body_status_modulate()
 
 	apply_clothing_diff(ev, ed.get("clothing_ids", []), asset_loader, ev._last_flipped)
+	EntityViewEquipment.sync_clothing_contained(ev, ed.get("clothing_contained", []), asset_loader)
 	ev._sync_clothing_positions(ev._last_flipped)
 
-	var new_leader_id: int = int(ed.get("leader_entity_id", 0))
+	var new_leader_id: int = HudStatsBinder.safe_int(ed, "leader_entity_id", 0)
 	var new_is_leader: bool = bool(ed.get("is_leader", ev._is_leader))
 	if not ev._has_cached_leader or new_leader_id != ev.leader_entity_id or new_is_leader != ev._is_leader:
 		ev._has_cached_leader = true
@@ -269,11 +271,11 @@ static func apply_clothing_diff(ev: EntityView, raw_ids: Variant, asset_loader: 
 		var ids: Array = raw_ids
 		if ids.size() == 6:
 			for slot_i: int in range(6):
-				var cid6: int = int(ids[slot_i])
+				var cid6: int = HudStatsBinder.safe_int_val(ids[slot_i], 0)
 				norm.append(cid6 if cid6 > 0 else 0)
 		else:
 			for cid_v: Variant in ids:
-				var cid: int = int(cid_v)
+				var cid: int = HudStatsBinder.safe_int_val(cid_v, 0)
 				if cid > 0:
 					norm.append(cid)
 	var same: bool = ev._has_cached_clothing and flipped == ev._cached_clothing_flipped and norm.size() == ev._cached_clothing_ids.size()

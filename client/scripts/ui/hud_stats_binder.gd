@@ -2,6 +2,50 @@ class_name HudStatsBinder
 extends RefCounted
 ## Stateless formatting, stats binding, debug overlay, visibility, and session reset helpers for HudPanel.
 
+static func safe_int_val(v: Variant, fallback: int = 0) -> int:
+	if v == null:
+		return fallback
+	if v is int or v is float or v is bool or v is String:
+		return int(v)
+	return fallback
+
+static func safe_float_val(v: Variant, fallback: float = 0.0) -> float:
+	if v == null:
+		return fallback
+	if v is float or v is int or v is bool or v is String:
+		return float(v)
+	return fallback
+
+static func safe_int(d: Dictionary, key: String, fallback: int = 0) -> int:
+	return safe_int_val(d.get(key, fallback), fallback)
+
+static func safe_float(d: Dictionary, key: String, fallback: float = 0.0) -> float:
+	return safe_float_val(d.get(key, fallback), fallback)
+
+static func safe_bool_val(v: Variant, fallback: bool = false) -> bool:
+	if v == null:
+		return fallback
+	if v is bool:
+		return v
+	if v is int or v is float:
+		return float(v) != 0.0
+	if v is String:
+		var s: String = str(v).strip_edges().to_lower()
+		if s in ["true", "1", "yes"]:
+			return true
+		if s in ["false", "0", "no", ""]:
+			return false
+	return fallback
+
+static func safe_bool(d: Dictionary, key: String, fallback: bool = false) -> bool:
+	return safe_bool_val(d.get(key, fallback), fallback)
+
+static func safe_str(d: Dictionary, key: String, fallback: String = "") -> String:
+	var v: Variant = d.get(key, null)
+	if v == null:
+		return fallback
+	var s: String = str(v)
+	return fallback if s == "<null>" else s
 
 static func format_home_label(has_home: bool, hx: int, hy: int, tile: Vector2i) -> String:
 	if not has_home:
@@ -14,7 +58,6 @@ static func format_home_label(has_home: bool, hx: int, hy: int, tile: Vector2i) 
 		var idx: int = (signi(dy) + 1) * 3 + (signi(dx) + 1)
 		return "归巢: %s (%d,%d) Δ(%+d,%+d)" % [arrows[idx], hx, hy, dx, dy]
 	return "归巢: 附近 (%d,%d) [%d格]" % [hx, hy, dist_h]
-
 
 static func age_stage_label(age: float) -> String:
 	if age < 3.0:
@@ -29,7 +72,6 @@ static func age_stage_label(age: float) -> String:
 		return "中年"
 	return "老年"
 
-
 static func temp_stage_label(temp: float) -> String:
 	if temp < StatusVignette.TEMP_COLD_THRESHOLD:
 		return "极冷"
@@ -41,7 +83,6 @@ static func temp_stage_label(temp: float) -> String:
 		return "偏热"
 	return "过热"
 
-
 static func net_dot_color(status_txt: String) -> Color:
 	var low: String = status_txt.to_lower()
 	if low in ["ready", "ws-ok", "ok"]:
@@ -50,7 +91,6 @@ static func net_dot_color(status_txt: String) -> Color:
 		return UiTheme.COLOR_CRIMSON
 	return UiTheme.COLOR_AMBER
 
-
 static func refresh_condition(hud: HudPanel) -> void:
 	if hud._curse_lbl == null:
 		return
@@ -58,10 +98,10 @@ static func refresh_condition(hud: HudPanel) -> void:
 	if hud._is_dying:
 		parts.append("濒死！立即进食或等待喂食")
 	if hud._is_bleeding:
-		parts.append("流血中！请速用绷带/无菌羊毛垫 /heal")
+		parts.append("流血中！请速用绷带/无菌羊毛垫（蛇咬用抗蛇毒道具）或 /bandage")
 	if hud._is_fever:
-		parts.append("黄热病/发烧！注意保暖进食")
-	if hud._is_cursed and parts.is_empty():
+		parts.append("黄热病/发烧！体温升高且饥饿加快，注意避热进食等待自愈")
+	if hud._is_cursed:
 		parts.append("诅咒: C+ (被诅咒)")
 	if not parts.is_empty():
 		hud._curse_lbl.text = " | ".join(parts)
@@ -70,7 +110,6 @@ static func refresh_condition(hud: HudPanel) -> void:
 	else:
 		hud._curse_lbl.text = "状态: 正常"
 		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
-
 
 static func refresh_lineage(hud: HudPanel) -> void:
 	var name_txt: String = (hud._char_name + " | ") if hud._char_name != "" else ""
@@ -81,9 +120,8 @@ static func refresh_lineage(hud: HudPanel) -> void:
 	if hud._lineage_label != null:
 		hud._lineage_label.text = "%s%s | 家族 #%d%s" % [name_txt, origin_txt, hud._lineage_eve_id, soul_txt]
 
-
 static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
-	var eid: int = int(msg.get("player_entity_id", 0))
+	var eid: int = safe_int(msg, "player_entity_id", 0)
 	hud._local_entity_id = eid
 	hud.login_screen.commit_pending_prefs()
 	var is_admin: bool = str(msg.get("role", "player")).strip_edges().to_lower() == "admin"
@@ -94,16 +132,16 @@ static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
 	hud.admin_panel.set_admin_enabled(is_admin)
 	hud.recipe_panel.asset_loader = hud.asset_loader
 	hud.equipment_bar.asset_loader = hud.asset_loader
-	hud._is_eve = bool(msg.get("is_eve", false))
-	hud._mother_name = str(msg.get("mother_name", ""))
-	hud._lineage_eve_id = int(msg.get("lineage_eve_id", 0))
-	hud._has_home = bool(msg.get("has_home", false))
-	hud._home_x = int(msg.get("home_x", 0))
-	hud._home_y = int(msg.get("home_y", 0))
+	hud._is_eve = safe_bool(msg, "is_eve", false)
+	hud._mother_name = safe_str(msg, "mother_name", "")
+	hud._lineage_eve_id = safe_int(msg, "lineage_eve_id", 0)
+	hud._has_home = safe_bool(msg, "has_home", false)
+	hud._home_x = safe_int(msg, "home_x", 0)
+	hud._home_y = safe_int(msg, "home_y", 0)
 	var w_soul: Variant = msg.get("soul_id", null)
 	if w_soul != null and str(w_soul) != "":
 		hud._soul_id = str(w_soul)
-	hud._player_tile = Vector2i(int(msg.get("birth_x", 0)), int(msg.get("birth_y", 0)))
+	hud._player_tile = Vector2i(safe_int(msg, "birth_x", 0), safe_int(msg, "birth_y", 0))
 	hud.compass_widget.set_home(hud._has_home, hud._home_x, hud._home_y)
 	hud.compass_widget.set_player_tile(hud._player_tile)
 	hud.death_modal.reset()
@@ -111,7 +149,6 @@ static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
 	hud.set_logged_in(eid)
 	hud.refresh_debug_overlay(true)
 	refresh_lineage(hud)
-
 
 static func _sync_equipment_world_view(hud: HudPanel) -> void:
 	if hud.equipment_bar == null:
@@ -126,14 +163,14 @@ static func _sync_equipment_world_view(hud: HudPanel) -> void:
 			if is_instance_valid(wv):
 				hud.equipment_bar.world_view = wv
 
-
 static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
-	var new_name: String = str(ed.get("name", ""))
+	var raw_name: Variant = ed.get("name", "")
+	var new_name: String = str(raw_name) if raw_name != null else ""
 	var name_changed: bool = new_name != hud._char_name
 	hud._char_name = new_name
 	_sync_equipment_world_view(hud)
-	var held_pid: int = int(ed.get("held_player_id", 0))
-	var held_oid: int = int(ed.get("held_object_id", 0))
+	var held_pid: int = safe_int(ed, "held_player_id", 0)
+	var held_oid: int = safe_int(ed, "held_object_id", 0)
 	var held_txt: String = "空"
 	if held_pid > 0:
 		var baby_name: String = hud.equipment_bar.resolve_held_player_name(ed, held_pid) if hud.equipment_bar != null else str(ed.get("held_player_name", "")).strip_edges()
@@ -141,18 +178,25 @@ static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
 	elif held_oid > 0:
 		held_txt = hud._resolve_food_name(held_oid)
 	hud._held_lbl.text = "手持: " + held_txt
+	var eq_ed: Dictionary = ed
+	if ed.get("held_object_id", 0) == null or ed.get("held_player_id", 0) == null or ed.get("mounted_object_id", 0) == null:
+		eq_ed = ed.duplicate()
+		eq_ed["held_object_id"] = held_oid
+		eq_ed["held_player_id"] = held_pid
+		eq_ed["mounted_object_id"] = safe_int(ed, "mounted_object_id", 0)
 	hud.equipment_bar.asset_loader = hud.asset_loader
-	hud.equipment_bar.update_from_entity(ed)
+	hud.equipment_bar.update_from_entity(eq_ed)
 	hud.recipe_panel.set_held_object_id(held_oid)
 	hud._equip_lbl.text = "衣物: %d/6" % hud.equipment_bar.get_clothing_count()
-	hud._is_cursed = bool(ed.get("cursed", false))
+	hud._is_cursed = safe_bool(ed, "cursed", false)
+	if ed.has("bleeding"):
+		hud._is_bleeding = safe_bool(ed, "bleeding", false)
 	if ed.has("fever"):
-		hud._is_fever = bool(ed.get("fever", false))
+		hud._is_fever = safe_bool(ed, "fever", false)
 	hud.status_vignette.update_state(hud._last_temperature, hud._is_dying, hud._is_bleeding, hud._is_fever)
 	refresh_condition(hud)
 	if name_changed:
 		refresh_lineage(hud)
-
 
 static func refresh_debug(hud: HudPanel, force: bool) -> void:
 	if not hud._show_fps and not hud._show_ping and not hud._show_net:
@@ -177,7 +221,6 @@ static func refresh_debug(hud: HudPanel, force: bool) -> void:
 	hud._debug_lbl.text = " | ".join(parts)
 	hud._debug_lbl.visible = not parts.is_empty()
 
-
 static func apply_visibility(hud: HudPanel) -> void:
 	var show_game: bool = hud._game_ui_active and ClientSettings.get_int("hideGameUI", 0) == 0
 	for c: Control in hud._hud_corners:
@@ -201,25 +244,25 @@ static func apply_visibility(hud: HudPanel) -> void:
 		hud._hint_panel.visible = false
 	HudModalCoordinator.sync_invite_banner_suppression(hud)
 
-
 static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
-	var age: float = float(msg.get("age", 0.0))
-	var food: int = int(msg.get("food", 0))
-	var max_food: int = int(msg.get("max_food", 0))
-	var temp: float = float(msg.get("temperature", 0.5))
-	var yum: int = int(msg.get("yum_bonus", 0))
+	var age: float = safe_float(msg, "age", 0.0)
+	var food: int = safe_int(msg, "food", 0)
+	var max_food: int = safe_int(msg, "max_food", 0)
+	var temp: float = safe_float(msg, "temperature", 0.5)
+	var yum: int = safe_int(msg, "yum_bonus", 0)
+	var yum_chain: int = safe_int(msg, "yum_chain", 0)
 	if msg.has("has_home"):
-		hud._has_home = bool(msg.get("has_home", false))
-		hud._home_x = int(msg.get("home_x", hud._home_x)) if hud._has_home else 0
-		hud._home_y = int(msg.get("home_y", hud._home_y)) if hud._has_home else 0
+		hud._has_home = safe_bool(msg, "has_home", false)
+		hud._home_x = safe_int(msg, "home_x", hud._home_x) if hud._has_home else 0
+		hud._home_y = safe_int(msg, "home_y", hud._home_y) if hud._has_home else 0
 		if hud.compass_widget != null:
 			hud.compass_widget.set_home(hud._has_home, hud._home_x, hud._home_y)
 		refresh_lineage(hud)
 	hud._last_temperature = temp
-	hud._is_dying = bool(msg.get("dying", false))
-	hud._is_bleeding = bool(msg.get("bleeding", false))
+	hud._is_dying = safe_bool(msg, "dying", false)
+	hud._is_bleeding = safe_bool(msg, "bleeding", false)
 	if msg.has("fever"):
-		hud._is_fever = bool(msg.get("fever", false))
+		hud._is_fever = safe_bool(msg, "fever", false)
 	refresh_condition(hud)
 	hud.status_vignette.update_state(temp, hud._is_dying, hud._is_bleeding, hud._is_fever)
 	hud._temp_gauge.set_temperature(temp)
@@ -228,18 +271,19 @@ static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
 	hud._food_bar.modulate = UiTheme.COLOR_CRIMSON if food <= 3 else Color.WHITE
 	for pi: int in range(hud._food_pips.size()):
 		hud._food_pips[pi].color = (UiTheme.COLOR_CRIMSON if food <= 3 else UiTheme.COLOR_AMBER) if pi < food else (Color(0.28, 0.20, 0.14, 0.85) if pi < max_food else Color(0.16, 0.12, 0.08, 0.35))
-	hud._yum_bar.value = minf(20.0, float(yum))
+	hud._yum_bar.max_value = 100.0
+	hud._yum_bar.value = clampf(float(yum), 0.0, 100.0)
 	var state_tag: String = "饱足" if (max_food > 0 and food >= max_food) else ("饥饿!" if food <= 3 else "适中")
-	hud._food_lbl.text = "饱食: %d/%d (%s) | 美食: +%d" % [food, max_food, state_tag, yum]
-	var crave_name: String = hud._resolve_food_name(int(msg.get("craving_id", 0)))
+	var yum_txt: String = ("YUM +%d (x%d)" % [yum, yum_chain]) if yum_chain > 0 else ("YUM +%d" % yum)
+	hud._food_lbl.text = "饱食: %d/%d (%s) | %s" % [food, max_food, state_tag, yum_txt]
+	var crave_name: String = hud._resolve_food_name(safe_int(msg, "craving_id", 0))
 	hud._craving_lbl.text = "渴望: " + (crave_name if crave_name != "" else "无")
-	var ate_name: String = hud._resolve_food_name(int(msg.get("last_ate_id", 0)))
+	var ate_name: String = hud._resolve_food_name(safe_int(msg, "last_ate_id", 0))
 	hud._last_ate_lbl.text = "上次进食: " + ate_name if ate_name != "" else ""
 	hud._last_ate_lbl.visible = ate_name != ""
 	hud._temp_lbl.text = "体温: %s (%.2f)" % [temp_stage_label(temp), temp]
 	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_FROST if temp < StatusVignette.TEMP_COLD_THRESHOLD else (Color(1.0, 0.52, 0.36) if temp > StatusVignette.TEMP_HOT_THRESHOLD else UiTheme.COLOR_CREAM))
 	hud.set_status("年龄: %.1f/60 (%s) | 位置: (%d,%d)" % [age, age_stage_label(age), hud._player_tile.x, hud._player_tile.y])
-
 
 static func reset_session(hud: HudPanel) -> void:
 	hud.social_panel.reset()
@@ -262,9 +306,10 @@ static func reset_session(hud: HudPanel) -> void:
 	hud._food_bar.max_value = 20.0
 	hud._food_bar.value = 0.0
 	hud._food_bar.modulate = Color.WHITE
+	hud._yum_bar.max_value = 100.0
 	hud._yum_bar.value = 0.0
 	hud._temp_gauge.set_temperature(0.5)
-	hud._food_lbl.text = "饱食: 0/20 | +0"
+	hud._food_lbl.text = "饱食: 0/20 | YUM +0"
 	hud._craving_lbl.text = "渴望: 无"
 	hud._temp_lbl.text = "体温: 适温 (0.50)"
 	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CREAM)
@@ -312,7 +357,6 @@ static func reset_session(hud: HudPanel) -> void:
 	hud._lineage_label.text = "谱系: 未进入世界"
 	hud._update_modal_backdrop()
 
-
 static func set_chat_panel_visible(hud: HudPanel, open: bool) -> void:
 	if hud.chat_panel == null:
 		return
@@ -322,11 +366,9 @@ static func set_chat_panel_visible(hud: HudPanel, open: bool) -> void:
 	hud.chat_panel.set_panel_visible(allow_visible)
 	refresh_chat_button(hud)
 
-
 static func on_chat_panel_toggled(hud: HudPanel, is_open: bool) -> void:
 	hud._chat_open = is_open
 	refresh_chat_button(hud)
-
 
 static func refresh_chat_button(hud: HudPanel) -> void:
 	if hud._chat_btn == null:

@@ -2,31 +2,45 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable, Mapping
 
 import msgspec
-from onelife_schema import ServerObjectDef, TileAction
+from onelife_schema import ServerObjectDef, ServerWorldBundle, TileAction
 
+from onelife_server.core._r5_helpers import preserve_vehicle_fuel_decay_eta
 from onelife_server.core.container_wear_ops import align_etas, align_subs
 from onelife_server.core.containers import (
     can_mount_object,
     can_put_in_container,
     compute_effective_speed_mult,
     stretch_eta_on_put,
+    stretch_eta_tuple,
+    transform_container_contents_with_subs,
     unstretch_eta_on_remove,
 )
 from onelife_server.core.movement import is_tile_blocked
-from onelife_server.core.step_helpers import has_wall_between, would_trap_player
+from onelife_server.core.step_helpers import (
+    has_wall_between,
+    normalize_sub_contents,
+    resolve_dismount_drop_transition,
+    would_trap_player,
+)
 from onelife_server.core.step_types import (
     AuditEventDelta,
     HeldChangedDelta,
     MountChangedDelta,
+    OverflowDropEntry,
     PlayerSnapshot,
     PropertyAccessGuard,
     TileChangedDelta,
     TileSnapshot,
 )
-from onelife_server.core.transition_engine import can_pickup_age, can_pickup_ground_object
+from onelife_server.core.transition_engine import (
+    TransitionIndex,
+    can_pickup_age,
+    can_pickup_ground_object,
+)
 
 
 def try_put_mounted(
@@ -68,10 +82,15 @@ def try_put_mounted(
     m_sub_ids_list = align_subs(p.mounted_contained_ids, p.mounted_contained_sub_ids)
     m_sub_etas_list = align_subs(p.mounted_contained_ids, p.mounted_contained_sub_etas_ms)
     m_sub_ids_list.append(p.held_contained_ids)
-    m_sub_etas_list.append(p.held_contained_etas_ms)
+    m_sub_etas_list.append(
+        stretch_eta_tuple(p.held_contained_etas_ms, now_ms, mount_obj.slot_time_stretch)
+    )
     new_m_sub_ids = tuple(m_sub_ids_list) if any(m_sub_ids_list) else ()
     new_m_sub_etas = tuple(m_sub_etas_list) if any(m_sub_ids_list) else ()
 
+    new_mult = compute_effective_speed_mult(
+        world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=0
+    )
     local_players[p.entity_id] = msgspec.structs.replace(
         p,
         held_object_id=0,
@@ -86,13 +105,14 @@ def try_put_mounted(
         mounted_contained_etas_ms=new_m_etas,
         mounted_contained_sub_ids=new_m_sub_ids,
         mounted_contained_sub_etas_ms=new_m_sub_etas,
+        speed_mult=new_mult,
     )
     held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
     mount_changes.append(
         MountChangedDelta(
             p.entity_id,
             p.mounted_object_id,
-            p.speed_mult,
+            new_mult,
             new_mounted_contained_ids=new_m_ids,
             new_mounted_contained_etas_ms=new_m_etas,
             new_mounted_decay_eta_ms=p.mounted_decay_eta_ms,
@@ -142,7 +162,9 @@ def try_take_mounted(
     if unstretched_eta <= 0:
         unstretched_eta = auto_decay_eta_fn(taken_id)
     taken_sub_ids = aligned_sub_ids[idx]
-    taken_sub_etas = aligned_sub_etas[idx]
+    taken_sub_etas = stretch_eta_tuple(
+        aligned_sub_etas[idx], now_ms, mount_obj.slot_time_stretch, unstretch=True
+    )
     new_m_ids = p.mounted_contained_ids[:idx] + p.mounted_contained_ids[idx + 1 :]
     new_m_etas = tuple(aligned_etas[:idx] + aligned_etas[idx + 1 :])
     rem_sub_ids = aligned_sub_ids[:idx] + aligned_sub_ids[idx + 1 :]
@@ -150,6 +172,9 @@ def try_take_mounted(
     new_m_sub_ids = tuple(rem_sub_ids) if any(rem_sub_ids) else ()
     new_m_sub_etas = tuple(rem_sub_etas) if any(rem_sub_ids) else ()
 
+    new_mult = compute_effective_speed_mult(
+        world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=taken_id
+    )
     local_players[p.entity_id] = msgspec.structs.replace(
         p,
         held_object_id=taken_id,
@@ -164,6 +189,7 @@ def try_take_mounted(
         mounted_contained_etas_ms=new_m_etas,
         mounted_contained_sub_ids=new_m_sub_ids,
         mounted_contained_sub_etas_ms=new_m_sub_etas,
+        speed_mult=new_mult,
     )
     held_changes.append(
         HeldChangedDelta(
@@ -180,7 +206,7 @@ def try_take_mounted(
         MountChangedDelta(
             p.entity_id,
             p.mounted_object_id,
-            p.speed_mult,
+            new_mult,
             new_mounted_contained_ids=new_m_ids,
             new_mounted_contained_etas_ms=new_m_etas,
             new_mounted_decay_eta_ms=p.mounted_decay_eta_ms,
@@ -225,6 +251,7 @@ def handle_mount(
     m_obj = world_objects.get(cur_obj)
     if (
         m_obj is None
+        or m_obj.permanent
         or not can_mount_object(m_obj)
         or not can_pickup_age(cur_obj, p.age, world_objects)
     ):
@@ -325,6 +352,9 @@ def handle_dismount(
     audit_events: list[AuditEventDelta],
     property_guard: PropertyAccessGuard | None = None,
     system_hints: list[tuple[int, str]] | None = None,
+    transition_index: TransitionIndex | None = None,
+    world_bundle: ServerWorldBundle | None = None,
+    sim_rng: random.Random | None = None,
 ) -> bool:
     if property_guard is not None:
         deny_hint = property_guard.check_tile_action(
@@ -334,7 +364,15 @@ def handle_dismount(
             if system_hints is not None:
                 system_hints.append((p.entity_id, deny_hint))
             return False
-    dismount_id = p.mounted_object_id
+    orig_mount_id = p.mounted_object_id
+    dismount_id, dismount_move_mode, dismount_move_dist = resolve_dismount_drop_transition(
+        orig_mount_id=orig_mount_id,
+        player_age=p.age,
+        world_objects=world_objects,
+        transition_index=transition_index,
+        world_bundle=world_bundle,
+        sim_rng=sim_rng,
+    )
     dismount_obj = world_objects.get(dismount_id)
     dismount_coord = coord
     dismount_tile = tile
@@ -369,17 +407,50 @@ def handle_dismount(
     new_mult = compute_effective_speed_mult(
         world_objects, c_map, 0, held_object_id=p.held_object_id
     )
-    d_eta = p.mounted_decay_eta_ms if p.mounted_decay_eta_ms > 0 else auto_decay_eta_fn(dismount_id)
+    transformed = dismount_id != orig_mount_id
+    d_overflow: tuple[OverflowDropEntry, ...] = ()
+    if transformed and p.mounted_contained_ids:
+        d_c_ids, d_c_etas, raw_sub_ids, raw_sub_etas, d_overflow = (
+            transform_container_contents_with_subs(
+                world_objects,
+                orig_mount_id,
+                dismount_id,
+                p.mounted_contained_ids,
+                p.mounted_contained_etas_ms,
+                p.mounted_contained_sub_ids,
+                p.mounted_contained_sub_etas_ms,
+                now_ms,
+            )
+        )
+        d_sub_ids, d_sub_etas = normalize_sub_contents(raw_sub_ids, raw_sub_etas)
+    else:
+        d_c_ids = p.mounted_contained_ids
+        d_c_etas = p.mounted_contained_etas_ms
+        d_sub_ids = p.mounted_contained_sub_ids
+        d_sub_etas = p.mounted_contained_sub_etas_ms
+    d_eta = (
+        preserve_vehicle_fuel_decay_eta(
+            src_obj_id=orig_mount_id,
+            dst_obj_id=dismount_id,
+            src_eta_ms=p.mounted_decay_eta_ms,
+            now_ms=now_ms,
+            transition_index=transition_index,
+            fallback_eta_fn=auto_decay_eta_fn,
+        )
+        if transformed
+        else (p.mounted_decay_eta_ms or auto_decay_eta_fn(dismount_id))
+    )
+    d_stretch = 1.0 if transformed else p.mounted_decay_time_stretch
     local_tiles[dismount_coord] = TileSnapshot(
         object_id=dismount_id,
-        contained_ids=p.mounted_contained_ids,
-        contained_decay_etas_ms=p.mounted_contained_etas_ms,
+        contained_ids=d_c_ids,
+        contained_decay_etas_ms=d_c_etas,
         decay_eta_ms=d_eta,
         metadata_id=p.mounted_metadata_id,
-        decay_time_stretch=p.mounted_decay_time_stretch,
+        decay_time_stretch=d_stretch,
         floor_id=dismount_tile.floor_id,
-        contained_sub_ids=p.mounted_contained_sub_ids,
-        contained_sub_etas_ms=p.mounted_contained_sub_etas_ms,
+        contained_sub_ids=d_sub_ids,
+        contained_sub_etas_ms=d_sub_etas,
     )
     local_players[p.entity_id] = msgspec.structs.replace(
         p,
@@ -399,13 +470,17 @@ def handle_dismount(
             dismount_coord[1],
             dismount_id,
             decay_eta_ms=d_eta,
-            decay_time_stretch=p.mounted_decay_time_stretch,
-            contained_ids=p.mounted_contained_ids,
-            contained_decay_etas_ms=p.mounted_contained_etas_ms,
+            decay_time_stretch=d_stretch,
+            contained_ids=d_c_ids,
+            contained_decay_etas_ms=d_c_etas,
             metadata_id=p.mounted_metadata_id,
+            overflow_drops=d_overflow,
             floor_id=dismount_tile.floor_id,
-            contained_sub_ids=p.mounted_contained_sub_ids,
-            contained_sub_etas_ms=p.mounted_contained_sub_etas_ms,
+            move_mode=dismount_move_mode,
+            desired_move_dist=dismount_move_dist,
+            contained_sub_ids=d_sub_ids,
+            contained_sub_etas_ms=d_sub_etas,
+            actor_entity_id=p.entity_id,
         )
     )
     mount_changes.append(

@@ -12,7 +12,7 @@ static func _extract_sub_ids(raw_sub_lists: Variant, idx: int) -> Array[int]:
 		return result
 	var inner: Array = outer[idx]
 	for v: Variant in inner:
-		var oid: int = int(v)
+		var oid: int = HudStatsBinder.safe_int_val(v, 0)
 		if oid > 0:
 			result.append(oid)
 	return result
@@ -41,13 +41,13 @@ static func update_clothing_slots(bar: EquipmentBar, ed: Dictionary) -> void:
 	bar._clothing_ids = [0, 0, 0, 0, 0, 0]
 	bar._clothing_contained = [[], [], [], [], [], []]
 	for i: int in range(EquipmentBar.CLOTHING_SLOT_NAMES.size()):
-		var cid: int = int(cloth_arr[i]) if i < cloth_arr.size() else 0
+		var cid: int = HudStatsBinder.safe_int_val(cloth_arr[i], 0) if i < cloth_arr.size() else 0
 		bar._clothing_ids[i] = cid
 		var slot_items: Array[int] = []
 		if i < cc_arr.size() and cc_arr[i] is Array:
 			var raw_slot_arr: Array = cc_arr[i]
 			for item_v: Variant in raw_slot_arr:
-				var item_id: int = int(item_v)
+				var item_id: int = HudStatsBinder.safe_int_val(item_v, 0)
 				if item_id > 0:
 					slot_items.append(item_id)
 		bar._clothing_contained[i] = slot_items
@@ -74,7 +74,7 @@ static func update_clothing_slots(bar: EquipmentBar, ed: Dictionary) -> void:
 			var c_slots: int = 0
 			if bar.asset_loader != null:
 				var cdef: Dictionary = bar.asset_loader.resolve_object(cid)
-				c_slots = int(cdef.get("num_slots", 0))
+				c_slots = HudStatsBinder.safe_int(cdef, "num_slots", 0)
 			var tip_txt: String = "%s: %s (#%d)" % [EquipmentBar.CLOTHING_SLOT_NAMES[i], bar._resolve_name(cid), cid]
 			if not slot_items.is_empty():
 				var item_names: PackedStringArray = []
@@ -103,7 +103,16 @@ static func update_clothing_slots(bar: EquipmentBar, ed: Dictionary) -> void:
 				if c_slots > 0:
 					tip_txt += " | 容器(0/%d)" % c_slots
 				pbox.visible = false
-			tip_txt += " [点击脱下/右键存取]"
+			var has_worn_tx: bool = bar.asset_loader != null and (
+				MainItemHelpers.has_worn_transition(bar.asset_loader, bar._held_object_id, cid)
+				or (bar._held_object_id > 0 and MainItemHelpers.has_worn_transition(bar.asset_loader, 0, cid))
+			)
+			if c_slots > 0:
+				tip_txt += " [左键脱下/右键存取]"
+			elif has_worn_tx:
+				tip_txt += " [左键交互/右键脱下]"
+			else:
+				tip_txt += " [点击脱下]"
 			bar._cloth_panels[i].tooltip_text = tip_txt
 		else:
 			pbox.visible = false
@@ -111,7 +120,7 @@ static func update_clothing_slots(bar: EquipmentBar, ed: Dictionary) -> void:
 
 
 static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slots: int) -> void:
-	bar._mounted_object_id = int(ed.get("mounted_object_id", 0))
+	bar._mounted_object_id = HudStatsBinder.safe_int(ed, "mounted_object_id", 0)
 	bar._mounted_contained_ids.clear()
 	bar._mounted_contained_raw_indices.clear()
 	for mch: Node in bar._mount_contained_box.get_children():
@@ -129,7 +138,7 @@ static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slot
 	if raw_mcont is Array:
 		var mcont_arr: Array = raw_mcont
 		for raw_idx: int in range(mcont_arr.size()):
-			var moid: int = int(mcont_arr[raw_idx])
+			var moid: int = HudStatsBinder.safe_int_val(mcont_arr[raw_idx], 0)
 			if moid > 0:
 				bar._mounted_contained_ids.append(moid)
 				bar._mounted_contained_raw_indices.append(raw_idx)
@@ -141,6 +150,10 @@ static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slot
 		else m_name
 	)
 	bar._mount_icon.texture = bar._resolve_tex(bar._mounted_object_id, 22)
+	var m_slots: int = 0
+	if bar.asset_loader != null:
+		var mdef: Dictionary = bar.asset_loader.resolve_object(bar._mounted_object_id)
+		m_slots = HudStatsBinder.safe_int(mdef, "num_slots", 0)
 	var m_tip: String = "骑乘: %s (#%d)" % [m_name, bar._mounted_object_id]
 	if not bar._mounted_contained_ids.is_empty():
 		var m_item_names: PackedStringArray = []
@@ -202,6 +215,9 @@ static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slot
 	else:
 		bar._mount_contained_page_offset = 0
 		bar._mount_contained_box.visible = false
+		if m_slots > 0:
+			m_tip += " | 容器(0/%d)" % m_slots
+	m_tip += " [手持物品点击装箱/空手点击下马]" if m_slots > 0 else " [空手点击下马]"
 	bar._mount_panel.tooltip_text = m_tip
 	bar._mount_panel.visible = true
 
@@ -220,7 +236,7 @@ static func rebuild_contained_slots(
 	var valid_raw_indices: Array[int] = []
 	var valid_subs: Array = []
 	for raw_idx: int in range(arr.size()):
-		var oid: int = int(arr[raw_idx])
+		var oid: int = HudStatsBinder.safe_int_val(arr[raw_idx], 0)
 		if oid > 0:
 			valid_ids.append(oid)
 			valid_raw_indices.append(raw_idx)

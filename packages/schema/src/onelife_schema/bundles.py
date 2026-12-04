@@ -219,6 +219,11 @@ class ServerObjectDef(msgspec.Struct, frozen=True):
     force_biome: int = -1
     normal_only: bool = False
     side_access: bool = False
+    never_drop: bool = False
+    hungry_work_cost: int = 0
+    can_fly: bool = False
+    use_on_contained: bool = False
+    cont_tags: tuple[str, ...] = ()
 
 
 class ServerWorldBundle(msgspec.Struct, frozen=True):

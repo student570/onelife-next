@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import cast
 
 import msgspec
 from onelife_schema import ServerObjectDef
@@ -182,6 +184,8 @@ class PropertyRecord:
     trusted_entity_ids: set[int] = field(default_factory=set)
     created_ms: int = 0
     expires_ms: int = 0
+    grace_expiry: bool = False
+    trusted_labels: dict[str, str] = field(default_factory=dict)
 
     def owner_key(self) -> str:
         """Canonical owner key unifying fences owned by the same account or entity."""
@@ -193,6 +197,19 @@ class PropertyRecord:
         return self.expires_ms > 0 and now_ms >= self.expires_ms
 
     def to_row(self) -> PropertyClaimRow:
+        clean_labels = {
+            k: v
+            for k, v in sorted(self.trusted_labels.items())
+            if k in self.trusted_account_ids and v.strip()
+        }
+        if self.grace_expiry or clean_labels:
+            acc_payload: object = {
+                "accounts": sorted(self.trusted_account_ids),
+                "labels": clean_labels,
+                "grace": self.grace_expiry,
+            }
+        else:
+            acc_payload = sorted(self.trusted_account_ids)
         return PropertyClaimRow(
             x=self.x,
             y=self.y,
@@ -200,7 +217,7 @@ class PropertyRecord:
             owner_entity_id=self.owner_entity_id,
             owner_lineage_id=self.owner_lineage_id,
             owner_name=self.owner_name,
-            trusted_accounts_json=json.dumps(sorted(self.trusted_account_ids)),
+            trusted_accounts_json=json.dumps(acc_payload),
             trusted_entities_json=json.dumps(sorted(self.trusted_entity_ids)),
             created_ms=self.created_ms,
             expires_ms=self.expires_ms,
@@ -210,12 +227,33 @@ class PropertyRecord:
     def from_row(cls, row: PropertyClaimRow) -> PropertyRecord:
         trusted_acc: set[str] = set()
         trusted_eid: set[int] = set()
+        trusted_labels: dict[str, str] = {}
+        grace_expiry = False
         if row.trusted_accounts_json:
             try:
-                parsed_acc = msgspec.json.decode(row.trusted_accounts_json, type=list[str])
-                for acc_item in parsed_acc:
-                    if acc_item.strip():
-                        trusted_acc.add(acc_item.strip().lower())
+                raw_parsed: object = msgspec.json.decode(row.trusted_accounts_json)
+                if isinstance(raw_parsed, list):
+                    for acc_item in cast(list[object], raw_parsed):
+                        if isinstance(acc_item, str) and acc_item.strip():
+                            trusted_acc.add(acc_item.strip().lower())
+                elif isinstance(raw_parsed, dict):
+                    parsed_map = cast(dict[object, object], raw_parsed)
+                    raw_accs = parsed_map.get("accounts")
+                    if isinstance(raw_accs, list):
+                        for acc_item in cast(list[object], raw_accs):
+                            if isinstance(acc_item, str) and acc_item.strip():
+                                trusted_acc.add(acc_item.strip().lower())
+                    raw_lbls = parsed_map.get("labels")
+                    if isinstance(raw_lbls, dict):
+                        for lk, lv in cast(dict[object, object], raw_lbls).items():
+                            if (
+                                isinstance(lk, str)
+                                and isinstance(lv, str)
+                                and lk.strip()
+                                and lv.strip()
+                            ):
+                                trusted_labels[lk.strip().lower()] = lv.strip()
+                    grace_expiry = bool(parsed_map.get("grace", False))
             except msgspec.DecodeError:
                 pass
         if row.trusted_entities_json:
@@ -236,4 +274,112 @@ class PropertyRecord:
             trusted_entity_ids=trusted_eid,
             created_ms=row.created_ms,
             expires_ms=row.expires_ms,
+            grace_expiry=grace_expiry,
+            trusted_labels=trusted_labels,
         )
+
+
+def untrust_by_query_claims(
+    claims: dict[tuple[int, int], PropertyRecord],
+    owner: PlayerEntity,
+    query: str,
+    *,
+    is_owner_fn: Callable[[PropertyRecord, PlayerEntity], bool],
+    persist_upsert_fn: Callable[[PropertyRecord], None],
+    now_ms: int,
+) -> tuple[bool, int, str]:
+    """Revoke offline/reborn trusted entries by account ID, last name, entity ID, or `all`."""
+    owned = [
+        rec for rec in claims.values() if is_owner_fn(rec, owner) and not rec.is_expired(now_ms)
+    ]
+    cleaned = query.strip()
+    if not owned or not cleaned:
+        return False, 0, ""
+    low = cleaned.lower()
+    changed = 0
+    matched_label = cleaned
+    for rec in owned:
+        removed = False
+        if low == "all":
+            if rec.trusted_account_ids or rec.trusted_entity_ids or rec.trusted_labels:
+                rec.trusted_account_ids.clear()
+                rec.trusted_entity_ids.clear()
+                rec.trusted_labels.clear()
+                removed = True
+                matched_label = "全部授权成员"
+        else:
+            drop_accs = [
+                acc
+                for acc in rec.trusted_account_ids
+                if acc == low or rec.trusted_labels.get(acc, "").strip().lower() == low
+            ]
+            for acc in drop_accs:
+                lbl = rec.trusted_labels.pop(acc, "")
+                if lbl:
+                    matched_label = lbl
+                rec.trusted_account_ids.discard(acc)
+                removed = True
+            if cleaned.isdigit() and int(cleaned) in rec.trusted_entity_ids:
+                rec.trusted_entity_ids.discard(int(cleaned))
+                removed = True
+        if removed:
+            changed += 1
+            persist_upsert_fn(rec)
+    return changed > 0, changed, matched_label
+
+
+def build_inherited_claim_record(
+    x: int,
+    y: int,
+    enc: PropertyRecord,
+    *,
+    now_ms: int,
+    resolved_expires: int,
+) -> PropertyRecord:
+    eff_expires = resolved_expires
+    if enc.expires_ms > 0:
+        eff_expires = (
+            min(resolved_expires, enc.expires_ms) if resolved_expires > 0 else enc.expires_ms
+        )
+    return PropertyRecord(
+        x,
+        y,
+        enc.owner_account_id,
+        enc.owner_entity_id,
+        enc.owner_lineage_id,
+        enc.owner_name,
+        set(enc.trusted_account_ids),
+        set(enc.trusted_entity_ids),
+        now_ms,
+        eff_expires,
+        trusted_labels=dict(enc.trusted_labels),
+    )
+
+
+def build_owner_claim_record(
+    x: int,
+    y: int,
+    owner: PlayerEntity,
+    claims: Mapping[tuple[int, int], PropertyRecord],
+    *,
+    now_ms: int,
+    resolved_expires: int,
+) -> PropertyRecord:
+    rec = PropertyRecord(
+        x,
+        y,
+        resolve_player_account_id(owner),
+        owner.entity_id,
+        owner.lineage_eve_id,
+        player_display_name(owner),
+        created_ms=now_ms,
+        expires_ms=resolved_expires,
+    )
+    o_key = rec.owner_key()
+    for other in claims.values():
+        if other.owner_key() == o_key and not (now_ms > 0 and other.is_expired(now_ms)):
+            rec.trusted_account_ids.update(other.trusted_account_ids)
+            rec.trusted_entity_ids.update(other.trusted_entity_ids)
+            rec.trusted_labels.update(other.trusted_labels)
+            break
+    return rec

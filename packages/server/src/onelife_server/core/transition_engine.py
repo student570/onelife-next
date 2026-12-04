@@ -107,6 +107,35 @@ def resolve_prob_set(
     return obj_id
 
 
+def is_var_serial_parent(obj: ServerObjectDef | None) -> bool:
+    """Return True if object has `variable_dummy_ids` and `+varSerialNumber` semantics."""
+    if obj is None or not obj.variable_dummy_ids:
+        return False
+    if obj.use_var_serial_numbers:
+        return True
+    return "+varSerialNumber" in obj.raw_description
+
+
+def resolve_var_serial_dummy(
+    obj_id: int,
+    objects: Mapping[int, ServerObjectDef],
+    *,
+    serial_counters: dict[int, int] | None = None,
+) -> int:
+    """Instantiate a `+varSerialNumber` parent object into `variable_dummy_ids[idx]`."""
+    if obj_id <= 0:
+        return obj_id
+    obj = objects.get(obj_id)
+    if not is_var_serial_parent(obj) or obj is None:
+        return obj_id
+    dummies = obj.variable_dummy_ids
+    if serial_counters is not None:
+        idx = serial_counters.get(obj_id, 0) % len(dummies)
+        serial_counters[obj_id] = idx + 1
+        return dummies[idx]
+    return dummies[0]
+
+
 def pick_from_prob_set(
     parent_id: int,
     categories: Mapping[int, CategoryDef],
@@ -124,10 +153,10 @@ def pick_from_prob_set(
     valid_pairs = [(oid, w) for oid, w in pairs if math.isfinite(w) and w > 0.0]
     total_weight = sum(w for _, w in valid_pairs)
     if not valid_pairs or not math.isfinite(total_weight) or total_weight <= 0.0:
-        return pairs[-1][0]
+        return cat.parent_id
 
-    safe_rand = rand_float if math.isfinite(rand_float) else 0.0
-    target = max(0.0, min(1.0, safe_rand)) * total_weight
+    safe_rand = max(0.0, min(1.0, rand_float if math.isfinite(rand_float) else 0.0))
+    target = safe_rand * total_weight if total_weight > 1.0 else safe_rand
     weight_sum = 0.0
     last_valid_oid = valid_pairs[-1][0]
     for oid, weight in valid_pairs:
@@ -135,7 +164,9 @@ def pick_from_prob_set(
         weight_sum += weight
         if weight_sum >= target:
             return oid
-    return last_valid_oid
+    if total_weight >= 1.0 - 1e-6:
+        return last_valid_oid
+    return cat.parent_id
 
 
 def _meets_min_use_fraction(
@@ -168,6 +199,7 @@ def evaluate_transition(
     last_use_actor: bool = False,
     last_use_target: bool = False,
     allow_person_target: bool = False,
+    var_serial_counters: dict[int, int] | None = None,
 ) -> TransitionOutcome:
     """Purely evaluate a transition between `actor_id` and `target_id`."""
     if not math.isfinite(player_age) or player_age < 0.0:
@@ -200,10 +232,16 @@ def evaluate_transition(
             new_target=target_id,
         )
 
-    if not _meets_min_use_fraction(
-        actor_obj, rule.actor_min_use_fraction, world_bundle.objects
-    ) or not _meets_min_use_fraction(
-        target_obj, rule.target_min_use_fraction, world_bundle.objects
+    if (
+        not rule.last_use_actor
+        and not _meets_min_use_fraction(
+            actor_obj, rule.actor_min_use_fraction, world_bundle.objects
+        )
+    ) or (
+        not rule.last_use_target
+        and not _meets_min_use_fraction(
+            target_obj, rule.target_min_use_fraction, world_bundle.objects
+        )
     ):
         return TransitionOutcome(
             matched=False,
@@ -274,6 +312,12 @@ def evaluate_transition(
     # Consume rng.random() ONLY when confirmed probSet (`transitionBank.cpp:2087-2125`)
     new_actor = resolve_prob_set(new_actor, world_bundle.categories, rng)
     new_target = resolve_prob_set(new_target, world_bundle.categories, rng)
+    new_actor = resolve_var_serial_dummy(
+        new_actor, world_bundle.objects, serial_counters=var_serial_counters
+    )
+    new_target = resolve_var_serial_dummy(
+        new_target, world_bundle.objects, serial_counters=var_serial_counters
+    )
 
     # Age gate (`server.cpp:27486-27490`):
     # final new_actor == 0 requires player_age >= DEFAULT_ACTION_AGE (3.0);
@@ -328,8 +372,10 @@ __all__ = [
     "can_pickup_age",
     "can_pickup_ground_object",
     "evaluate_transition",
+    "is_var_serial_parent",
     "lookup_auto_decay",
     "lookup_transition",
     "pick_from_prob_set",
     "resolve_prob_set",
+    "resolve_var_serial_dummy",
 ]

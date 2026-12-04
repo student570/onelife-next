@@ -56,7 +56,7 @@ func _process(delta: float) -> void:
 		var prev_len: int = _invite_queue.size()
 		var kept: Array[Dictionary] = []
 		for item: Dictionary in _invite_queue:
-			var rem: float = float(item.get("expires_in_sec", 0.0)) - delta
+			var rem: float = HudStatsBinder.safe_float(item, "expires_in_sec", 0.0) - delta
 			if rem > 0.0:
 				item["expires_in_sec"] = rem
 				kept.append(item)
@@ -153,10 +153,10 @@ func _activate_invite(entry: Dictionary) -> void:
 	_awaiting_invite_ack = false
 	_invite_ack_elapsed = 0.0
 	_set_invite_buttons_disabled(false)
-	_invite_from_id = int(entry.get("from_entity_id", 0))
-	_invite_from = str(entry.get("from_label", "player"))
-	_invite_type = str(entry.get("bond_type", "lover"))
-	_invite_remaining = float(entry.get("expires_in_sec", 30.0))
+	_invite_from_id = HudStatsBinder.safe_int(entry, "from_entity_id", 0)
+	_invite_from = HudStatsBinder.safe_str(entry, "from_label", "player")
+	_invite_type = HudStatsBinder.safe_str(entry, "bond_type", "lover")
+	_invite_remaining = HudStatsBinder.safe_float(entry, "expires_in_sec", 30.0)
 	_invite_active = _invite_remaining > 0.0
 	_invite_last_sec = ceili(maxf(0.0, _invite_remaining))
 	if _invite_banner != null:
@@ -179,10 +179,10 @@ func _clear_invite() -> void:
 		_invite_banner.visible = false
 
 func show_invite(msg: Dictionary) -> void:
-	var from_id: int = int(msg.get("from_entity_id", 0))
-	var from_label: String = str(msg.get("from_label", "player"))
-	var btype: String = str(msg.get("bond_type", "lover"))
-	var expires: float = float(msg.get("expires_in_sec", 30.0))
+	var from_id: int = HudStatsBinder.safe_int(msg, "from_entity_id", 0)
+	var from_label: String = HudStatsBinder.safe_str(msg, "from_label", "player")
+	var btype: String = HudStatsBinder.safe_str(msg, "bond_type", "lover")
+	var expires: float = HudStatsBinder.safe_float(msg, "expires_in_sec", 30.0)
 	if expires <= 0.0:
 		return
 	var entry: Dictionary = {
@@ -221,16 +221,15 @@ func _on_unrel_clicked(key: String, btype: String, unrel_target: String, btn: Bu
 
 func update_social(msg: Dictionary) -> void:
 	_invite_ack_elapsed = 0.0
-	var status_msg: String = str(msg.get("status_message", ""))
+	var status_msg: String = HudStatsBinder.safe_str(msg, "status_message", "")
 	if _status_lbl != null:
 		_status_lbl.text = status_msg
-	var inv_status: String = str(msg.get("invite_status", "")).to_lower()
+	var inv_status: String = HudStatsBinder.safe_str(msg, "invite_status", "").to_lower()
 	var should_close_invite: bool = (
-		bool(msg.get("clear_invite", false))
+		HudStatsBinder.safe_bool(msg, "clear_invite", false)
 		or inv_status in ["accepted", "declined", "expired", "cancelled", "cleared"]
 		or (msg.has("pending_invite") and msg.get("pending_invite") == null)
-		or status_msg == "结缘成功"
-		or status_msg == "已拒绝邀约"
+		or (_awaiting_invite_ack and (status_msg == "结缘成功" or status_msg == "已拒绝邀约"))
 		or status_msg.contains("没有有效邀约或已过期")
 		or status_msg.contains("邀约方已离线")
 		or status_msg.contains("当前没有待处理的邀约")

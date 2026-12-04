@@ -113,7 +113,7 @@ static func drain_recycle_queue(wv: WorldView) -> void:
 static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 	wv._ensure_layers()
 	var has_chunk_key: bool = msg.has("chunk_x") and msg.has("chunk_y")
-	var chunk_key: Vector2i = Vector2i(int(msg.get("chunk_x", 0)), int(msg.get("chunk_y", 0)))
+	var chunk_key: Vector2i = Vector2i(HudStatsBinder.safe_int(msg, "chunk_x", 0), HudStatsBinder.safe_int(msg, "chunk_y", 0))
 
 	if has_chunk_key:
 		var quads: Array = wv._to_arr(msg.get("biome_quads", []))
@@ -179,9 +179,10 @@ static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 			var snap_d: Dictionary = snap_v if snap_v is Dictionary else {}
 			if not snap_d.is_empty():
 				var _ed: bool = detached_by_from.erase(from_c)
-			WorldViewTiles.attach_moving_tile_visual(wv, from_c, coord_m, oid_m, dur_ms, facing_m, m_hydrated, snap_d)
+			WorldViewTiles.attach_moving_tile_visual(wv, from_c, coord_m, oid_m, dur_ms, facing_m, m_hydrated, snap_d, sync_apply)
 			wv.tile_object_moved.emit(from_c, coord_m, oid_m)
 
+	var culled_on_overflow: bool = false
 	for td: Dictionary in regular_tiles:
 		var tx: int = int(td.get("x", 0))
 		var ty: int = int(td.get("y", 0))
@@ -196,13 +197,22 @@ static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 			tile_hydrated = wv._hydrated_chunks.has(derived_ck) and not wv._chunk_syncing_chunks.has(derived_ck)
 			derived_chunks[derived_ck] = true
 		if sync_apply:
+			var had_node: bool = wv._tile_nodes.has(coord)
 			wv._hydration_queue.remove_coord(coord)
 			var _em: bool = wv._moving_tiles.erase(coord)
 			WorldViewTiles.refresh_floor_visual(wv, coord, floor_id)
-			WorldViewTiles.refresh_tile_visual(wv, coord, oid, tile_hydrated)
+			WorldViewTiles.refresh_tile_visual(wv, coord, oid, tile_hydrated or had_node, true)
 		else:
 			var priority_near: bool = has_local and coord.distance_squared_to(local_tile) <= WorldView.NEAR_PRIORITY_RADIUS_SQ
-			wv._hydration_queue.enqueue(coord, oid, 0, false, false, floor_id, priority_near)
+			if not wv._hydration_queue.enqueue(coord, oid, 0, false, false, floor_id, priority_near):
+				var ck_ov: Vector2i = chunk_key if has_chunk_key else ChunkHydrationQueue.tile_to_chunk(coord, WorldView.CHUNK_SIZE)
+				if not culled_on_overflow:
+					culled_on_overflow = true
+					_force_cull_far_chunks_for_overflow(wv)
+				if wv._tiles.has(coord) and not wv._hydration_queue.enqueue(coord, oid, 0, false, false, floor_id, priority_near):
+					wv._hydration_queue.mark_overflow_chunk(ck_ov)
+					wv._chunk_syncing_chunks[ck_ov] = true
+	_requeue_evicted_chunks(wv)
 
 	if has_chunk_key:
 		if sync_apply and not wv._chunk_syncing_chunks.has(chunk_key):
@@ -290,12 +300,82 @@ static func cull_far_chunks(wv: WorldView, center_chunk: Vector2i) -> void:
 			var _ecf: bool = wv._chunk_floor_coords.erase(ck)
 
 
+static func _force_cull_far_chunks_for_overflow(wv: WorldView) -> void:
+	var has_center: bool = false
+	var cull_tile: Vector2i = Vector2i.ZERO
+	if wv._vog_enabled:
+		has_center = true
+		cull_tile = Vector2i(roundi(wv._vog_pos.x / WorldView.TILE_SIZE), roundi(-wv._vog_pos.y / WorldView.TILE_SIZE))
+	elif wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id):
+		has_center = true
+		cull_tile = wv.get_local_tile_pos()
+	if has_center:
+		cull_far_chunks(wv, ChunkHydrationQueue.tile_to_chunk(cull_tile, WorldView.CHUNK_SIZE))
+
+
+static func _get_view_oid(raw_node: Variant) -> int:
+	if raw_node is LayeredObjectView and is_instance_valid(raw_node):
+		var lv: LayeredObjectView = raw_node
+		return lv.object_id
+	return 0
+
+
+static func _requeue_evicted_chunks(wv: WorldView) -> void:
+	for ev_c: Vector2i in wv._hydration_queue.drain_evicted_coords():
+		if wv._tiles.has(ev_c):
+			var ev_ck: Vector2i = ChunkHydrationQueue.tile_to_chunk(ev_c, WorldView.CHUNK_SIZE)
+			wv._hydration_queue.mark_overflow_chunk(ev_ck)
+			wv._chunk_syncing_chunks[ev_ck] = true
+
+
+static func _refill_overflow_chunks(wv: WorldView) -> void:
+	if not wv._hydration_queue.has_overflow_chunks() or wv._hydration_queue.remaining_capacity() <= 0:
+		return
+	var has_local: bool = wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id)
+	var local_tile: Vector2i = wv.get_local_tile_pos() if has_local else Vector2i.ZERO
+	for ck: Vector2i in wv._hydration_queue.get_overflow_chunk_keys():
+		if not wv._chunk_tile_coords.has(ck):
+			wv._hydration_queue.erase_overflow_chunk(ck)
+			continue
+		var tcoords: Dictionary = wv._chunk_tile_coords[ck]
+		var all_done: bool = true
+		for c_v: Variant in tcoords.keys():
+			var coord: Vector2i = c_v
+			if wv._hydration_queue.has_coord(coord) or not wv._tiles.has(coord):
+				continue
+			var td: Dictionary = wv._to_dict(wv._tiles[coord])
+			var oid: int = HudStatsBinder.safe_int(td, "object_id", 0)
+			var floor_id: int = HudStatsBinder.safe_int(td, "floor_id", 0)
+			var raw_tn: Variant = wv._tile_nodes.get(coord, null)
+			var has_tile_node: bool = raw_tn != null and is_instance_valid(raw_tn)
+			var node_oid: int = _get_view_oid(raw_tn)
+			var needs_tile: bool = (oid > 0 and (not has_tile_node or node_oid != oid or WorldViewTiles.has_contained_mismatch(wv, coord, oid, td))) or (oid <= 0 and has_tile_node)
+			var raw_fn: Variant = wv._floor_nodes.get(coord, null)
+			var has_floor_node: bool = raw_fn != null and is_instance_valid(raw_fn)
+			var floor_node_oid: int = _get_view_oid(raw_fn)
+			var needs_floor: bool = (floor_id > 0 and (not has_floor_node or floor_node_oid != floor_id)) or (floor_id <= 0 and has_floor_node)
+			if not needs_tile and not needs_floor:
+				continue
+			var priority_near: bool = has_local and coord.distance_squared_to(local_tile) <= WorldView.NEAR_PRIORITY_RADIUS_SQ
+			if not wv._hydration_queue.enqueue(coord, oid, 0, false, false, floor_id, priority_near):
+				all_done = false
+				break
+		if all_done:
+			wv._hydration_queue.erase_overflow_chunk(ck)
+		else:
+			break
+	_requeue_evicted_chunks(wv)
+
+
 static func process_hydration_budget(wv: WorldView) -> void:
+	_refill_overflow_chunks(wv)
 	if wv._hydration_queue.pending_count() <= 0:
 		if not wv._chunk_syncing_chunks.is_empty():
 			for sck_v: Variant in wv._chunk_syncing_chunks.keys():
-				wv._hydrated_chunks[sck_v] = true
-			wv._chunk_syncing_chunks.clear()
+				var sck: Vector2i = sck_v
+				if not wv._hydration_queue.is_overflow_chunk(sck):
+					wv._hydrated_chunks[sck] = true
+					var _esck0: bool = wv._chunk_syncing_chunks.erase(sck)
 		return
 	var start_usec: int = Time.get_ticks_usec()
 	var processed: int = 0
@@ -305,11 +385,15 @@ static func process_hydration_budget(wv: WorldView) -> void:
 			break
 		var coord: Vector2i = job["coord"]
 		WorldViewTiles.refresh_floor_visual(wv, coord, int(job.get("floor_id", 0)))
-		WorldViewTiles.refresh_tile_visual(wv, coord, int(job["oid"]), bool(job["is_hydrated"]))
+		WorldViewTiles.refresh_tile_visual(wv, coord, int(job["oid"]), bool(job["is_hydrated"]), true)
 		processed += 1
 		if processed >= 1 and (Time.get_ticks_usec() - start_usec) >= WorldView.HYDRATE_BUDGET_USEC:
 			break
-	if wv._hydration_queue.pending_count() <= 0 and not wv._chunk_syncing_chunks.is_empty():
+	_refill_overflow_chunks(wv)
+	if not wv._chunk_syncing_chunks.is_empty():
+		var pending_chunks: Dictionary = wv._hydration_queue.collect_pending_chunks(WorldView.CHUNK_SIZE)
 		for sck_v: Variant in wv._chunk_syncing_chunks.keys():
-			wv._hydrated_chunks[sck_v] = true
-		wv._chunk_syncing_chunks.clear()
+			var sck: Vector2i = sck_v
+			if not pending_chunks.has(sck) and not wv._hydration_queue.is_overflow_chunk(sck):
+				wv._hydrated_chunks[sck] = true
+				var _esck: bool = wv._chunk_syncing_chunks.erase(sck)

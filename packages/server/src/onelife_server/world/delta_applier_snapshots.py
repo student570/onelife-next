@@ -162,6 +162,7 @@ def build_step_snapshots(
                 st.floor_id,
                 st.contained_sub_ids if st.contained_ids else (),
                 st.contained_sub_etas_ms if st.contained_ids else (),
+                grid.get_cached_biome(x, y),
             )
 
     def _snap_wide(x: int, y: int, *, ensure_chunk: bool = False) -> None:

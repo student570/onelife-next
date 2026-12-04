@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable, Mapping
 
 import msgspec
-from onelife_schema import ServerObjectDef, TileAction
+from onelife_schema import ServerObjectDef, ServerWorldBundle, TileAction
 
+from onelife_server.core.container_worn_transitions import try_worn_clothing_transition
 from onelife_server.core.containers import (
     can_put_in_container,
     compute_effective_speed_mult,
@@ -20,7 +22,7 @@ from onelife_server.core.step_types import (
     HeldChangedDelta,
     PlayerSnapshot,
 )
-from onelife_server.core.transition_engine import can_pickup_ground_object
+from onelife_server.core.transition_engine import TransitionIndex, can_pickup_ground_object
 from onelife_server.world.entities import CLOTHING_SLOT_ORDER
 
 
@@ -70,76 +72,100 @@ def try_put_worn(
     held_changes: list[HeldChangedDelta],
     clothing_changes: list[ClothingChangedDelta],
     audit_events: list[AuditEventDelta],
+    transition_index: TransitionIndex | None = None,
+    world_bundle: ServerWorldBundle | None = None,
+    sim_rng: random.Random | None = None,
 ) -> bool:
     if not p.clothing_slots or p.held_contained_ids:
         return False
     c_map = dict(p.clothing_slots)
     cc_map = dict(p.clothing_contained_ids)
     cc_etas_map = dict(p.clothing_contained_etas_ms)
-    slot_candidates: list[str] = []
+
+    def _try_put_slots(candidates: list[str]) -> bool:
+        for slot_key in candidates:
+            worn_oid = c_map[slot_key]
+            worn_obj = world_objects.get(worn_oid)
+            if worn_obj is None:
+                continue
+            cur_slot_ids = cc_map.get(slot_key, ())
+            if not can_put_in_container(
+                worn_obj,
+                i_obj,
+                cur_slot_ids,
+                container_id=worn_oid,
+                item_id=p.held_object_id,
+                has_sub_contained=has_sub,
+            ):
+                continue
+            raw_eta = (
+                p.held_decay_eta_ms
+                if p.held_decay_eta_ms > 0
+                else auto_decay_eta_fn(p.held_object_id)
+            )
+            stretched_eta = stretch_eta_on_put(raw_eta, now_ms, worn_obj.slot_time_stretch)
+            cur_slot_etas = align_etas(cur_slot_ids, cc_etas_map.get(slot_key, ()))
+            cc_map[slot_key] = (*cur_slot_ids, p.held_object_id)
+            cc_etas_map[slot_key] = (*cur_slot_etas, stretched_eta)
+            ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
+            new_mult = compute_effective_speed_mult(
+                world_objects, c_map, p.mounted_object_id, held_object_id=0
+            )
+            local_players[p.entity_id] = msgspec.structs.replace(
+                p,
+                held_object_id=0,
+                held_contained_ids=(),
+                held_contained_etas_ms=(),
+                held_decay_eta_ms=0,
+                held_decay_time_stretch=1.0,
+                held_metadata_id=0,
+                held_contained_sub_ids=(),
+                held_contained_sub_etas_ms=(),
+                clothing_contained_ids=ordered_cc,
+                clothing_contained_etas_ms=ordered_cc_etas,
+                speed_mult=new_mult,
+            )
+            held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
+            clothing_changes.append(
+                ClothingChangedDelta(
+                    p.entity_id,
+                    p.clothing_slots,
+                    new_mult,
+                    p.clothing_decay_etas_ms,
+                    new_clothing_contained_ids=ordered_cc,
+                    new_clothing_contained_etas_ms=ordered_cc_etas,
+                )
+            )
+            audit_events.append(
+                AuditEventDelta("clothing_put", now_ms, p.entity_id, p.x, p.y, p.held_object_id)
+            )
+            return True
+        return False
+
+    def _try_trans(only_pref: bool) -> bool:
+        return try_worn_clothing_transition(
+            p=p,
+            world_objects=world_objects,
+            now_ms=now_ms,
+            auto_decay_eta_fn=auto_decay_eta_fn,
+            local_players=local_players,
+            held_changes=held_changes,
+            clothing_changes=clothing_changes,
+            audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
+            preferred_slot_index=msg.slot_index,
+            only_preferred_slot=only_pref,
+        )
+
+    pref: str | None = None
     if 0 <= msg.slot_index < len(CLOTHING_SLOT_ORDER):
         pref = CLOTHING_SLOT_ORDER[msg.slot_index]
-        if pref in c_map:
-            slot_candidates.append(pref)
-    for k in CLOTHING_SLOT_ORDER:
-        if k in c_map and k not in slot_candidates:
-            slot_candidates.append(k)
-    for slot_key in slot_candidates:
-        worn_oid = c_map[slot_key]
-        worn_obj = world_objects.get(worn_oid)
-        if worn_obj is None:
-            continue
-        cur_slot_ids = cc_map.get(slot_key, ())
-        if not can_put_in_container(
-            worn_obj,
-            i_obj,
-            cur_slot_ids,
-            container_id=worn_oid,
-            item_id=p.held_object_id,
-            has_sub_contained=has_sub,
-        ):
-            continue
-        raw_eta = (
-            p.held_decay_eta_ms if p.held_decay_eta_ms > 0 else auto_decay_eta_fn(p.held_object_id)
-        )
-        stretched_eta = stretch_eta_on_put(raw_eta, now_ms, worn_obj.slot_time_stretch)
-        cur_slot_etas = align_etas(cur_slot_ids, cc_etas_map.get(slot_key, ()))
-        cc_map[slot_key] = (*cur_slot_ids, p.held_object_id)
-        cc_etas_map[slot_key] = (*cur_slot_etas, stretched_eta)
-        ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
-        new_mult = compute_effective_speed_mult(
-            world_objects, c_map, p.mounted_object_id, held_object_id=0
-        )
-        local_players[p.entity_id] = msgspec.structs.replace(
-            p,
-            held_object_id=0,
-            held_contained_ids=(),
-            held_contained_etas_ms=(),
-            held_decay_eta_ms=0,
-            held_decay_time_stretch=1.0,
-            held_metadata_id=0,
-            held_contained_sub_ids=(),
-            held_contained_sub_etas_ms=(),
-            clothing_contained_ids=ordered_cc,
-            clothing_contained_etas_ms=ordered_cc_etas,
-            speed_mult=new_mult,
-        )
-        held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
-        clothing_changes.append(
-            ClothingChangedDelta(
-                p.entity_id,
-                p.clothing_slots,
-                new_mult,
-                p.clothing_decay_etas_ms,
-                new_clothing_contained_ids=ordered_cc,
-                new_clothing_contained_etas_ms=ordered_cc_etas,
-            )
-        )
-        audit_events.append(
-            AuditEventDelta("clothing_put", now_ms, p.entity_id, p.x, p.y, p.held_object_id)
-        )
-        return True
-    return False
+        if (pref in c_map and _try_put_slots([pref])) or _try_trans(True):
+            return True
+    rest = [k for k in CLOTHING_SLOT_ORDER if k in c_map and k != pref]
+    return _try_put_slots(rest) or _try_trans(False)
 
 
 def try_take_worn(
@@ -153,85 +179,120 @@ def try_take_worn(
     held_changes: list[HeldChangedDelta],
     clothing_changes: list[ClothingChangedDelta],
     audit_events: list[AuditEventDelta],
+    transition_index: TransitionIndex | None = None,
+    world_bundle: ServerWorldBundle | None = None,
+    sim_rng: random.Random | None = None,
 ) -> bool:
     if not p.clothing_contained_ids:
-        return False
+        return try_worn_clothing_transition(
+            p=p,
+            world_objects=world_objects,
+            now_ms=now_ms,
+            auto_decay_eta_fn=auto_decay_eta_fn,
+            local_players=local_players,
+            held_changes=held_changes,
+            clothing_changes=clothing_changes,
+            audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
+            preferred_slot_index=msg.slot_index,
+        )
     c_map = dict(p.clothing_slots)
     cc_map = dict(p.clothing_contained_ids)
     cc_etas_map = dict(p.clothing_contained_etas_ms)
-    slot_candidates: list[str] = []
+
+    def _try_take_slots(candidates: list[str]) -> bool:
+        for slot_key in candidates:
+            worn_oid = c_map.get(slot_key, 0)
+            worn_obj = world_objects.get(worn_oid)
+            if worn_obj is None or worn_obj.slots_locked:
+                continue
+            cur_slot_ids = cc_map[slot_key]
+            taken_id = cur_slot_ids[-1]
+            if not can_pickup_ground_object(taken_id, p.age, world_objects):
+                continue
+            aligned_etas = align_etas(cur_slot_ids, cc_etas_map.get(slot_key, ()))
+            unstretched_eta = unstretch_eta_on_remove(
+                aligned_etas[-1], now_ms, worn_obj.slot_time_stretch
+            )
+            if unstretched_eta <= 0:
+                unstretched_eta = auto_decay_eta_fn(taken_id)
+            rem_ids = cur_slot_ids[:-1]
+            rem_etas = tuple(aligned_etas[:-1])
+            if rem_ids:
+                cc_map[slot_key] = rem_ids
+                cc_etas_map[slot_key] = rem_etas
+            else:
+                cc_map.pop(slot_key, None)
+                cc_etas_map.pop(slot_key, None)
+            ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
+            new_mult = compute_effective_speed_mult(
+                world_objects, c_map, p.mounted_object_id, held_object_id=taken_id
+            )
+            local_players[p.entity_id] = msgspec.structs.replace(
+                p,
+                held_object_id=taken_id,
+                held_contained_ids=(),
+                held_contained_etas_ms=(),
+                held_decay_eta_ms=unstretched_eta,
+                held_decay_time_stretch=1.0,
+                held_metadata_id=0,
+                held_contained_sub_ids=(),
+                held_contained_sub_etas_ms=(),
+                clothing_contained_ids=ordered_cc,
+                clothing_contained_etas_ms=ordered_cc_etas,
+                speed_mult=new_mult,
+            )
+            held_changes.append(
+                HeldChangedDelta(
+                    p.entity_id,
+                    taken_id,
+                    new_held_decay_eta_ms=unstretched_eta,
+                    new_held_decay_time_stretch=1.0,
+                    held_metadata_id=0,
+                )
+            )
+            clothing_changes.append(
+                ClothingChangedDelta(
+                    p.entity_id,
+                    p.clothing_slots,
+                    new_mult,
+                    p.clothing_decay_etas_ms,
+                    new_clothing_contained_ids=ordered_cc,
+                    new_clothing_contained_etas_ms=ordered_cc_etas,
+                )
+            )
+            audit_events.append(
+                AuditEventDelta("clothing_take", now_ms, p.entity_id, p.x, p.y, taken_id)
+            )
+            return True
+        return False
+
+    def _try_trans(only_pref: bool) -> bool:
+        return try_worn_clothing_transition(
+            p=p,
+            world_objects=world_objects,
+            now_ms=now_ms,
+            auto_decay_eta_fn=auto_decay_eta_fn,
+            local_players=local_players,
+            held_changes=held_changes,
+            clothing_changes=clothing_changes,
+            audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
+            preferred_slot_index=msg.slot_index,
+            only_preferred_slot=only_pref,
+        )
+
+    pref: str | None = None
     if 0 <= msg.slot_index < len(CLOTHING_SLOT_ORDER):
         pref = CLOTHING_SLOT_ORDER[msg.slot_index]
-        if cc_map.get(pref):
-            slot_candidates.append(pref)
-    for k in CLOTHING_SLOT_ORDER:
-        if cc_map.get(k) and k not in slot_candidates:
-            slot_candidates.append(k)
-    for slot_key in slot_candidates:
-        worn_oid = c_map.get(slot_key, 0)
-        worn_obj = world_objects.get(worn_oid)
-        if worn_obj is None or worn_obj.slots_locked:
-            continue
-        cur_slot_ids = cc_map[slot_key]
-        taken_id = cur_slot_ids[-1]
-        if not can_pickup_ground_object(taken_id, p.age, world_objects):
-            continue
-        aligned_etas = align_etas(cur_slot_ids, cc_etas_map.get(slot_key, ()))
-        unstretched_eta = unstretch_eta_on_remove(
-            aligned_etas[-1], now_ms, worn_obj.slot_time_stretch
-        )
-        if unstretched_eta <= 0:
-            unstretched_eta = auto_decay_eta_fn(taken_id)
-        rem_ids = cur_slot_ids[:-1]
-        rem_etas = tuple(aligned_etas[:-1])
-        if rem_ids:
-            cc_map[slot_key] = rem_ids
-            cc_etas_map[slot_key] = rem_etas
-        else:
-            cc_map.pop(slot_key, None)
-            cc_etas_map.pop(slot_key, None)
-        ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
-        new_mult = compute_effective_speed_mult(
-            world_objects, c_map, p.mounted_object_id, held_object_id=taken_id
-        )
-        local_players[p.entity_id] = msgspec.structs.replace(
-            p,
-            held_object_id=taken_id,
-            held_contained_ids=(),
-            held_contained_etas_ms=(),
-            held_decay_eta_ms=unstretched_eta,
-            held_decay_time_stretch=1.0,
-            held_metadata_id=0,
-            held_contained_sub_ids=(),
-            held_contained_sub_etas_ms=(),
-            clothing_contained_ids=ordered_cc,
-            clothing_contained_etas_ms=ordered_cc_etas,
-            speed_mult=new_mult,
-        )
-        held_changes.append(
-            HeldChangedDelta(
-                p.entity_id,
-                taken_id,
-                new_held_decay_eta_ms=unstretched_eta,
-                new_held_decay_time_stretch=1.0,
-                held_metadata_id=0,
-            )
-        )
-        clothing_changes.append(
-            ClothingChangedDelta(
-                p.entity_id,
-                p.clothing_slots,
-                new_mult,
-                p.clothing_decay_etas_ms,
-                new_clothing_contained_ids=ordered_cc,
-                new_clothing_contained_etas_ms=ordered_cc_etas,
-            )
-        )
-        audit_events.append(
-            AuditEventDelta("clothing_take", now_ms, p.entity_id, p.x, p.y, taken_id)
-        )
-        return True
-    return False
+        if (cc_map.get(pref) and _try_take_slots([pref])) or _try_trans(True):
+            return True
+    rest = [k for k in CLOTHING_SLOT_ORDER if cc_map.get(k) and k != pref]
+    return _try_take_slots(rest) or _try_trans(False)
 
 
 def handle_wear(

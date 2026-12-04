@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
-from onelife_schema import ServerWorldBundle
+from onelife_schema import ServerObjectDef, ServerWorldBundle
 
 from onelife_server.core.transition_engine import TransitionIndex, lookup_auto_decay
 from onelife_server.persistence.sqlite_writer import PersistenceWorker
@@ -61,13 +61,16 @@ def seed_chunk_auto_decays(
     rng_seed: int,
     coord: ChunkCoord,
     now_ms: int,
+    world_objects: Mapping[int, ServerObjectDef] | None = None,
 ) -> None:
     """Register jittered ephemeral auto-decay timers for spawned animals & rabbit holes."""
     for wx, wy, st in grid.iter_chunk_tiles(coord):
-        if st.object_id <= 0 or st.decay_eta_ms > 0:
+        if st.object_id <= 0 or st.decay_eta_ms > 0 or st.contained_ids or st.metadata_id > 0:
             continue
         rule = lookup_auto_decay(transition_index, st.object_id)
-        if rule is None or not is_cyclic_natural_decay(st.object_id, rule, transition_index):
+        if rule is None or not is_cyclic_natural_decay(
+            st.object_id, rule, transition_index, world_objects=world_objects
+        ):
             continue
         dur_ms = compute_decay_duration_ms(rule, epoch_seconds=epoch_seconds)
         if dur_ms <= 0:
@@ -189,13 +192,27 @@ def restore_initial_chunks(
                         init_now_ms,
                     )
             seed_chunk_auto_decays(
-                grid, timing_wheel, transition_index, epoch_seconds, rng_seed, coord, init_now_ms
+                grid,
+                timing_wheel,
+                transition_index,
+                epoch_seconds,
+                rng_seed,
+                coord,
+                init_now_ms,
+                world_objects=world_bundle.objects,
             )
     else:
         generate_chunk_if_absent(grid, (0, 0), world_bundle, rng_seed)
         grid.touch_chunk((0, 0), init_now_ms)
         seed_chunk_auto_decays(
-            grid, timing_wheel, transition_index, epoch_seconds, rng_seed, (0, 0), init_now_ms
+            grid,
+            timing_wheel,
+            transition_index,
+            epoch_seconds,
+            rng_seed,
+            (0, 0),
+            init_now_ms,
+            world_objects=world_bundle.objects,
         )
         for sx, sy, oid in starter_items:
             if oid in world_bundle.objects:
@@ -239,14 +256,56 @@ def load_persisted_chunk_if_present(
             wx, wy = base_x + lx, base_y + ly
             st = grid.get_tile(wx, wy)
             if st.object_id > 0 and st.decay_eta_ms > 0:
+                is_ephemeral = (
+                    not st.contained_ids
+                    and st.metadata_id == 0
+                    and bool(is_ephemeral_fn(st.object_id))
+                )
+                eta_ms = st.decay_eta_ms
+                if is_ephemeral and eta_ms <= now_ms:
+                    rule = lookup_auto_decay(transition_index, st.object_id)
+                    delay_ms = (
+                        compute_decay_duration_ms(
+                            rule,
+                            epoch_seconds=epoch_seconds,
+                            time_stretch=st.decay_time_stretch,
+                        )
+                        if rule is not None
+                        else 0
+                    )
+                    h = (
+                        (rng_seed & 0xFFFFFFFF)
+                        ^ ((wx * 0x9E3779B1) & 0xFFFFFFFF)
+                        ^ ((wy * 0x85EBCA77) & 0xFFFFFFFF)
+                        ^ (st.object_id * 0xC2B2AE3D)
+                    ) & 0xFFFFFFFF
+                    jitter_ms = (h % 1500) + 1
+                    eta_ms = now_ms + delay_ms + jitter_ms
+                    grid.set_tile(
+                        wx,
+                        wy,
+                        TileState(
+                            object_id=st.object_id,
+                            contained_ids=st.contained_ids,
+                            metadata_id=st.metadata_id,
+                            decay_eta_ms=eta_ms,
+                            decay_time_stretch=st.decay_time_stretch,
+                            contained_decay_etas_ms=st.contained_decay_etas_ms,
+                            floor_id=st.floor_id,
+                            contained_sub_ids=st.contained_sub_ids,
+                            contained_sub_etas_ms=st.contained_sub_etas_ms,
+                            floor_decay_eta_ms=st.floor_decay_eta_ms,
+                        ),
+                        mark_dirty=False,
+                    )
                 timing_wheel.schedule_tile(
                     wx,
                     wy,
                     st.object_id,
-                    st.decay_eta_ms,
+                    eta_ms,
                     slot_index=-1,
                     time_stretch=st.decay_time_stretch,
-                    ephemeral=is_ephemeral_fn(st.object_id),
+                    ephemeral=is_ephemeral,
                 )
             for idx, (cid, ceta) in enumerate(
                 zip(st.contained_ids, st.contained_decay_etas_ms, strict=False)
@@ -270,7 +329,14 @@ def load_persisted_chunk_if_present(
                     grid, timing_wheel, transition_index, epoch_seconds, wx, wy, st, now_ms
                 )
     seed_chunk_auto_decays(
-        grid, timing_wheel, transition_index, epoch_seconds, rng_seed, coord, now_ms
+        grid,
+        timing_wheel,
+        transition_index,
+        epoch_seconds,
+        rng_seed,
+        coord,
+        now_ms,
+        world_objects=world_bundle.objects,
     )
     return True
 
@@ -326,13 +392,10 @@ def evict_cold_chunks(
         if grid.has_chunk(coord):
             grid.touch_chunk(coord, now_ms)
     motion_protected_chunks: set[ChunkCoord] = set()
-    if animal_motion.active_count() > 0:
-        for c in loaded_coords:
-            if any(animal_motion.has_task_at(wx, wy) for wx, wy, _ in grid.iter_chunk_tiles(c)):
-                cx, cy = c
-                for dcx in (-1, 0, 1):
-                    for dcy in (-1, 0, 1):
-                        motion_protected_chunks.add((cx + dcx, cy + dcy))
+    for cx, cy in animal_motion.active_task_chunks():
+        for dcx in (-1, 0, 1):
+            for dcy in (-1, 0, 1):
+                motion_protected_chunks.add((cx + dcx, cy + dcy))
     evicted = 0
     for coord in loaded_coords:
         if evicted >= effective_max_evict:
@@ -346,13 +409,15 @@ def evict_cold_chunks(
             grid.touch_chunk(coord, now_ms)
             continue
         if (now_ms - last_ms) >= chunk_idle_unload_ms:
-            animal_motion.cancel_chunk(coord)
-            timing_wheel.cancel_chunk_timers(coord)
-            was_deferred_dirty = animal_motion.pop_deferred_dirty_chunk(coord)
-            if grid.is_dirty(coord) or was_deferred_dirty:
+            is_deferred_dirty = animal_motion.is_deferred_dirty_chunk(coord)
+            if grid.is_dirty(coord) or is_deferred_dirty:
                 raw = grid.encode_chunk(coord)
                 persistence.enqueue_chunk_snapshot(coord, raw)
                 grid.clear_dirty((coord,))
+            if is_deferred_dirty:
+                animal_motion.pop_deferred_dirty_chunk(coord)
+            animal_motion.cancel_chunk(coord)
+            timing_wheel.cancel_chunk_timers(coord)
             grid.unload_chunk(coord)
             evicted += 1
     return evicted
@@ -371,8 +436,16 @@ def schedule_tile_with_decay_impl(
     time_stretch: float = 1.0,
     preserve_metadata: bool = False,
     ephemeral_if_cyclic: bool = False,
+    world_objects: Mapping[int, ServerObjectDef] | None = None,
 ) -> int:
     """Place an object and schedule its auto-decay timer if applicable; returns eta_ms."""
+    existing_tile = grid.get_tile(x, y)
+    if object_id == 0:
+        next_meta = 0
+    elif preserve_metadata or existing_tile.object_id == object_id:
+        next_meta = existing_tile.metadata_id
+    else:
+        next_meta = 0
     rule = lookup_auto_decay(transition_index, object_id)
     eta_ms = 0
     is_ephemeral = False
@@ -382,15 +455,10 @@ def schedule_tile_with_decay_impl(
         )
         if dur_ms > 0:
             eta_ms = base_ms + dur_ms
-            if ephemeral_if_cyclic:
-                is_ephemeral = is_cyclic_natural_decay(object_id, rule, transition_index)
-    existing_tile = grid.get_tile(x, y)
-    if object_id == 0:
-        next_meta = 0
-    elif preserve_metadata or existing_tile.object_id == object_id:
-        next_meta = existing_tile.metadata_id
-    else:
-        next_meta = 0
+            if ephemeral_if_cyclic and next_meta == 0:
+                is_ephemeral = is_cyclic_natural_decay(
+                    object_id, rule, transition_index, world_objects=world_objects
+                )
     grid.set_tile(
         x,
         y,

@@ -331,7 +331,7 @@ def test_p2_admin_give_recomputes_actor_speed_mult(tmp_path: Path) -> None:
         assert admin.held_object_id == 801
         assert admin.speed_mult == pytest.approx(1.2 * 0.5)
 
-        # While mounted, mount speed overrides boots and held speed penalty
+        # While mounted, mount speed overrides boots but heavy held item penalty still applies
         admin.held_object_id = 0
         admin.mounted_object_id = 803
         admin.speed_mult = 1.0
@@ -350,7 +350,7 @@ def test_p2_admin_give_recomputes_actor_speed_mult(tmp_path: Path) -> None:
         )
         assert ok_mounted is True
         assert admin.held_object_id == 801
-        assert admin.speed_mult == pytest.approx(1.5)
+        assert admin.speed_mult == pytest.approx(1.5 * 0.5)
     finally:
         worker.shutdown_and_flush()
 

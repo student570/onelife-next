@@ -14,6 +14,8 @@ _YUM_PARENT_RE = re.compile(r"(?:^|[\s#])\+yum(-?\d+)(?=$|[\s#])")
 _ROAD_PARENT_RE = re.compile(r"(?:^|[\s#])\+road(-?\d+)(?=$|[\s#])")
 _ALCOHOL_RE = re.compile(r"(?:^|[\s#])\+alcohol(-?\d+)(?=$|[\s#])")
 _FORCE_BIOME_RE = re.compile(r"(?:^|[\s#])\+biomeSet(-?\d+)(?=$|[\s#])")
+_HUNGRY_WORK_RE = re.compile(r"(?:^|[\s#])\+hungryWork(\d+)(?=$|[\s#])")
+_CONT_TAG_RE = re.compile(r"^\+cont[A-Z]\w*$")
 _TOKEN_SPLIT_RE = re.compile(r"[\s#]+")
 
 
@@ -127,6 +129,11 @@ def parse_tags(raw_desc: str, floor_hugging: bool) -> ObjectTags:
         may_have_metadata=written or writable,
         force_biome=match_int_tag(_FORCE_BIOME_RE, raw_desc, -1),
         normal_only="+normalOnly" in tokens,
+        never_drop="+neverDrop" in tokens,
+        hungry_work_cost=match_int_tag(_HUNGRY_WORK_RE, raw_desc, 0),
+        can_fly="+fly" in tokens,
+        use_on_contained="+useOnContained" in tokens,
+        cont_tags=tuple(sorted(tok for tok in tokens if _CONT_TAG_RE.match(tok))),
     )
 
 

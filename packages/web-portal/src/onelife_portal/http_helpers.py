@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import time
 from collections import deque
 from typing import cast
@@ -14,6 +15,7 @@ import h11
 from anyio.abc import SocketStream
 
 MAX_INCOMPLETE_EVENT_SIZE: int = 16384
+MAX_BODY_BYTES: int = 65536
 READ_TIMEOUT_SEC: float = 5.0
 HANDLE_TIMEOUT_SEC: float = 15.0
 ERROR_WRITE_TIMEOUT_SEC: float = 2.0
@@ -133,15 +135,22 @@ def parse_json_body(raw: bytes) -> dict[str, object] | None:
     return {str(k): v for k, v in cast(dict[object, object], obj).items()}
 
 
-def resolve_client_ip(peer_ip: str, headers: dict[str, str], *, trust_proxy_headers: bool) -> str:
+def resolve_client_ip(
+    peer_ip: str,
+    headers: dict[str, str],
+    *,
+    trust_proxy_headers: bool,
+    trust_cloudflare: bool = False,
+) -> str:
     if not trust_proxy_headers or peer_ip not in ("127.0.0.1", "::1"):
         return peer_ip
-    raw_cf = headers.get("cf-connecting-ip", "").strip()
-    if raw_cf:
-        try:
-            return str(ipaddress.ip_address(raw_cf))
-        except ValueError:
-            pass
+    if trust_cloudflare:
+        raw_cf = headers.get("cf-connecting-ip", "").strip()
+        if raw_cf:
+            try:
+                return str(ipaddress.ip_address(raw_cf))
+            except ValueError:
+                pass
     raw_real = headers.get("x-real-ip", "").strip()
     if raw_real:
         try:
@@ -257,8 +266,21 @@ async def read_http_request(
                 continue
             if isinstance(ev, h11.Request):
                 request = ev
+                for raw_k, raw_v in ev.headers:
+                    if raw_k.decode("latin-1").lower() == "content-length":
+                        try:
+                            cl = int(raw_v.decode("ascii").strip())
+                        except ValueError:
+                            await send_json(stream, conn, 400, {"error": "bad_request"})
+                            return None
+                        if cl < 0:
+                            await send_json(stream, conn, 400, {"error": "bad_request"})
+                            return None
+                        if cl > MAX_BODY_BYTES:
+                            await send_json(stream, conn, 413, {"error": "payload_too_large"})
+                            return None
             elif isinstance(ev, h11.Data):
-                if len(body) + len(ev.data) > 65536:
+                if len(body) + len(ev.data) > MAX_BODY_BYTES:
                     await send_json(stream, conn, 413, {"error": "payload_too_large"})
                     return None
                 body.extend(ev.data)
@@ -299,6 +321,59 @@ async def send_html(
     )
 
 
+def sanitize_json_value(
+    value: object,
+    *,
+    max_depth: int = 64,
+    _depth: int = 0,
+    _seen: set[int] | None = None,
+) -> object:
+    """Recursively coerce non-JSON-serializable values into strict RFC 8259 JSON types."""
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (bytes, bytearray)):
+        return value.hex()
+    if isinstance(value, memoryview):
+        return value.tobytes().hex()
+    if isinstance(value, dict):
+        raw_map = cast(dict[object, object], value)
+        obj_id = id(raw_map)
+        seen: set[int] = _seen if _seen is not None else set()
+        if obj_id in seen:
+            return "[circular_ref]"
+        if _depth >= max_depth:
+            return "[max_depth_exceeded]"
+        seen.add(obj_id)
+        try:
+            return {
+                (k if isinstance(k, str) else str(k)): sanitize_json_value(
+                    v, max_depth=max_depth, _depth=_depth + 1, _seen=seen
+                )
+                for k, v in raw_map.items()
+            }
+        finally:
+            seen.discard(obj_id)
+    if isinstance(value, (list, tuple)):
+        raw_seq = cast(list[object] | tuple[object, ...], value)
+        obj_id = id(raw_seq)
+        seen = _seen if _seen is not None else set()
+        if obj_id in seen:
+            return "[circular_ref]"
+        if _depth >= max_depth:
+            return "[max_depth_exceeded]"
+        seen.add(obj_id)
+        try:
+            return [
+                sanitize_json_value(item, max_depth=max_depth, _depth=_depth + 1, _seen=seen)
+                for item in raw_seq
+            ]
+        finally:
+            seen.discard(obj_id)
+    return str(value)
+
+
 async def send_json(
     stream: SocketStream,
     conn: h11.Connection,
@@ -307,7 +382,8 @@ async def send_json(
     *,
     extra_headers: list[tuple[bytes, bytes]] | None = None,
 ) -> None:
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    safe_payload = sanitize_json_value(payload)
+    raw = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     hdrs: list[tuple[bytes, bytes]] = [
         (b"content-type", b"application/json; charset=utf-8"),
         *COMMON_SECURITY_HEADERS,

@@ -10,6 +10,7 @@ from onelife_schema import ChatEvent, TileDelta
 
 from onelife_server.core.step_kernel import AuditEventDelta, evaluate_tick_commands
 from onelife_server.persistence.sqlite_writer import AppendEvent, WriterHealth
+from onelife_server.world.biome_gen import get_biome
 from onelife_server.world.broadcaster import (
     MAX_FRESH_CHUNK_GENS_PER_TICK,
     TickBroadcast,
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from onelife_server.world.tick_engine import TickEngine
 
 MAX_TICK_DT_SEC: float = 120.0
+PROPERTY_PRUNE_INTERVAL_TICKS: int = 1200
 
 
 def step_once_impl(engine: TickEngine) -> TickBroadcast:
@@ -111,6 +113,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         changed_tiles_by_chunk=changed_tiles_by_chunk,
         decay_events=extra_events,
         ensure_chunk_fn=_ensure_chunk,
+        property_manager=engine.property_manager,
     )
 
     def _ensure_chunk_budgeted(cc: ChunkCoord) -> None:
@@ -143,6 +146,11 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         rng=tick_rng,
         epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
         property_guard=property_guard,
+        tile_biome_fn=lambda bx, by: (
+            cached
+            if (cached := engine.grid.get_cached_biome(bx, by)) is not None
+            else get_biome(bx, by, engine._rng_seed, engine._world_bundle)  # pyright: ignore[reportPrivateUsage]
+        ),
     )
 
     dirty_entity_ids: set[int] = set(engine._pending_dirty_eids)  # pyright: ignore[reportPrivateUsage]
@@ -294,6 +302,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
                 text,
                 world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
             ),
+            property_manager=engine.property_manager,
         )
 
     apocalypse_disconnect_sids: list[int] = []
@@ -347,8 +356,9 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
             text,
             world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
         ),
+        property_manager=engine.property_manager,
     )
-    awaken_dirty = check_soul_awakening(engine.entities, per_session)
+    awaken_dirty = check_soul_awakening(engine.entities, per_session, social=engine.social)
     speed_dirty_eids = engine._sync_entity_effective_speeds(  # pyright: ignore[reportPrivateUsage]
         engine.social.compute_speed_bonuses(engine.entities)
     )
@@ -370,6 +380,8 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
 
     if engine._tick_count % CHUNK_UNLOAD_CHECK_INTERVAL_TICKS == 0:  # pyright: ignore[reportPrivateUsage]
         engine._evict_cold_chunks(now_ms)  # pyright: ignore[reportPrivateUsage]
+    if engine._tick_count % PROPERTY_PRUNE_INTERVAL_TICKS == 0:  # pyright: ignore[reportPrivateUsage]
+        engine.property_manager.prune_expired(now_ms)
     engine._flush_dirty_chunks()  # pyright: ignore[reportPrivateUsage]
     for cev in social_append_events:
         if not engine._persistence.enqueue_critical_event(cev):  # pyright: ignore[reportPrivateUsage]
@@ -390,6 +402,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         changed_tiles_by_chunk=changed_tiles_by_chunk,
         per_session=per_session,
         disconnect_session_ids=all_disconnects,
+        replaced_session_ids=replaced_sids,
         now_ms=now_ms,
         ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
         fresh_gens_budget=max(

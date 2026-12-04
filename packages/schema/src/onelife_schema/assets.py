@@ -137,6 +137,11 @@ class ObjectTags(msgspec.Struct, frozen=True):
     may_have_metadata: bool = False
     force_biome: int = -1
     normal_only: bool = False
+    never_drop: bool = False
+    hungry_work_cost: int = 0
+    can_fly: bool = False
+    use_on_contained: bool = False
+    cont_tags: tuple[str, ...] = ()
 
 
 class ObjectDef(msgspec.Struct, frozen=True):
@@ -286,6 +291,7 @@ class AnimationDef(msgspec.Struct, frozen=True):
     sounds: tuple[AnimationSound, ...]
     sprite_tracks: tuple[AnimationTrack, ...]
     slot_tracks: tuple[AnimationTrack, ...]
+    author_tag: str = ""
 
 
 class AtlasEntry(msgspec.Struct, frozen=True):

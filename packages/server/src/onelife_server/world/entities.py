@@ -81,6 +81,7 @@ class PlayerEntity:
     bleeding_until_ms: int = 0
     bleed_lethal_at_ms: int = 0
     last_attacker_entity_id: int = 0
+    last_hazard_object_id: int = 0
     fever_until_ms: int = 0
     fever_object_id: int = 0
     hazard_immune_until_ms: int = 0

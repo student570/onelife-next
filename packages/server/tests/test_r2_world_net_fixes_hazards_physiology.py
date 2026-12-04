@@ -264,10 +264,14 @@ def test_r2_fix10_protocol_sync_and_medical_clears_fever(tmp_path: Path) -> None
         p1.held_object_id = 1378
         eng.enqueue_command(1, SayChat(text="/bandage"))
         clk[0] += 0.1
+        eng.step_once()
+        # Yellow Fever is self-healing in OneLifeData7; bandage is not consumed
+        assert p1.fever_until_ms == 135_000
+        assert p1.held_object_id == 1378
+        clk[0] = 136.0
         out2 = eng.step_once()
         assert p1.fever_until_ms == 0
         assert p1.emote == ""
-        assert p1.held_object_id == 0
         stats2 = [
             m
             for raw in out2.per_session_packets.get(1, ())

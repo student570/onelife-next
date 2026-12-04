@@ -168,10 +168,14 @@ class AccountStore:
     ) -> AccountRecord:
         with self._lock:
             self.reload_if_changed()
+            _reject_control_chars("email", email)
             norm_email = email.strip().lower()
             if not norm_email:
                 raise ValueError("email cannot be empty")
-            _reject_control_chars("email", norm_email)
+            if norm_email == "email":
+                raise ValueError("email cannot be reserved header name 'email'")
+            if norm_email.startswith("#"):
+                raise ValueError("email cannot start with '#'")
             norm_status = status.strip().lower()
             if norm_status not in VALID_ACCOUNT_STATUSES:
                 raise ValueError(f"invalid account status: {status!r}")
@@ -235,6 +239,43 @@ class AccountStore:
                 self._email_by_soul_lower = prev_by_soul
                 raise
             return rec
+
+    def patch_account(
+        self,
+        email: str,
+        *,
+        key: str | None = None,
+        role: RoleLevel | None = None,
+        status: str | None = None,
+        soul_id: str | None = None,
+        update_soul_id: bool = False,
+        note: str | None = None,
+        key_is_hashed: bool = False,
+    ) -> AccountRecord:
+        """Atomically update only explicitly provided fields of an existing account under lock."""
+        with self._lock:
+            self.reload_if_changed()
+            _reject_control_chars("email", email)
+            norm_email = email.strip().lower()
+            if not norm_email:
+                raise ValueError("email cannot be empty")
+            if norm_email == "email":
+                raise ValueError("email cannot be reserved header name 'email'")
+            if norm_email.startswith("#"):
+                raise ValueError("email cannot start with '#'")
+            existing = self._get_by_identifier_unlocked(norm_email)
+            if existing is None:
+                raise KeyError(f"Account not found: {norm_email}")
+            return self.upsert_account(
+                existing.email,
+                key=key,
+                role=existing.role if role is None else role,
+                status=existing.status if status is None else status,
+                soul_id=soul_id if update_soul_id else existing.soul_id,
+                note=existing.note if note is None else note,
+                created_at_ms=existing.created_at_ms,
+                key_is_hashed=key_is_hashed,
+            )
 
     def _validate_soul_id(self, soul_id: str, *, owner_email: str) -> None:
         if not _SOUL_ID_RE.match(soul_id):

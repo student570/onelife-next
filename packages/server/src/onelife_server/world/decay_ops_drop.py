@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping
 
 from onelife_schema import ServerObjectDef, TileDelta
@@ -27,6 +28,77 @@ FLOOR_DECAY_SLOT_INDEX: int = -2
 _log = get_logger("decay_ops_drop")
 
 
+def find_drop_tile(
+    grid: ChunkGrid,
+    cx: int,
+    cy: int,
+    *,
+    is_floor: bool = False,
+    max_radius: int = DEFAULT_DROP_SEARCH_RADIUS,
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+    world_objects: Mapping[int, ServerObjectDef] | None = None,
+    tile_filter: Callable[[int, int], bool] | None = None,
+    require_reachable: bool = False,
+) -> tuple[int, int] | None:
+    """Find nearest empty unblocked drop tile, optionally filtered or 4-connected reachable."""
+    from onelife_server.world.advanced_ops import GridTileView
+
+    tile_view = GridTileView(grid) if world_objects is not None else None
+
+    def _is_passable(tx: int, ty: int) -> bool:
+        cc, _ = world_to_chunk(tx, ty)
+        if not grid.has_chunk(cc):
+            if ensure_chunk_fn is None:
+                return False
+            ensure_chunk_fn(cc)
+            if not grid.has_chunk(cc):
+                return False
+        if world_objects is not None and tile_view is not None:
+            if is_tile_blocked(tx, ty, tile_view, world_objects):
+                return False
+        return True
+
+    def _is_empty_target(tx: int, ty: int) -> bool:
+        if not _is_passable(tx, ty):
+            return False
+        tile = grid.get_tile(tx, ty)
+        if (tile.floor_id != 0) if is_floor else (tile.object_id != 0):
+            return False
+        return tile_filter is None or tile_filter(tx, ty)
+
+    if _is_empty_target(cx, cy):
+        return (cx, cy)
+
+    if require_reachable and world_objects is not None:
+        visited: set[tuple[int, int]] = {(cx, cy)}
+        queue: deque[tuple[int, int]] = deque([(cx, cy)])
+        while queue:
+            qx, qy = queue.popleft()
+            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nx, ny = qx + dx, qy + dy
+                if (nx, ny) in visited or max(abs(nx - cx), abs(ny - cy)) > max_radius:
+                    continue
+                visited.add((nx, ny))
+                if not _is_passable(nx, ny):
+                    continue
+                tile = grid.get_tile(nx, ny)
+                empty = tile.floor_id == 0 if is_floor else tile.object_id == 0
+                if empty and (tile_filter is None or tile_filter(nx, ny)):
+                    return (nx, ny)
+                queue.append((nx, ny))
+        return None
+
+    for r in range(1, max_radius + 1):
+        for dy in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                if abs(dx) != r and abs(dy) != r:
+                    continue
+                tx, ty = cx + dx, cy + dy
+                if _is_empty_target(tx, ty):
+                    return (tx, ty)
+    return None
+
+
 def find_nearest_empty_tile(
     grid: ChunkGrid,
     cx: int,
@@ -35,38 +107,21 @@ def find_nearest_empty_tile(
     max_radius: int = DEFAULT_DROP_SEARCH_RADIUS,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     world_objects: Mapping[int, ServerObjectDef] | None = None,
+    tile_filter: Callable[[int, int], bool] | None = None,
+    require_reachable: bool = False,
 ) -> tuple[int, int] | None:
-    """Return `(cx, cy)` if empty and unblocked, else nearest empty tile in Chebyshev spiral."""
-    from onelife_server.world.advanced_ops import GridTileView
-
-    tile_view = GridTileView(grid) if world_objects is not None else None
-
-    def _check(tx: int, ty: int) -> bool:
-        cc, _ = world_to_chunk(tx, ty)
-        if not grid.has_chunk(cc):
-            if ensure_chunk_fn is None:
-                return False
-            ensure_chunk_fn(cc)
-            if not grid.has_chunk(cc):
-                return False
-        if grid.get_tile(tx, ty).object_id != 0:
-            return False
-        if world_objects is not None and tile_view is not None:
-            if is_tile_blocked(tx, ty, tile_view, world_objects):
-                return False
-        return True
-
-    if _check(cx, cy):
-        return (cx, cy)
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = cx + dx, cy + dy
-                if _check(tx, ty):
-                    return (tx, ty)
-    return None
+    """Return `(cx, cy)` if empty and unblocked, else nearest empty tile in spiral/BFS."""
+    return find_drop_tile(
+        grid,
+        cx,
+        cy,
+        is_floor=False,
+        max_radius=max_radius,
+        ensure_chunk_fn=ensure_chunk_fn,
+        world_objects=world_objects,
+        tile_filter=tile_filter,
+        require_reachable=require_reachable,
+    )
 
 
 def find_nearest_empty_floor_tile(
@@ -77,38 +132,21 @@ def find_nearest_empty_floor_tile(
     max_radius: int = DEFAULT_DROP_SEARCH_RADIUS,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     world_objects: Mapping[int, ServerObjectDef] | None = None,
+    tile_filter: Callable[[int, int], bool] | None = None,
+    require_reachable: bool = False,
 ) -> tuple[int, int] | None:
-    """Return `(cx, cy)` if `floor_id == 0` and unblocked, else nearest match in spiral."""
-    from onelife_server.world.advanced_ops import GridTileView
-
-    tile_view = GridTileView(grid) if world_objects is not None else None
-
-    def _check(tx: int, ty: int) -> bool:
-        cc, _ = world_to_chunk(tx, ty)
-        if not grid.has_chunk(cc):
-            if ensure_chunk_fn is None:
-                return False
-            ensure_chunk_fn(cc)
-            if not grid.has_chunk(cc):
-                return False
-        if grid.get_tile(tx, ty).floor_id != 0:
-            return False
-        if world_objects is not None and tile_view is not None:
-            if is_tile_blocked(tx, ty, tile_view, world_objects):
-                return False
-        return True
-
-    if _check(cx, cy):
-        return (cx, cy)
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = cx + dx, cy + dy
-                if _check(tx, ty):
-                    return (tx, ty)
-    return None
+    """Return `(cx, cy)` if `floor_id == 0` and unblocked, else nearest match in spiral/BFS."""
+    return find_drop_tile(
+        grid,
+        cx,
+        cy,
+        is_floor=True,
+        max_radius=max_radius,
+        ensure_chunk_fn=ensure_chunk_fn,
+        world_objects=world_objects,
+        tile_filter=tile_filter,
+        require_reachable=require_reachable,
+    )
 
 
 def filter_restretch_sub_slots(
@@ -118,10 +156,15 @@ def filter_restretch_sub_slots(
     old_sub_etas: tuple[int, ...],
     old_slot_stretch: float,
     now_ms: int,
+    *,
+    outer_stretch: float = 1.0,
+    new_outer_stretch: float | None = None,
 ) -> tuple[tuple[int, ...], tuple[int, ...], list[tuple[int, int]]]:
     """Filter, restretch, or spill L2 sub-items when an L1 container transforms."""
     keep_n = max(0, new_slot_obj.num_slots)
-    new_stretch = new_slot_obj.slot_time_stretch
+    eff_old_stretch = outer_stretch * old_slot_stretch
+    eff_new_outer = outer_stretch if new_outer_stretch is None else new_outer_stretch
+    eff_new_stretch = eff_new_outer * new_slot_obj.slot_time_stretch
     kept_ids: list[int] = []
     kept_etas: list[int] = []
     spilled: list[tuple[int, int]] = []
@@ -138,10 +181,10 @@ def filter_restretch_sub_slots(
         if len(kept_ids) < keep_n and fits:
             kept_ids.append(s_oid)
             kept_etas.append(
-                restretch_eta_on_transform(s_eta, now_ms, old_slot_stretch, new_stretch)
+                restretch_eta_on_transform(s_eta, now_ms, eff_old_stretch, eff_new_stretch)
             )
         else:
-            spilled.append((s_oid, unstretch_eta_on_remove(s_eta, now_ms, old_slot_stretch)))
+            spilled.append((s_oid, unstretch_eta_on_remove(s_eta, now_ms, eff_old_stretch)))
     return tuple(kept_ids), tuple(kept_etas), spilled
 
 
@@ -167,34 +210,47 @@ def drop_item_to_world(
     now_ms: int,
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     fallback_to_center: bool = False,
+    tile_filter: Callable[[int, int], bool] | None = None,
+    require_reachable: bool = False,
 ) -> tuple[int, int] | None:
     """Place a dropped item (or floor/container) onto nearest available tile and schedule timers."""
     drop_obj = world_objects.get(oid) if world_objects is not None else None
     is_floor = drop_obj is not None and drop_obj.floor
-    finder = find_nearest_empty_floor_tile if is_floor else find_nearest_empty_tile
-    spot = finder(
+    spot = find_drop_tile(
         grid,
         cx,
         cy,
+        is_floor=is_floor,
         max_radius=max_radius,
         ensure_chunk_fn=ensure_chunk_fn,
         world_objects=world_objects,
+        tile_filter=tile_filter,
+        require_reachable=require_reachable,
     )
     if spot is None and fallback_to_center:
         expanded_radius = max(max_radius * 2, 16)
-        spot = finder(
+        spot = find_drop_tile(
             grid,
             cx,
             cy,
+            is_floor=is_floor,
             max_radius=expanded_radius,
             ensure_chunk_fn=ensure_chunk_fn,
             world_objects=world_objects,
+            tile_filter=tile_filter,
+            require_reachable=require_reachable,
         )
-        if spot is None and world_objects is not None:
-            spot = finder(
+        if (
+            spot is None
+            and world_objects is not None
+            and not require_reachable
+            and tile_filter is None
+        ):
+            spot = find_drop_tile(
                 grid,
                 cx,
                 cy,
+                is_floor=is_floor,
                 max_radius=expanded_radius,
                 ensure_chunk_fn=ensure_chunk_fn,
                 world_objects=None,
@@ -206,7 +262,7 @@ def drop_item_to_world(
             if grid.has_chunk(cc_center):
                 center_tile = grid.get_tile(cx, cy)
                 center_empty = center_tile.floor_id == 0 if is_floor else center_tile.object_id == 0
-                if center_empty:
+                if center_empty and (tile_filter is None or tile_filter(cx, cy)):
                     spot = (cx, cy)
             if spot is None:
                 _log.warning(

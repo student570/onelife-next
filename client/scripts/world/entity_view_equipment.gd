@@ -270,3 +270,28 @@ static func sync_clothing_positions(ev: EntityView, flipped: bool) -> void:
 		view.position = ev.body_view.position + world_anchor + slot_off.rotated(rot_rad)
 		view.rotation = rot_rad
 		view.modulate = Color(bm.r, bm.g, bm.b, bm.a * anchor_alpha)
+
+
+static func sync_clothing_contained(
+	ev: EntityView, raw_cc: Variant, asset_loader: AssetBundleLoader
+) -> void:
+	var cc_arr: Array = raw_cc if raw_cc is Array else []
+	for slot_idx: int in range(CLOTHING_SLOT_CODES.size()):
+		var code: String = CLOTHING_SLOT_CODES[slot_idx]
+		if not ev.clothing_views.has(code):
+			continue
+		var view: LayeredObjectView = ev.clothing_views[code]
+		var owner_oid: int = view.object_id if (view != null and view.visible) else 0
+		var slot_raw: Variant = cc_arr[slot_idx] if (owner_oid > 0 and slot_idx < cc_arr.size()) else []
+		var res: Dictionary = normalize_contained(owner_oid, slot_raw, [], asset_loader)
+		var norm: Array[int] = res["norm"]
+		var cached_v: Variant = ev._clothing_contained_cache.get(code, null)
+		if cached_v is Dictionary:
+			var cached_d: Dictionary = cached_v
+			var cached_oid: int = int(cached_d.get("oid", -1))
+			var cached_norm: Array[int] = cached_d.get("norm", [])
+			if contained_equals(owner_oid, cached_oid, norm, cached_norm, [], []):
+				continue
+		ev._clothing_contained_cache[code] = {"oid": owner_oid, "norm": norm}
+		if view != null:
+			view.set_contained_items(norm, asset_loader, "ClothContained_" + code, [])

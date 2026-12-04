@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from collections import deque
@@ -34,6 +35,7 @@ from onelife_portal.sessions import (
 MAX_ACTIVATION_TOKENS: int = 4096
 ADMIN_VERIFY_CACHE_TTL_SEC: float = 5.0
 MAX_ADMIN_VERIFY_CACHE: int = 1024
+_CUSTOM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 
 
 class AdminRouteContext(AdminWriteContext, Protocol):
@@ -361,17 +363,29 @@ async def handle_admin_issue_activation_token(
     if data is None:
         await send_json(stream, conn, 400, {"error": "invalid_json"})
         return
-    email = as_clean_str(data.get("email")).lower()
-    if not email or any(ch.isspace() for ch in email) or len(email) > 254:
+    raw_email = data.get("email")
+    if not isinstance(raw_email, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_email):
+        await send_json(stream, conn, 400, {"error": "invalid_email"})
+        return
+    email = raw_email.strip().lower()
+    if (
+        not email
+        or email.startswith("#")
+        or email == "email"
+        or any(ch.isspace() for ch in email)
+        or len(email) > 254
+    ):
         await send_json(stream, conn, 400, {"error": "invalid_email"})
         return
     raw_token = data.get("token")
-    if raw_token is not None and not isinstance(raw_token, str):
+    if raw_token is not None and (
+        not isinstance(raw_token, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw_token)
+    ):
         await send_json(stream, conn, 400, {"error": "invalid_token"})
         return
     token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else ""
     if token:
-        if any(ch.isspace() for ch in token) or len(token) < 16 or len(token) > 256:
+        if not _CUSTOM_TOKEN_RE.fullmatch(token):
             await send_json(stream, conn, 400, {"error": "invalid_token"})
             return
     else:
@@ -379,6 +393,10 @@ async def handle_admin_issue_activation_token(
 
     now_m = time.monotonic()
     prune_expired_activation_tokens(ctx.activation_tokens, now_m)
+    existing = ctx.activation_tokens.get(token)
+    if existing is not None and existing[0].strip().lower() != email:
+        await send_json(stream, conn, 409, {"error": "token_already_exists"})
+        return
     if token not in ctx.activation_tokens:
         while len(ctx.activation_tokens) >= MAX_ACTIVATION_TOKENS:
             ctx.activation_tokens.pop(next(iter(ctx.activation_tokens)), None)

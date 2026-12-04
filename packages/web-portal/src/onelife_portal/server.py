@@ -86,6 +86,7 @@ class WebPortalServer:
         backup_status_path: Path | None = None,
         secure_cookies: bool = False,
         trust_proxy_headers: bool = False,
+        trust_cloudflare: bool = False,
         rate_limit_max_requests: int = 20,
         rate_limit_window_sec: float = 60.0,
         max_concurrent_connections: int = _MAX_CONCURRENT_CONNECTIONS,
@@ -98,6 +99,7 @@ class WebPortalServer:
         self._admin_secret = admin_session_secret or secrets.token_hex(32)
         self._secure_cookies = secure_cookies
         self._trust_proxy_headers = trust_proxy_headers
+        self._trust_cloudflare = trust_cloudflare
         self._activation_token_ttl_sec = max(1.0, float(activation_token_ttl_sec))
         now_m = time.monotonic()
         self._activation_tokens: dict[str, tuple[str, float]] = {
@@ -305,10 +307,13 @@ class WebPortalServer:
                 request, body = req_tuple
                 with anyio.move_on_after(HANDLE_TIMEOUT_SEC) as handle_scope:
                     await self._dispatch_request(stream, conn, request, body, client_ip)
-                if handle_scope.cancelled_caught and conn.our_state is h11.IDLE:
+                if handle_scope.cancelled_caught and conn.our_state in (
+                    h11.IDLE,
+                    h11.SEND_RESPONSE,
+                ):
                     await self._send_error_safe(stream, conn, 504, "gateway_timeout")
             except h11.RemoteProtocolError:
-                if conn.our_state is h11.IDLE:
+                if conn.our_state in (h11.IDLE, h11.SEND_RESPONSE):
                     await self._send_error_safe(stream, conn, 400, "bad_request")
             except (
                 OSError,
@@ -320,7 +325,7 @@ class WebPortalServer:
                 return
             except Exception:
                 logger.exception("Unhandled error while handling portal request from %s", client_ip)
-                if conn.our_state is h11.IDLE:
+                if conn.our_state in (h11.IDLE, h11.SEND_RESPONSE):
                     await self._send_error_safe(stream, conn, 500, "internal_server_error")
             finally:
                 self._conn_limiter.release()
@@ -373,7 +378,10 @@ class WebPortalServer:
             else:
                 headers[k] = v
         client_ip = resolve_client_ip(
-            client_ip, headers, trust_proxy_headers=self._trust_proxy_headers
+            client_ip,
+            headers,
+            trust_proxy_headers=self._trust_proxy_headers,
+            trust_cloudflare=self._trust_cloudflare,
         )
         cookie_hdr = "; ".join(cookie_parts)
 

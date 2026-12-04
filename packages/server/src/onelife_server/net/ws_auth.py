@@ -7,17 +7,21 @@ import time
 from collections.abc import Awaitable, Callable
 
 import anyio
+import msgspec
 import wsproto
 import wsproto.events
 from anyio.streams.memory import MemoryObjectSendStream
 from onelife_schema import (
+    AuthErrorCode,
     AuthLogin,
     AuthResult,
     ClientMsg,
+    DeathSummary,
     EntityDeltaBatch,
     RoleLevel,
     VogStateUpdate,
     WelcomeSnapshot,
+    decode_server_msg,
     encode_msg,
 )
 from wsproto.frame_protocol import CloseReason
@@ -35,6 +39,7 @@ _LOGIN_FAIL_THRESHOLD: int = 5
 _LOGIN_IP_FAIL_THRESHOLD: int = 20
 _LOGIN_MAX_BACKOFF_SEC: float = 60.0
 _LOGIN_TRACKER_MAX_KEYS: int = 4096
+_LOGIN_MAX_INFLIGHT_PER_IP: int = 4
 
 
 class LoginRateLimiter:
@@ -48,6 +53,7 @@ class LoginRateLimiter:
         ip_threshold: int | None = None,
         max_backoff_sec: float = _LOGIN_MAX_BACKOFF_SEC,
         max_keys: int = _LOGIN_TRACKER_MAX_KEYS,
+        max_inflight_per_ip: int = _LOGIN_MAX_INFLIGHT_PER_IP,
     ) -> None:
         self._window_sec = window_sec
         self._threshold = threshold
@@ -59,8 +65,10 @@ class LoginRateLimiter:
         self._max_backoff_sec = max_backoff_sec
         self._max_keys = max(1, max_keys)
         # key -> (fail_count, first_fail_ts, blocked_until_ts)
+        self._max_inflight_per_ip = max(1, max_inflight_per_ip)
         self._entries: dict[tuple[str, str], tuple[int, float, float]] = {}
         self._ip_entries: dict[str, tuple[int, float, float]] = {}
+        self._inflight_by_ip: dict[str, int] = {}
 
     def _evict_dict[K](self, table: dict[K, tuple[int, float, float]], now: float) -> None:
         if len(table) < self._max_keys:
@@ -144,6 +152,22 @@ class LoginRateLimiter:
     def reset(self, peer_ip: str, identifier: str) -> None:
         self._entries.pop((peer_ip, identifier.strip().lower()), None)
 
+    def try_acquire_inflight(self, peer_ip: str) -> bool:
+        key = peer_ip or "unknown"
+        cur = self._inflight_by_ip.get(key, 0)
+        if cur >= self._max_inflight_per_ip:
+            return False
+        self._inflight_by_ip[key] = cur + 1
+        return True
+
+    def release_inflight(self, peer_ip: str) -> None:
+        key = peer_ip or "unknown"
+        rem = self._inflight_by_ip.get(key, 0) - 1
+        if rem <= 0:
+            self._inflight_by_ip.pop(key, None)
+        else:
+            self._inflight_by_ip[key] = rem
+
 
 _default_rate_limiter = LoginRateLimiter()
 
@@ -166,6 +190,33 @@ async def _reject_login(
     await anyio.sleep(0.05)
     await send_close_bounded(ws_send, close_reason, close_text or error_code)
     return False
+
+
+def _is_stale_entity_delta(raw: bytes, snapshot_tick: int) -> bool:
+    """Return True if raw is an EntityDeltaBatch with server_tick <= snapshot_tick."""
+    try:
+        decoded = decode_server_msg(raw)
+    except (msgspec.DecodeError, ValueError):
+        return False
+    return isinstance(decoded, EntityDeltaBatch) and decoded.server_tick <= snapshot_tick
+
+
+async def _flush_terminal_pending_packets(
+    pending_post_auth_packets: list[bytes] | None,
+    ws_send: WsSendFn,
+) -> None:
+    if not pending_post_auth_packets:
+        return
+    queued = list(pending_post_auth_packets)
+    pending_post_auth_packets.clear()
+    for pkt in queued:
+        try:
+            decoded = decode_server_msg(pkt)
+        except (msgspec.DecodeError, ValueError):
+            continue
+        if isinstance(decoded, DeathSummary):
+            with anyio.move_on_after(0.5):
+                await ws_send(wsproto.events.Message(data=pkt))
 
 
 async def _enqueue_with_timeout(
@@ -195,6 +246,7 @@ async def handle_unauthenticated_login(
     tick_engine: TickEngine,
     peer_ip: str = "",
     rate_limiter: LoginRateLimiter | None = None,
+    pending_post_auth_packets: list[bytes] | None = None,
 ) -> bool:
     """Validate AuthLogin, authenticate, spawn player, and emit WelcomeSnapshot + AOI."""
     if not isinstance(msg, AuthLogin):
@@ -226,7 +278,7 @@ async def handle_unauthenticated_login(
         return await _reject_login(
             ws_send=ws_send,
             send_close_bounded=send_close_bounded,
-            error_code="rate_limited",
+            error_code=AuthErrorCode.RATE_LIMITED,
             message="Too many failed login attempts",
             close_reason=CloseReason.TRY_AGAIN_LATER,
         )
@@ -235,14 +287,32 @@ async def handle_unauthenticated_login(
         return await _reject_login(
             ws_send=ws_send,
             send_close_bounded=send_close_bounded,
-            error_code="server_busy",
+            error_code=AuthErrorCode.SERVER_BUSY,
             message="persistence_backpressure",
             close_reason=CloseReason.TRY_AGAIN_LATER,
         )
 
-    auth_dec = await anyio.to_thread.run_sync(
-        tick_engine.authenticate_login, msg.identifier, msg.key
-    )
+    if not limiter.try_acquire_inflight(peer_ip):
+        _log.warning(
+            "ws_login_inflight_limited",
+            session_id=session_id,
+            peer_ip=peer_ip,
+            identifier=msg.identifier,
+        )
+        return await _reject_login(
+            ws_send=ws_send,
+            send_close_bounded=send_close_bounded,
+            error_code=AuthErrorCode.RATE_LIMITED,
+            message="Too many concurrent login attempts",
+            close_reason=CloseReason.TRY_AGAIN_LATER,
+        )
+
+    try:
+        auth_dec = await anyio.to_thread.run_sync(
+            tick_engine.authenticate_login, msg.identifier, msg.key
+        )
+    finally:
+        limiter.release_inflight(peer_ip)
     if not auth_dec.ok:
         fail_count, backoff_sec = limiter.record_failure(peer_ip, msg.identifier)
         _log.warning(
@@ -293,6 +363,7 @@ async def handle_unauthenticated_login(
             close_reason=CloseReason.TRY_AGAIN_LATER,
         )
 
+    snapshot_tick = tick_engine.tick_count
     try:
         birth = tick_engine.get_birth_context(ent)
         await _enqueue_with_timeout(
@@ -338,7 +409,7 @@ async def handle_unauthenticated_login(
             send_stream,
             encode_msg(
                 EntityDeltaBatch(
-                    server_tick=tick_engine.tick_count,
+                    server_tick=snapshot_tick,
                     entities=(ent.to_delta(now_ms=now_ms),),
                 )
             ),
@@ -364,15 +435,26 @@ async def handle_unauthenticated_login(
                     )
                 ),
             )
+        if pending_post_auth_packets is not None:
+            while pending_post_auth_packets:
+                queued = list(pending_post_auth_packets)
+                pending_post_auth_packets.clear()
+                for pending_pkt in queued:
+                    if _is_stale_entity_delta(pending_pkt, snapshot_tick):
+                        continue
+                    await _enqueue_with_timeout(send_stream, pending_pkt)
     except (
         TimeoutError,
         anyio.WouldBlock,
         anyio.ClosedResourceError,
         anyio.BrokenResourceError,
     ):
+        await _flush_terminal_pending_packets(pending_post_auth_packets, ws_send)
         tick_engine.handle_player_disconnect(session_id)
         return False
     except BaseException:
+        if pending_post_auth_packets is not None:
+            pending_post_auth_packets.clear()
         tick_engine.handle_player_disconnect(session_id)
         raise
     return True

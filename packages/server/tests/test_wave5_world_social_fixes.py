@@ -191,7 +191,7 @@ def test_fix2_multi_use_medical_items_step_down_and_return_empty_container() -> 
         assert ok is True and healer.held_object_id == expected_next
 
     healer.held_object_id = 1126
-    for expected_next in (5601, 5600, 192, 191):
+    for expected_next in (5601, 5600, 191):
         victim.bleeding_until_ms = victim.bleed_lethal_at_ms = 50_000
         ok, _ = heal_bleeding_impl(healer, victim, objs, now_ms=2_000)
         assert ok is True and healer.held_object_id == expected_next

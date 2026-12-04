@@ -193,6 +193,16 @@ def parse_animation_txt(text: str) -> AnimationDef:
         track, idx = _parse_track(lines, idx, is_slot=True)
         slot_tracks.append(track)
 
+    author_tag = ""
+    while idx < len(lines):
+        trailing = lines[idx].strip()
+        idx += 1
+        if not trailing:
+            continue
+        if trailing.startswith("author="):
+            author_tag = trailing.split("=", 1)[1].strip()
+            break
+
     return AnimationDef(
         object_id=object_id,
         anim_type=anim_type,
@@ -202,6 +212,7 @@ def parse_animation_txt(text: str) -> AnimationDef:
         sounds=tuple(sounds),
         sprite_tracks=tuple(sprite_tracks),
         slot_tracks=tuple(slot_tracks),
+        author_tag=author_tag,
     )
 
 

@@ -240,6 +240,7 @@ def handle_admin_command(
         target.bleeding_until_ms = 0
         target.bleed_lethal_at_ms = 0
         target.last_attacker_entity_id = 0
+        target.last_hazard_object_id = 0
         target.fever_until_ms = 0
         target.fever_object_id = 0
         if target.emote == "ill":

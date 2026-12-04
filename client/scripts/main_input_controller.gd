@@ -232,9 +232,9 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 				return
 			main._clear_click_path()
 			var ed: Dictionary = main.world_view.get_local_entity_data()
-			var held_id: int = int(ed.get("held_object_id", 0))
+			var held_id: int = HudStatsBinder.safe_int(ed, "held_object_id", 0)
 			var hdef: Dictionary = main.asset_loader.resolve_object(held_id) if (held_id > 0 and main.asset_loader != null) else {}
-			if int(hdef.get("food_value", 0)) > 0:
+			if HudStatsBinder.safe_int(hdef, "food_value", 0) > 0:
 				main._pending_eat_oid = held_id
 				if is_instance_valid(main.ws_client):
 					var _ok: bool = main.ws_client.send_tile_action("eat", base_tile.x, base_tile.y)
@@ -255,7 +255,7 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 			main._clear_click_path()
 			var ed_m: Dictionary = main.world_view.get_local_entity_data()
 			if is_instance_valid(main.ws_client):
-				if int(ed_m.get("mounted_object_id", 0)) > 0:
+				if HudStatsBinder.safe_int(ed_m, "mounted_object_id", 0) > 0:
 					var dismount_tile: Vector2i = main._find_dismount_target_tile(base_tile)
 					var _ok: bool = main.ws_client.send_tile_action("dismount", dismount_tile.x, dismount_tile.y)
 				else:

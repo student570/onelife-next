@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import msgspec
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TileDelta, TransitionRule
 
 from onelife_server.core.containers import transform_container_contents_with_subs
@@ -84,6 +86,7 @@ def schedule_post_motion_decay(
     timing_wheel: DecayTimingWheel,
     transition_index: TransitionIndex,
     epoch_seconds: int,
+    world_objects: Mapping[int, ServerObjectDef] | None = None,
 ) -> None:
     cur = grid.get_tile(x, y)
     if cur.object_id != oid:
@@ -97,22 +100,15 @@ def schedule_post_motion_decay(
     if dur_ms <= 0:
         return
     next_eta = now_ms + dur_ms
-    ephemeral = is_cyclic_natural_decay(oid, next_rule, transition_index)
+    ephemeral = (
+        not cur.contained_ids
+        and cur.metadata_id <= 0
+        and is_cyclic_natural_decay(oid, next_rule, transition_index, world_objects=world_objects)
+    )
     grid.set_tile(
         x,
         y,
-        TileState(
-            object_id=cur.object_id,
-            contained_ids=cur.contained_ids,
-            metadata_id=cur.metadata_id,
-            decay_eta_ms=next_eta,
-            decay_time_stretch=time_stretch,
-            contained_decay_etas_ms=cur.contained_decay_etas_ms,
-            floor_id=cur.floor_id,
-            contained_sub_ids=cur.contained_sub_ids,
-            contained_sub_etas_ms=cur.contained_sub_etas_ms,
-            floor_decay_eta_ms=cur.floor_decay_eta_ms,
-        ),
+        msgspec.structs.replace(cur, decay_eta_ms=next_eta, decay_time_stretch=time_stretch),
         mark_dirty=not ephemeral,
     )
     timing_wheel.schedule_tile(
@@ -141,22 +137,26 @@ def execute_one_step(
     property_manager: PropertyManager | None = None,
 ) -> bool:
     """Advance `task` by one tile. Returns True if task should remain active."""
-    cur = grid.get_tile(task.x, task.y)
-    if cur.object_id != task.object_id:
-        # Animal was hunted, picked up, or altered mid-path -> cancel immediately
-        return False
-    if not task.path:
+
+    def _sched_post(px: int, py: int, p_oid: int) -> None:
         schedule_post_motion_decay(
-            x=task.x,
-            y=task.y,
-            oid=task.object_id,
+            x=px,
+            y=py,
+            oid=p_oid,
             time_stretch=task.time_stretch,
             now_ms=now_ms,
             grid=grid,
             timing_wheel=timing_wheel,
             transition_index=transition_index,
             epoch_seconds=epoch_seconds,
+            world_objects=world_bundle.objects,
         )
+
+    cur = grid.get_tile(task.x, task.y)
+    if cur.object_id != task.object_id:
+        return False
+    if not task.path:
+        _sched_post(task.x, task.y, task.object_id)
         return False
 
     nx, ny = task.path.pop(0)
@@ -164,9 +164,13 @@ def execute_one_step(
     tile_view = GridTileView(grid)
     mid_door_closed = False
     if abs(nx - task.x) + abs(ny - task.y) == 2 and (nx == task.x or ny == task.y):
-        mid_x = (task.x + nx) // 2
-        mid_y = (task.y + ny) // 2
-        mid_door_closed = not is_passable_doorway(mid_x, mid_y, grid, world_bundle.objects)
+        mid_x, mid_y = (task.x + nx) // 2, (task.y + ny) // 2
+        mid_cc, _ = world_to_chunk(mid_x, mid_y)
+        mid_tile = grid.get_tile(mid_x, mid_y) if grid.has_chunk(mid_cc) else None
+        mid_door_closed = mid_tile is None or (
+            mid_tile.object_id > 0
+            and not is_passable_doorway(mid_x, mid_y, grid, world_bundle.objects)
+        )
     dest_existing = grid.get_tile(nx, ny) if grid.has_chunk(dest_cc) else TileState(object_id=0)
     move_rule: TransitionRule | None = None
     if grid.has_chunk(dest_cc):
@@ -191,17 +195,7 @@ def execute_one_step(
         or (dest_existing.object_id != 0 and not has_collision_rule)
         or (not has_collision_rule and is_tile_blocked(nx, ny, tile_view, world_bundle.objects))
     ):
-        schedule_post_motion_decay(
-            x=task.x,
-            y=task.y,
-            oid=task.object_id,
-            time_stretch=task.time_stretch,
-            now_ms=now_ms,
-            grid=grid,
-            timing_wheel=timing_wheel,
-            transition_index=transition_index,
-            epoch_seconds=epoch_seconds,
-        )
+        _sched_post(task.x, task.y, task.object_id)
         return False
 
     orig_x, orig_y = task.x, task.y
@@ -209,6 +203,7 @@ def execute_one_step(
     cross_chunk = orig_cc != dest_cc
     facing = 1 if nx > orig_x else (-1 if nx < orig_x else task.facing)
     task.facing = facing
+    orig_source_oid = task.source_object_id
     task.source_object_id = 0
 
     orig_new_oid = 0
@@ -228,6 +223,26 @@ def execute_one_step(
         ):
             new_actor = move_rule.new_actor_no_change if move_rule.new_actor_no_change >= 0 else 0
         new_actor = resolve_prob_set(new_actor, world_bundle.categories, step_rng)
+        if has_collision_rule and move_rule.new_actor == 0 and new_actor == 0:
+            leave_rule: TransitionRule | None = None
+            if orig_source_oid > 0:
+                leave_rule = transition_index.by_key.get((orig_source_oid, -1, False, False))
+                if leave_rule is None and (
+                    task.object_id != orig_source_oid or task.object_id == 4425
+                ):
+                    leave_rule = transition_index.by_key.get((task.object_id, -1, False, False))
+            elif task.object_id == 4425:
+                leave_rule = transition_index.by_key.get((task.object_id, -1, False, False))
+            if leave_rule is not None:
+                leave_actor = leave_rule.new_actor
+                if leave_rule.actor_change_chance < 1.0 and (
+                    leave_rule.actor_change_chance <= 0.0
+                    or step_rng.random() >= leave_rule.actor_change_chance
+                ):
+                    leave_actor = (
+                        leave_rule.new_actor_no_change if leave_rule.new_actor_no_change >= 0 else 0
+                    )
+                new_actor = resolve_prob_set(leave_actor, world_bundle.categories, step_rng)
         new_target = move_rule.new_target
         if move_rule.target_change_chance < 1.0 and (
             move_rule.target_change_chance <= 0.0
@@ -299,7 +314,9 @@ def execute_one_step(
     if orig_new_oid > 0 and orig_new_eta > 0:
         orig_rule = lookup_auto_decay(transition_index, orig_new_oid)
         orig_eph = (
-            is_cyclic_natural_decay(orig_new_oid, orig_rule, transition_index)
+            is_cyclic_natural_decay(
+                orig_new_oid, orig_rule, transition_index, world_objects=world_bundle.objects
+            )
             if orig_rule is not None
             else False
         )
@@ -475,16 +492,6 @@ def execute_one_step(
         return False
 
     if not task.path:
-        schedule_post_motion_decay(
-            x=nx,
-            y=ny,
-            oid=dest_new_oid,
-            time_stretch=task.time_stretch,
-            now_ms=now_ms,
-            grid=grid,
-            timing_wheel=timing_wheel,
-            transition_index=transition_index,
-            epoch_seconds=epoch_seconds,
-        )
+        _sched_post(nx, ny, dest_new_oid)
         return False
     return True

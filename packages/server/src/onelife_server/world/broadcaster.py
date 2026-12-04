@@ -24,6 +24,7 @@ class TickBroadcast:
     per_session_packets: dict[int, list[bytes]]
     tick_number: int
     disconnect_session_ids: tuple[int, ...] = ()
+    replaced_session_ids: tuple[int, ...] = ()
 
 
 def _dedup_tile_deltas(tile_list: list[TileDelta]) -> tuple[TileDelta, ...]:
@@ -186,6 +187,7 @@ def build_tick_broadcast(
     changed_tiles_by_chunk: Mapping[ChunkCoord, list[TileDelta]],
     per_session: dict[int, list[bytes]],
     disconnect_session_ids: tuple[int, ...] = (),
+    replaced_session_ids: tuple[int, ...] = (),
     now_ms: int | None = None,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     fresh_gens_budget: int = MAX_FRESH_CHUNK_GENS_PER_TICK,
@@ -325,4 +327,5 @@ def build_tick_broadcast(
         per_session_packets=per_session,
         tick_number=tick_number,
         disconnect_session_ids=disconnect_session_ids,
+        replaced_session_ids=replaced_session_ids,
     )

@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 import msgspec
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TileAction
 
+from onelife_server.core._r5_helpers import reject_back_access
 from onelife_server.core.container_mount_ops import try_put_mounted, try_take_mounted
 from onelife_server.core.container_wear_ops import (
     align_etas,
@@ -18,7 +19,9 @@ from onelife_server.core.container_wear_ops import (
 from onelife_server.core.containers import (
     can_put_in_container,
     compute_effective_speed_mult,
+    is_never_drop,
     stretch_eta_on_put,
+    stretch_eta_tuple,
     transform_container_contents_with_subs,
     unstretch_eta_on_remove,
 )
@@ -45,27 +48,24 @@ _Sub = tuple[tuple[int, ...], ...]
 _I = tuple[int, ...]
 
 
-def _append_subs(ids: _I, sids: _Sub, setas: _Sub, isids: _I, isetas: _I) -> tuple[_Sub, _Sub]:
-    ns, ne = [*align_subs(ids, sids), isids], [*align_subs(ids, setas), isetas]
+def _append_subs(
+    ids: _I, sids: _Sub, setas: _Sub, isids: _I, isetas: _I, now_ms: int, stretch: float
+) -> tuple[_Sub, _Sub]:
+    ns = [*align_subs(ids, sids), isids]
+    ne = [*align_subs(ids, setas), stretch_eta_tuple(isetas, now_ms, stretch)]
     return (tuple(ns), tuple(ne)) if any(ns) else ((), ())
 
 
 def _pop_slot(
-    ids: _I, etas: _I, sids: _Sub, setas: _Sub, slot_idx: int
+    ids: _I, etas: _I, sids: _Sub, setas: _Sub, slot_idx: int, now_ms: int, stretch: float
 ) -> tuple[int, int, _I, _I, _I, _I, _Sub, _Sub]:
     i = slot_idx if 0 <= slot_idx < len(ids) else len(ids) - 1
     ae, as_, ase = align_etas(ids, etas), align_subs(ids, sids), align_subs(ids, setas)
     rs, rse = as_[:i] + as_[i + 1 :], ase[:i] + ase[i + 1 :]
-    return (
-        ids[i],
-        ae[i],
-        as_[i],
-        ase[i],
-        ids[:i] + ids[i + 1 :],
-        tuple(ae[:i] + ae[i + 1 :]),
-        tuple(rs) if any(rs) else (),
-        tuple(rse) if any(rse) else (),
-    )
+    u_sub = stretch_eta_tuple(ase[i], now_ms, stretch, unstretch=True)
+    rem_ids, rem_etas = ids[:i] + ids[i + 1 :], tuple(ae[:i] + ae[i + 1 :])
+    ns, ne = (tuple(rs), tuple(rse)) if any(rs) else ((), ())
+    return ids[i], ae[i], as_[i], u_sub, rem_ids, rem_etas, ns, ne
 
 
 def _resolve_unload_target(
@@ -142,18 +142,9 @@ def _set_held_box(
         held_contained_sub_ids=sids,
         held_contained_sub_etas_ms=setas,
     )
+    h_args = (p.entity_id, p.held_object_id, ids, etas, p.held_decay_eta_ms)
     deltas.append(
-        HeldChangedDelta(
-            p.entity_id,
-            p.held_object_id,
-            ids,
-            etas,
-            p.held_decay_eta_ms,
-            p.held_decay_time_stretch,
-            held_metadata_id=p.held_metadata_id,
-            new_held_contained_sub_ids=sids,
-            new_held_contained_sub_etas_ms=setas,
-        )
+        HeldChangedDelta(*h_args, p.held_decay_time_stretch, (), p.held_metadata_id, sids, setas)
     )
 
 
@@ -171,19 +162,19 @@ def _set_ground_box(
     tiles[coord] = TileSnapshot(
         oid, ids, etas, t.decay_eta_ms, t.metadata_id, t.decay_time_stretch, t.floor_id, sids, setas
     )
+    t_args = (
+        coord[0],
+        coord[1],
+        oid,
+        t.decay_eta_ms,
+        t.decay_time_stretch,
+        ids,
+        etas,
+        t.metadata_id,
+    )
     deltas.append(
         TileChangedDelta(
-            coord[0],
-            coord[1],
-            oid,
-            t.decay_eta_ms,
-            t.decay_time_stretch,
-            ids,
-            etas,
-            t.metadata_id,
-            floor_id=t.floor_id,
-            contained_sub_ids=sids,
-            contained_sub_etas_ms=setas,
+            *t_args, floor_id=t.floor_id, contained_sub_ids=sids, contained_sub_etas_ms=setas
         )
     )
 
@@ -196,9 +187,7 @@ def _check_deny(
     tiles: dict[tuple[int, int], TileSnapshot],
     hints: list[tuple[int, str]] | None,
 ) -> tuple[bool, str | None]:
-    if guard is None:
-        return False, None
-    deny = guard.check_tile_action(p.entity_id, action, msg.x, msg.y, tiles)
+    deny = guard.check_tile_action(p.entity_id, action, msg.x, msg.y, tiles) if guard else None
     if deny is not None and (msg.x, msg.y) != (p.x, p.y):
         if hints is not None:
             hints.append((p.entity_id, deny))
@@ -224,10 +213,13 @@ def handle_put(
     audit_events: list[AuditEventDelta],
     property_guard: PropertyAccessGuard | None = None,
     system_hints: list[tuple[int, str]] | None = None,
+    transition_index: TransitionIndex | None = None,
+    world_bundle: ServerWorldBundle | None = None,
+    sim_rng: random.Random | None = None,
 ) -> bool:
     cur_obj = tile.object_id
     i_obj = world_objects.get(p.held_object_id)
-    if i_obj is None:
+    if i_obj is None or is_never_drop(i_obj):
         return False
     has_sub = any(bool(sub) for sub in p.held_contained_sub_ids)
     ground_deny: str | None = None
@@ -238,6 +230,8 @@ def handle_put(
         if blocked:
             return False
         c_obj = world_objects.get(cur_obj) if ground_deny is None else None
+        if reject_back_access(c_obj, p.entity_id, p.y, msg.y, system_hints):
+            return False
         if c_obj is not None and can_put_in_container(
             c_obj,
             i_obj,
@@ -250,16 +244,16 @@ def handle_put(
             st_eta = stretch_eta_on_put(raw_eta, now_ms, c_obj.slot_time_stretch)
             nc_ids = (*tile.contained_ids, p.held_object_id)
             nc_etas = (*align_etas(tile.contained_ids, tile.contained_decay_etas_ms), st_eta)
-            n_sids, n_setas = _append_subs(
-                tile.contained_ids,
-                tile.contained_sub_ids,
-                tile.contained_sub_etas_ms,
+            sub_a = (tile.contained_ids, tile.contained_sub_ids, tile.contained_sub_etas_ms)
+            sub_b = (
                 p.held_contained_ids,
                 p.held_contained_etas_ms,
+                now_ms,
+                c_obj.slot_time_stretch,
             )
-            _set_ground_box(
-                coord, tile, cur_obj, nc_ids, nc_etas, n_sids, n_setas, local_tiles, tile_changes
-            )
+            n_sids, n_setas = _append_subs(*sub_a, *sub_b)
+            box = (coord, tile, cur_obj, nc_ids, nc_etas, n_sids, n_setas)
+            _set_ground_box(*box, local_tiles, tile_changes)
             local_players[p.entity_id] = _replace_held(p, world_objects, 0)
             held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
             audit_events.append(
@@ -270,31 +264,33 @@ def handle_put(
             return True
 
         # 2. Load a pickupable ground item into the player's held container
+        tile_sub = any(bool(s) for s in tile.contained_sub_ids)
         if (
             ground_deny is None
             and i_obj.num_slots > 0
-            and can_pickup_ground_object(cur_obj, p.age, world_objects)
             and c_obj is not None
+            and can_pickup_ground_object(cur_obj, p.age, world_objects)
             and can_put_in_container(
                 i_obj,
                 c_obj,
                 p.held_contained_ids,
                 container_id=p.held_object_id,
                 item_id=cur_obj,
-                has_sub_contained=any(bool(sub) for sub in tile.contained_sub_ids),
+                has_sub_contained=tile_sub,
             )
         ):
             raw_eta = tile.decay_eta_ms or auto_decay_eta_fn(cur_obj)
             st_eta = stretch_eta_on_put(raw_eta, now_ms, i_obj.slot_time_stretch)
             nh_ids = (*p.held_contained_ids, cur_obj)
             nh_etas = (*align_etas(p.held_contained_ids, p.held_contained_etas_ms), st_eta)
-            nh_sids, nh_setas = _append_subs(
-                p.held_contained_ids,
-                p.held_contained_sub_ids,
-                p.held_contained_sub_etas_ms,
+            h_a = (p.held_contained_ids, p.held_contained_sub_ids, p.held_contained_sub_etas_ms)
+            h_b = (
                 tile.contained_ids,
                 tile.contained_decay_etas_ms,
+                now_ms,
+                i_obj.slot_time_stretch,
             )
+            nh_sids, nh_setas = _append_subs(*h_a, *h_b)
             local_tiles[coord] = TileSnapshot(object_id=0, floor_id=tile.floor_id)
             tile_changes.append(TileChangedDelta(msg.x, msg.y, 0, floor_id=tile.floor_id))
             _set_held_box(p, nh_ids, nh_etas, nh_sids, nh_setas, local_players, held_changes)
@@ -328,6 +324,9 @@ def handle_put(
             held_changes=held_changes,
             clothing_changes=clothing_changes,
             audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
         ):
             return True
     if ground_deny is not None and system_hints is not None:
@@ -361,26 +360,25 @@ def handle_take(
 
     # 1. Take an item out of the player's held non-empty container onto an empty ground tile
     if p.held_object_id > 0 and p.held_contained_ids:
-        if property_guard is not None:
-            deny = property_guard.check_tile_action(p.entity_id, "take", msg.x, msg.y, local_tiles)
-            if deny is not None:
-                if system_hints is not None:
-                    system_hints.append((p.entity_id, deny))
-                return False
-        held_obj = world_objects.get(p.held_object_id)
-        if (
-            held_obj is None
-            or held_obj.slots_locked
-            or cur_obj != 0
-            or is_tile_blocked(msg.x, msg.y, local_tiles, world_objects)
+        if property_guard and (
+            deny := property_guard.check_tile_action(p.entity_id, "take", msg.x, msg.y, local_tiles)
         ):
+            if system_hints is not None:
+                system_hints.append((p.entity_id, deny))
             return False
-        t_id, t_eta, t_sids, t_setas, nh_ids, nh_etas, nh_sids, nh_setas = _pop_slot(
+        held_obj = world_objects.get(p.held_object_id)
+        if held_obj is None or held_obj.slots_locked or cur_obj != 0:
+            return False
+        if is_tile_blocked(msg.x, msg.y, local_tiles, world_objects):
+            return False
+        hp = (
             p.held_contained_ids,
             p.held_contained_etas_ms,
             p.held_contained_sub_ids,
             p.held_contained_sub_etas_ms,
-            msg.slot_index,
+        )
+        t_id, t_eta, t_sids, t_setas, nh_ids, nh_etas, nh_sids, nh_setas = _pop_slot(
+            *hp, msg.slot_index, now_ms, held_obj.slot_time_stretch
         )
         placed_id, move_mode, desired_move_dist = _resolve_unload_target(
             t_id, p, world_objects, transition_index, world_bundle, sim_rng
@@ -388,40 +386,37 @@ def handle_take(
         if placed_id is None:
             return False
         placed_obj = world_objects.get(placed_id)
-        if (placed_obj is not None and placed_obj.floor) or would_trap_player(
+        if (placed_obj and placed_obj.floor) or would_trap_player(
             msg.x, msg.y, placed_obj, local_players
         ):
             return False
-        u_eta = (
-            auto_decay_eta_fn(placed_id)
+        raw_u = (
+            0
             if placed_id != t_id
-            else (
-                unstretch_eta_on_remove(t_eta, now_ms, held_obj.slot_time_stretch)
-                or auto_decay_eta_fn(t_id)
-            )
+            else unstretch_eta_on_remove(t_eta, now_ms, held_obj.slot_time_stretch)
         )
+        u_eta = raw_u or auto_decay_eta_fn(placed_id)
         placed_ov: tuple[OverflowDropEntry, ...] = ()
         if placed_id != t_id:
             t_sids, t_setas, _, _, placed_ov = transform_container_contents_with_subs(
                 world_objects, t_id, placed_id, t_sids, t_setas, (), (), now_ms
             )
         local_tiles[coord] = TileSnapshot(placed_id, t_sids, t_setas, u_eta, 0, 1.0, tile.floor_id)
-        tile_changes.append(
-            TileChangedDelta(
-                msg.x,
-                msg.y,
-                placed_id,
-                u_eta,
-                1.0,
-                t_sids,
-                t_setas,
-                overflow_drops=placed_ov,
-                floor_id=tile.floor_id,
-                move_mode=move_mode,
-                desired_move_dist=desired_move_dist,
-                actor_entity_id=p.entity_id,
-            )
+        td = TileChangedDelta(
+            msg.x,
+            msg.y,
+            placed_id,
+            u_eta,
+            1.0,
+            t_sids,
+            t_setas,
+            overflow_drops=placed_ov,
+            floor_id=tile.floor_id,
+            move_mode=move_mode,
+            desired_move_dist=desired_move_dist,
+            actor_entity_id=p.entity_id,
         )
+        tile_changes.append(td)
         _set_held_box(p, nh_ids, nh_etas, nh_sids, nh_setas, local_players, held_changes)
         audit_events.append(
             AuditEventDelta("held_container_take", now_ms, p.entity_id, msg.x, msg.y, placed_id)
@@ -440,13 +435,17 @@ def handle_take(
         if blocked:
             return False
         c_obj = world_objects.get(cur_obj) if ground_deny is None else None
+        if reject_back_access(c_obj, p.entity_id, p.y, msg.y, system_hints):
+            return False
         if c_obj is not None and not c_obj.slots_locked:
-            t_id, t_eta, t_sids, t_setas, nc_ids, nc_etas, n_sids, n_setas = _pop_slot(
+            tp = (
                 tile.contained_ids,
                 tile.contained_decay_etas_ms,
                 tile.contained_sub_ids,
                 tile.contained_sub_etas_ms,
-                msg.slot_index,
+            )
+            t_id, t_eta, t_sids, t_setas, nc_ids, nc_etas, n_sids, n_setas = _pop_slot(
+                *tp, msg.slot_index, now_ms, c_obj.slot_time_stretch
             )
             if can_pickup_ground_object(t_id, p.age, world_objects):
                 u_eta = unstretch_eta_on_remove(
@@ -487,6 +486,9 @@ def handle_take(
             held_changes=held_changes,
             clothing_changes=clothing_changes,
             audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
         ):
             return True
     if ground_deny is not None and system_hints is not None:

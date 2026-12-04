@@ -8,19 +8,19 @@ static func apply_entity_delta(wv: WorldView, msg: Dictionary) -> void:
 	var ents_arr: Array = wv._to_arr(msg.get("entities", []))
 	for e_v: Variant in ents_arr:
 		var ed: Dictionary = wv._to_dict(e_v)
-		var eid: int = int(ed.get("entity_id", 0))
+		var eid: int = HudStatsBinder.safe_int(ed, "entity_id", 0)
 		if eid <= 0:
 			continue
 		wv._entities[eid] = ed
 		refresh_entity_visual(wv, eid, ed)
 	var removed: Array = wv._to_arr(msg.get("removed_ids", []))
 	for rid_v: Variant in removed:
-		var rid: int = int(rid_v)
+		var rid: int = HudStatsBinder.safe_int_val(rid_v, 0)
 		if wv._entities.has(rid) and is_instance_valid(wv.audio_manager) and wv.asset_loader != null:
 			var old_ed: Dictionary = wv._to_dict(wv._entities[rid])
-			var old_oid: int = int(old_ed.get("object_id", 0))
+			var old_oid: int = HudStatsBinder.safe_int(old_ed, "object_id", 0)
 			if old_oid > 0:
-				var old_tile: Vector2i = Vector2i(roundi(float(old_ed.get("x", 0.0))), roundi(float(old_ed.get("y", 0.0))))
+				var old_tile: Vector2i = Vector2i(roundi(HudStatsBinder.safe_float(old_ed, "x", 0.0)), roundi(HudStatsBinder.safe_float(old_ed, "y", 0.0)))
 				var odef: Dictionary = wv.asset_loader.resolve_object(old_oid)
 				var ds: String = str(odef.get("decay_sound", ""))
 				if ds != "":
@@ -45,11 +45,11 @@ static func sync_leader_badges(wv: WorldView) -> void:
 	var leader_ids: Dictionary = {}
 	for eid_v: Variant in wv._entities:
 		var ed: Dictionary = wv._to_dict(wv._entities[eid_v])
-		var lid: int = int(ed.get("leader_entity_id", 0))
+		var lid: int = HudStatsBinder.safe_int(ed, "leader_entity_id", 0)
 		if lid > 0:
 			leader_ids[lid] = true
 	for eid_v: Variant in wv._entity_nodes:
-		var eid: int = int(eid_v)
+		var eid: int = HudStatsBinder.safe_int_val(eid_v, 0)
 		var n_v: Variant = wv._entity_nodes[eid]
 		if n_v is EntityView:
 			var ev: EntityView = n_v
@@ -66,11 +66,11 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 	wv._carried_eids_buf.clear()
 
 	for eid_v: Variant in wv._entity_nodes:
-		var eid: int = int(eid_v)
+		var eid: int = HudStatsBinder.safe_int_val(eid_v, 0)
 		if not wv._entities.has(eid):
 			continue
 		var ed: Dictionary = wv._to_dict(wv._entities[eid])
-		var carried_by: int = int(ed.get("carried_by_entity_id", 0))
+		var carried_by: int = HudStatsBinder.safe_int(ed, "carried_by_entity_id", 0)
 		if carried_by > 0:
 			wv._carried_eids_buf.append(eid)
 			continue
@@ -79,7 +79,7 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 			var ev: EntityView = n_v
 			if not is_instance_valid(ev):
 				continue
-			var auth_pos: Vector2 = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * WorldView.TILE_SIZE
+			var auth_pos: Vector2 = Vector2(HudStatsBinder.safe_float(ed, "x", 0.0), -HudStatsBinder.safe_float(ed, "y", 0.0)) * WorldView.TILE_SIZE
 			var target_pos: Vector2 = auth_pos
 			var using_visual_queue: bool = false
 			if eid == wv.local_entity_id and not wv._local_visual_queue.is_empty():
@@ -115,7 +115,7 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 						if rem_px > 0.0:
 							continue
 					break
-			var ent_tile: Vector2i = Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
+			var ent_tile: Vector2i = Vector2i(roundi(HudStatsBinder.safe_float(ed, "x", 0.0)), roundi(HudStatsBinder.safe_float(ed, "y", 0.0)))
 			if eid != wv.local_entity_id and maxi(absi(ent_tile.x - anim_center_tile.x), absi(ent_tile.y - anim_center_tile.y)) > WorldView.ANIM_VISIBLE_RADIUS_TILES:
 				continue
 			var at_target: bool = ev.position.distance_squared_to(target_pos) <= 1.0
@@ -129,7 +129,7 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 		if not (cn_v is EntityView) or not is_instance_valid(cn_v):
 			continue
 		var cev: EntityView = cn_v
-		var carrier_id: int = int(ced.get("carried_by_entity_id", 0))
+		var carrier_id: int = HudStatsBinder.safe_int(ced, "carried_by_entity_id", 0)
 		var synced_carrier: bool = false
 		if carrier_id > 0 and wv._entity_nodes.has(carrier_id):
 			var carrier_v: Variant = wv._entity_nodes[carrier_id]
@@ -138,10 +138,10 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 				cev.sync_carried_pose(carrier_ev)
 				synced_carrier = true
 		if not synced_carrier:
-			var fallback_pos: Vector2 = Vector2(float(ced.get("x", 0.0)), -float(ced.get("y", 0.0))) * WorldView.TILE_SIZE
+			var fallback_pos: Vector2 = Vector2(HudStatsBinder.safe_float(ced, "x", 0.0), -HudStatsBinder.safe_float(ced, "y", 0.0)) * WorldView.TILE_SIZE
 			fallback_pos.y += 0.5
 			cev.position = fallback_pos
-		var c_tile: Vector2i = Vector2i(roundi(float(ced.get("x", 0.0))), roundi(float(ced.get("y", 0.0))))
+		var c_tile: Vector2i = Vector2i(roundi(HudStatsBinder.safe_float(ced, "x", 0.0)), roundi(HudStatsBinder.safe_float(ced, "y", 0.0)))
 		if ceid != wv.local_entity_id and maxi(absi(c_tile.x - anim_center_tile.x), absi(c_tile.y - anim_center_tile.y)) > WorldView.ANIM_VISIBLE_RADIUS_TILES:
 			continue
 		cev.step_animation(delta, wv.asset_loader, wv.anim_loader, true, wv.audio_manager, listener_tile)
@@ -163,17 +163,17 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 
 static func compute_entity_interp_mult(ed: Dictionary, dist_px: float) -> float:
 	var mult: float = 1.0
-	if ed.has("speed_mult"):
-		mult = maxf(0.35, float(ed.get("speed_mult", 1.0)))
+	if ed.get("speed_mult", null) != null:
+		mult = maxf(0.35, HudStatsBinder.safe_float(ed, "speed_mult", 1.0))
 	else:
-		var age: float = float(ed.get("age", 20.0))
+		var age: float = HudStatsBinder.safe_float(ed, "age", 20.0)
 		if age < 3.0:
 			mult = 0.6 + 0.1 * maxf(0.0, age)
 		elif age < 14.0:
 			mult = 0.9 + 0.1 * ((age - 3.0) / 11.0)
 		elif age > 45.0:
 			mult = maxf(0.75, 1.0 - 0.25 * ((age - 45.0) / 15.0))
-		if int(ed.get("mounted_object_id", 0)) > 0:
+		if HudStatsBinder.safe_int(ed, "mounted_object_id", 0) > 0:
 			mult *= 1.5
 	var dist_tiles: float = dist_px / WorldView.TILE_SIZE
 	if dist_tiles > 1.2:
@@ -197,14 +197,14 @@ static func refresh_entity_visual(wv: WorldView, eid: int, ed: Dictionary) -> vo
 	if ev == null:
 		ev = EntityView.new()
 		ev.entity_id = eid
-		ev.position = Vector2(float(ed.get("x", 0.0)), -float(ed.get("y", 0.0))) * WorldView.TILE_SIZE
+		ev.position = Vector2(HudStatsBinder.safe_float(ed, "x", 0.0), -HudStatsBinder.safe_float(ed, "y", 0.0)) * WorldView.TILE_SIZE
 		wv._entity_layer.add_child(ev)
 		wv._entity_nodes[eid] = ev
 		if eid == wv.local_entity_id and wv._camera != null and is_instance_valid(wv._camera) and not wv._vog_enabled and not wv._camera_paused:
 			wv._camera.position = ev.position
 			wv._camera.reset_smoothing()
 	ev.update_from_delta(ed, wv.asset_loader)
-	var cur_step_tile: Vector2i = Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
+	var cur_step_tile: Vector2i = Vector2i(roundi(HudStatsBinder.safe_float(ed, "x", 0.0)), roundi(HudStatsBinder.safe_float(ed, "y", 0.0)))
 	if eid == wv.local_entity_id and not wv._local_visual_queue.is_empty():
 		var hit_idx: int = wv._local_visual_queue.find(cur_step_tile)
 		if hit_idx >= 0:
@@ -224,9 +224,9 @@ static func refresh_entity_visual(wv: WorldView, eid: int, ed: Dictionary) -> vo
 			tile_changed = prev_tile != cur_step_tile
 	wv._entity_last_tile[eid] = cur_step_tile
 
-	if not was_hydrated and wv._has_initial_entities and float(ed.get("age", 20.0)) < 1.0:
+	if not was_hydrated and wv._has_initial_entities and HudStatsBinder.safe_float(ed, "age", 20.0) < 1.0:
 		if is_instance_valid(wv.audio_manager) and wv.asset_loader != null:
-			var birth_oid: int = int(ed.get("object_id", 19))
+			var birth_oid: int = HudStatsBinder.safe_int(ed, "object_id", 19)
 			var bdef: Dictionary = wv.asset_loader.resolve_object(birth_oid)
 			var bs: String = str(bdef.get("creation_sound", ""))
 			if bs == "":
@@ -236,22 +236,22 @@ static func refresh_entity_visual(wv: WorldView, eid: int, ed: Dictionary) -> vo
 
 	if was_hydrated and tile_changed and is_instance_valid(wv.audio_manager) and wv.asset_loader != null:
 		var step_td: Dictionary = wv._to_dict(wv._tiles.get(cur_step_tile, {}))
-		var step_fl: int = int(step_td.get("floor_id", 0))
+		var step_fl: int = HudStatsBinder.safe_int(step_td, "floor_id", 0)
 		if step_fl > 0:
 			var sfdef: Dictionary = wv.asset_loader.resolve_object(step_fl)
 			var sfs: String = str(sfdef.get("using_sound", ""))
 			if sfs != "":
 				var _ps: bool = wv.audio_manager.play_sound_spec_at(sfs, cur_step_tile, wv.get_local_tile_pos())
 
-	var new_held_id: int = int(ed.get("held_object_id", 0))
+	var new_held_id: int = HudStatsBinder.safe_int(ed, "held_object_id", 0)
 	if was_hydrated and eid != wv.local_entity_id and prev_held_id > 0 and new_held_id != prev_held_id:
 		if is_instance_valid(wv.audio_manager) and wv.asset_loader != null:
 			var prev_def: Dictionary = wv.asset_loader.resolve_object(prev_held_id)
-			var food_val: int = int(prev_def.get("food_value", 0))
+			var food_val: int = HudStatsBinder.safe_int(prev_def, "food_value", 0)
 			var eat_snd: String = str(prev_def.get("eating_sound", ""))
 			if food_val > 0 and eat_snd != "":
 				var tile_at: Dictionary = wv._to_dict(wv._tiles.get(cur_step_tile, {}))
-				if int(tile_at.get("object_id", 0)) != prev_held_id:
+				if HudStatsBinder.safe_int(tile_at, "object_id", 0) != prev_held_id:
 					ev.trigger_action_anim(LayeredAnimator.ANIM_EATING, 0.5)
 					var _pe_other: bool = wv.audio_manager.play_sound_spec_at(eat_snd, cur_step_tile, wv.get_local_tile_pos())
 

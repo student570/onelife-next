@@ -141,7 +141,7 @@ def handle_social_command(
             send_social_sys(actor, err_msg, per_session)
             _enqueue_pkt(
                 actor,
-                manager.build_social_update(actor.entity_id, entities, err_msg),
+                manager.build_social_update(actor.entity_id, entities, err_msg, clear_invite=True),
                 per_session,
             )
             return
@@ -151,7 +151,16 @@ def handle_social_command(
             send_social_sys(actor, err_msg, per_session)
             _enqueue_pkt(
                 actor,
-                manager.build_social_update(actor.entity_id, entities, err_msg),
+                manager.build_social_update(actor.entity_id, entities, err_msg, clear_invite=True),
+                per_session,
+            )
+            return
+        if max(abs(sender.x - actor.x), abs(sender.y - actor.y)) > SOCIAL_RADIUS:
+            err_msg = "距离过远，无法接受邀约"
+            send_social_sys(actor, err_msg, per_session)
+            _enqueue_pkt(
+                actor,
+                manager.build_social_update(actor.entity_id, entities, err_msg, clear_invite=True),
                 per_session,
             )
             return
@@ -182,7 +191,7 @@ def handle_social_command(
         )
         _enqueue_pkt(
             actor,
-            manager.build_social_update(actor.entity_id, entities, "结缘成功"),
+            manager.build_social_update(actor.entity_id, entities, "结缘成功", clear_invite=True),
             per_session,
         )
         send_social_sys(
@@ -212,7 +221,7 @@ def handle_social_command(
             send_social_sys(actor, err_msg, per_session)
             _enqueue_pkt(
                 actor,
-                manager.build_social_update(actor.entity_id, entities, err_msg),
+                manager.build_social_update(actor.entity_id, entities, err_msg, clear_invite=True),
                 per_session,
             )
             return
@@ -221,7 +230,7 @@ def handle_social_command(
             send_social_sys(actor, err_msg, per_session)
             _enqueue_pkt(
                 actor,
-                manager.build_social_update(actor.entity_id, entities, err_msg),
+                manager.build_social_update(actor.entity_id, entities, err_msg, clear_invite=True),
                 per_session,
             )
             return
@@ -231,7 +240,7 @@ def handle_social_command(
         send_social_sys(actor, "已拒绝邀约", per_session)
         _enqueue_pkt(
             actor,
-            manager.build_social_update(actor.entity_id, entities, "已拒绝邀约"),
+            manager.build_social_update(actor.entity_id, entities, "已拒绝邀约", clear_invite=True),
             per_session,
         )
     elif op == "unrel":
@@ -240,8 +249,21 @@ def handle_social_command(
             send_social_sys(actor, "当前没有可解除的社交关系", per_session)
             return
         target: PlayerEntity | None = None
-        if cmd.target.strip():
-            target = manager._find_target(actor, cmd.target, entities)  # pyright: ignore[reportPrivateUsage]
+        cleaned = cmd.target.strip()
+        if cleaned:
+            if not cleaned.isdigit():
+                low = cleaned.lower()
+                for pid in my_bonds:
+                    cand = entities.get_by_entity_id(pid)
+                    if cand is None or cand.entity_id == actor.entity_id:
+                        continue
+                    if (cand.character_name and cand.character_name.lower() == low) or (
+                        can_reveal_soul(cand.age) and cand.soul_id and cand.soul_id.lower() == low
+                    ):
+                        target = cand
+                        break
+            if target is None:
+                target = manager._find_target(actor, cleaned, entities)  # pyright: ignore[reportPrivateUsage]
         else:
             best_d = 10**9
             for pid in my_bonds:

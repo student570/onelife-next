@@ -175,7 +175,6 @@ func _on_death_rejoin_requested() -> void:
 	set_net_status("connecting")
 	_update_modal_backdrop()
 	death_rejoin_requested.emit()
-	reconnect_requested.emit()
 func set_login_busy(busy: bool) -> void:
 	login_screen.set_login_busy(busy)
 func set_login_feedback(msg: String, is_error: bool = false) -> void:
@@ -264,7 +263,8 @@ func _on_chat_unread_changed(_count: int) -> void:
 func get_lineage_eve_id() -> int:
 	return _lineage_eve_id
 func set_auth_soul_id(sid: Variant) -> void:
-	_soul_id = str(sid) if (sid != null and str(sid) != "") else ""
+	var s: String = str(sid).strip_edges() if sid != null else ""
+	_soul_id = "" if (s == "" or s == "<null>") else s
 func set_welcome(msg: Dictionary) -> void:
 	HudStatsBinder.apply_welcome(self, msg)
 
@@ -279,9 +279,9 @@ func set_logged_in(entity_id: int) -> void:
 	set_status("在线 | 实体 #%d | WASD 移动 | E 拾取 | Q 放下 | H 帮助 | ESC 菜单" % entity_id)
 
 func set_soul_awaken(msg: Dictionary) -> void:
-	if _local_entity_id > 0 and int(msg.get("entity_id", 0)) != _local_entity_id:
+	if _local_entity_id > 0 and HudStatsBinder.safe_int(msg, "entity_id", 0) != _local_entity_id:
 		return
-	_soul_id = str(msg.get("soul_id", ""))
+	set_auth_soul_id(msg.get("soul_id", null))
 	HudStatsBinder.refresh_lineage(self)
 func set_local_entity_info(ed: Dictionary) -> void:
 	HudStatsBinder.apply_local_entity_info(self, ed)
@@ -355,7 +355,7 @@ func set_vog_state(msg: Dictionary) -> void:
 	var enabled: bool = bool(msg.get("enabled", false))
 	_vog_banner.visible = enabled
 	if enabled:
-		_vog_banner.text = "VoG 上帝视角 (%d, %d)" % [int(msg.get("center_x", 0)), int(msg.get("center_y", 0))]
+		_vog_banner.text = "VoG 上帝视角 (%d, %d)" % [HudStatsBinder.safe_int(msg, "center_x", 0), HudStatsBinder.safe_int(msg, "center_y", 0)]
 
 func update_stats(msg: Dictionary) -> void:
 	HudStatsBinder.apply_stats(self, msg)

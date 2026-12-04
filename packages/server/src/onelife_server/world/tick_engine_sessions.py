@@ -222,16 +222,21 @@ def spawn_player_session_impl(
     if edible_ids:
         ent.craving_id = edible_ids[(engine._rng_seed + next_eid) % len(edible_ids)]  # pyright: ignore[reportPrivateUsage]
     ready_aoi = engine._prepare_login_aoi(ent.x, ent.y, now_ms)  # pyright: ignore[reportPrivateUsage]
+    engine.property_manager.clear_account_grace_expiry(
+        ent,
+        now_ms=now_ms,
+        grid=engine.grid,
+        world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+    )
     ent.hazard_immune_until_ms = now_ms + 4_000
     tile_view = GridTileView(engine.grid)
     world_objects = engine._world_bundle.objects  # pyright: ignore[reportPrivateUsage]
+    tile_blocked = is_tile_blocked(ent.x, ent.y, tile_view, world_objects)
     need_relocate = (
-        birth.is_eve
-        and (
-            engine.grid.get_tile(ent.x, ent.y).object_id != 0
-            or is_tile_blocked(ent.x, ent.y, tile_view, world_objects)
-        )
-    ) or has_hazard_within_radius(engine, ent.x, ent.y, radius=2)
+        tile_blocked
+        or (birth.is_eve and engine.grid.get_tile(ent.x, ent.y).object_id != 0)
+        or has_hazard_within_radius(engine, ent.x, ent.y, radius=2)
+    )
     if need_relocate:
         if birth.is_eve:
             clear_spot = find_unblocked_spawn_tile(engine, ent.x, ent.y, now_ms, max_radius=12)
@@ -245,6 +250,8 @@ def spawn_player_session_impl(
                 )
         else:
             clear_spot = find_reachable_safe_birth_tile(engine, ent.x, ent.y, now_ms, max_radius=8)
+            if clear_spot is None and tile_blocked:
+                clear_spot = find_unblocked_spawn_tile(engine, ent.x, ent.y, now_ms, max_radius=8)
         if clear_spot is not None:
             ent.x, ent.y = clear_spot
             if birth.is_eve:
@@ -281,6 +288,8 @@ def handle_player_disconnect_impl(
         changed_tiles_by_chunk=engine._pending_tile_changes,  # pyright: ignore[reportPrivateUsage]
         ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
         world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+        property_manager=engine.property_manager,
+        entities=engine.entities,
     )
     engine.property_manager.handle_owner_death(
         ent,
@@ -308,6 +317,8 @@ def shutdown_drop_all_players_impl(engine: TickEngine) -> int:
             changed_tiles_by_chunk=engine._pending_tile_changes,  # pyright: ignore[reportPrivateUsage]
             ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
             world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+            property_manager=engine.property_manager,
+            entities=engine.entities,
         )
         engine._release_carry_links(ent)  # pyright: ignore[reportPrivateUsage]
         engine._lineage.clear_entity(ent.entity_id)  # pyright: ignore[reportPrivateUsage]
@@ -348,11 +359,13 @@ def _expire_detached_entity(
         changed_tiles_by_chunk=changed_tiles_by_chunk,
         ensure_chunk_fn=ensure_chunk_fn,
         world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+        property_manager=engine.property_manager,
+        entities=engine.entities,
     )
     engine._release_carry_links(ent)  # pyright: ignore[reportPrivateUsage]
     ent.aoi_chunks.clear()
     engine.property_manager.handle_owner_death(
-        ent, engine.entities, now_ms=now_ms, per_session=per_session
+        ent, engine.entities, now_ms=now_ms, per_session=per_session, is_disconnect_timeout=True
     )
     engine._lineage.clear_entity(ent.entity_id)  # pyright: ignore[reportPrivateUsage]
     engine.social.clear_entity(ent.entity_id, engine.entities, per_session)
@@ -420,6 +433,8 @@ def process_kicked_players(
                 changed_tiles_by_chunk=changed_tiles_by_chunk,
                 ensure_chunk_fn=ensure_chunk_fn,
                 world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+                property_manager=engine.property_manager,
+                entities=engine.entities,
             )
             dropped_kicked_eids.add(ent.entity_id)
 

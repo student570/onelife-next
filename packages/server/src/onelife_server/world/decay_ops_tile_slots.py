@@ -15,7 +15,7 @@ from onelife_server.core.transition_engine import (
     lookup_auto_decay,
     resolve_prob_set,
 )
-from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState, world_to_chunk
+from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.decay_ops_drop import (
     FLOOR_DECAY_SLOT_INDEX,
     drop_item_to_world,
@@ -158,20 +158,7 @@ def process_contained_slot_decay(
         if slot_idx < len(cleared_etas):
             cleared_etas[slot_idx] = 0
         grid.set_tile(
-            x,
-            y,
-            TileState(
-                object_id=cur.object_id,
-                contained_ids=cur.contained_ids,
-                metadata_id=cur.metadata_id,
-                decay_eta_ms=cur.decay_eta_ms,
-                decay_time_stretch=cur.decay_time_stretch,
-                contained_decay_etas_ms=tuple(cleared_etas),
-                floor_id=cur.floor_id,
-                contained_sub_ids=cur.contained_sub_ids,
-                contained_sub_etas_ms=cur.contained_sub_etas_ms,
-                floor_decay_eta_ms=cur.floor_decay_eta_ms,
-            ),
+            x, y, msgspec.structs.replace(cur, contained_decay_etas_ms=tuple(cleared_etas))
         )
         return
 
@@ -189,7 +176,7 @@ def process_contained_slot_decay(
     new_sub_ids = list(cur.contained_sub_ids)
     new_sub_etas = list(cur.contained_sub_etas_ms)
 
-    spilled_sub_items: list[tuple[int, int]] = []
+    spilled_drops: list[tuple[int, int, tuple[int, ...], tuple[int, ...]]] = []
     old_slot_obj = world_bundle.objects.get(expected_oid)
     old_slot_stretch = old_slot_obj.slot_time_stretch if old_slot_obj is not None else 1.0
 
@@ -201,8 +188,13 @@ def process_contained_slot_decay(
         for s_idx, s_oid in enumerate(popped_subs):
             if s_oid > 0:
                 s_eta = popped_sub_etas[s_idx] if s_idx < len(popped_sub_etas) else 0
-                spilled_sub_items.append(
-                    (s_oid, unstretch_eta_on_remove(s_eta, now_ms, old_slot_stretch))
+                spilled_drops.append(
+                    (
+                        s_oid,
+                        unstretch_eta_on_remove(s_eta, now_ms, stretch * old_slot_stretch),
+                        (),
+                        (),
+                    )
                 )
         timing_wheel.cancel_all_slots(x, y)
         norm_ids_tmp, norm_etas_tmp = normalize_sub_tuples(new_sub_ids, new_sub_etas)
@@ -218,17 +210,36 @@ def process_contained_slot_decay(
                 raw_dur = compute_decay_duration_ms(next_rule, epoch_seconds=epoch_seconds)
                 if raw_dur > 0:
                     spill_eta = now_ms + raw_dur
-            spilled_sub_items.append((new_oid, spill_eta))
             new_ids.pop(slot_idx)
             new_etas.pop(slot_idx)
             popped_subs = new_sub_ids.pop(slot_idx) if slot_idx < len(new_sub_ids) else ()
             popped_sub_etas = new_sub_etas.pop(slot_idx) if slot_idx < len(new_sub_etas) else ()
-            for s_idx, s_oid in enumerate(popped_subs):
-                if s_oid > 0:
-                    s_eta = popped_sub_etas[s_idx] if s_idx < len(popped_sub_etas) else 0
-                    spilled_sub_items.append(
-                        (s_oid, unstretch_eta_on_remove(s_eta, now_ms, old_slot_stretch))
-                    )
+            if popped_subs and new_slot_obj is not None and new_slot_obj.num_slots > 0:
+                kept_c_ids, kept_c_etas, extra_sp = filter_restretch_sub_slots(
+                    world_bundle.objects,
+                    new_slot_obj,
+                    popped_subs,
+                    popped_sub_etas,
+                    old_slot_stretch,
+                    now_ms,
+                    outer_stretch=stretch,
+                    new_outer_stretch=1.0,
+                )
+                spilled_drops.append((new_oid, spill_eta, kept_c_ids, kept_c_etas))
+                spilled_drops.extend((o, e, (), ()) for o, e in extra_sp)
+            else:
+                spilled_drops.append((new_oid, spill_eta, (), ()))
+                for s_idx, s_oid in enumerate(popped_subs):
+                    if s_oid > 0:
+                        s_eta = popped_sub_etas[s_idx] if s_idx < len(popped_sub_etas) else 0
+                        spilled_drops.append(
+                            (
+                                s_oid,
+                                unstretch_eta_on_remove(s_eta, now_ms, stretch * old_slot_stretch),
+                                (),
+                                (),
+                            )
+                        )
             timing_wheel.cancel_all_slots(x, y)
             norm_ids_tmp, norm_etas_tmp = normalize_sub_tuples(new_sub_ids, new_sub_etas)
             schedule_tile_slot_timers(
@@ -260,8 +271,9 @@ def process_contained_slot_decay(
                         old_sub_etas,
                         old_slot_stretch,
                         now_ms,
+                        outer_stretch=stretch,
                     )
-                    spilled_sub_items.extend(spilled_s)
+                    spilled_drops.extend((o, e, (), ()) for o, e in spilled_s)
                     new_sub_ids[slot_idx] = kept_s_ids
                     while len(new_sub_etas) <= slot_idx:
                         new_sub_etas.append(())
@@ -285,17 +297,12 @@ def process_contained_slot_decay(
     grid.set_tile(
         x,
         y,
-        TileState(
-            object_id=cur.object_id,
+        msgspec.structs.replace(
+            cur,
             contained_ids=tuple(new_ids),
-            metadata_id=cur.metadata_id,
-            decay_eta_ms=cur.decay_eta_ms,
-            decay_time_stretch=cur.decay_time_stretch,
             contained_decay_etas_ms=tuple(new_etas),
-            floor_id=cur.floor_id,
             contained_sub_ids=final_sub_ids,
             contained_sub_etas_ms=final_sub_etas,
-            floor_decay_eta_ms=cur.floor_decay_eta_ms,
         ),
     )
     c_coord, _ = world_to_chunk(x, y)
@@ -311,7 +318,7 @@ def process_contained_slot_decay(
         )
     )
     decay_events.append(AuditEventDelta("slot_decay", now_ms, 0, x, y, new_oid))
-    for sp_oid, sp_eta in spilled_sub_items:
+    for sp_oid, sp_eta, sp_c_ids, sp_c_etas in spilled_drops:
         drop_item_to_world(
             grid=grid,
             timing_wheel=timing_wheel,
@@ -321,6 +328,8 @@ def process_contained_slot_decay(
             cy=y,
             oid=sp_oid,
             eta_ms=sp_eta,
+            contained_ids=sp_c_ids,
+            contained_etas_ms=sp_c_etas,
             ensure_chunk_fn=ensure_chunk_fn,
             world_objects=world_bundle.objects,
             now_ms=now_ms,
@@ -382,25 +391,19 @@ def process_contained_sub_slot_decay(
         grid.set_tile(
             x,
             y,
-            TileState(
-                object_id=cur.object_id,
-                contained_ids=cur.contained_ids,
-                metadata_id=cur.metadata_id,
-                decay_eta_ms=cur.decay_eta_ms,
-                decay_time_stretch=cur.decay_time_stretch,
-                contained_decay_etas_ms=cur.contained_decay_etas_ms,
-                floor_id=cur.floor_id,
-                contained_sub_ids=final_sub_ids,
-                contained_sub_etas_ms=final_sub_etas,
-                floor_decay_eta_ms=cur.floor_decay_eta_ms,
+            msgspec.structs.replace(
+                cur, contained_sub_ids=final_sub_ids, contained_sub_etas_ms=final_sub_etas
             ),
         )
         return
 
     new_oid = _resolve_decay_target(rule, expected_oid, world_bundle, rng)
 
+    outer_cont_obj = world_bundle.objects.get(cur.object_id)
+    parent_stretch = outer_cont_obj.slot_time_stretch if outer_cont_obj is not None else 1.0
     inner_cont_obj = world_bundle.objects.get(cur.contained_ids[parent_idx])
-    stretch = inner_cont_obj.slot_time_stretch if inner_cont_obj is not None else 1.0
+    inner_stretch = inner_cont_obj.slot_time_stretch if inner_cont_obj is not None else 1.0
+    stretch = parent_stretch * inner_stretch
     spilled_sub_items: list[tuple[int, int]] = []
     next_rule = lookup_auto_decay(transition_index, new_oid) if new_oid > 0 else None
     eject_sub = (
@@ -451,17 +454,8 @@ def process_contained_sub_slot_decay(
     grid.set_tile(
         x,
         y,
-        TileState(
-            object_id=cur.object_id,
-            contained_ids=cur.contained_ids,
-            metadata_id=cur.metadata_id,
-            decay_eta_ms=cur.decay_eta_ms,
-            decay_time_stretch=cur.decay_time_stretch,
-            contained_decay_etas_ms=cur.contained_decay_etas_ms,
-            floor_id=cur.floor_id,
-            contained_sub_ids=final_sub_ids,
-            contained_sub_etas_ms=final_sub_etas,
-            floor_decay_eta_ms=cur.floor_decay_eta_ms,
+        msgspec.structs.replace(
+            cur, contained_sub_ids=final_sub_ids, contained_sub_etas_ms=final_sub_etas
         ),
     )
     c_coord, _ = world_to_chunk(x, y)

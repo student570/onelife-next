@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import msgspec
@@ -13,7 +14,8 @@ from onelife_schema.assets import I18nBundle, ObjectDef, ObjectSlot, ObjectTags
 from onelife_schema.inheritance import resolve_all_client_objects, resolve_client_object
 from onelife_schema.loaders import decode_client_catalog
 
-DATA_DIR = Path(__file__).resolve().parents[3] / "OneLifeData7"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DATA_DIR = Path(os.environ.get("ONELIFE_DATA7_DIR") or (REPO_ROOT / "OneLifeData7"))
 
 
 def _make_container_obj(

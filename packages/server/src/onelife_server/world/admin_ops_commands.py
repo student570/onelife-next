@@ -436,20 +436,40 @@ def handle_moderation_command(
             send_admin_reply(actor, False, f"Account not found: {target_query}", per_session)
             return False, kicked_sids
         dirty = False
+        rec_email_low = rec.email.strip().lower()
+        rec_soul_low = rec.soul_id.strip().lower() if rec.soul_id else ""
+        matched_targets: list[PlayerEntity] = []
+        seen_eids: set[int] = set()
         if target is not None:
-            if target.session_id > 0:
-                ban_notice = ChatEvent(
-                    speaker_entity_id=0,
-                    speaker_name="SYSTEM",
-                    text="你的账号已被管理员封禁，即将断开连接",
-                    is_system=True,
-                )
-                per_session.setdefault(target.session_id, []).append(
-                    msgspec.msgpack.encode(ban_notice)
-                )
-                kicked_sids.append(target.session_id)
-            elif kicked_eids_out is not None:
-                kicked_eids_out.append(target.entity_id)
+            matched_targets.append(target)
+            seen_eids.add(target.entity_id)
+        for ent in entities.all_entities():
+            if ent.entity_id in seen_eids:
+                continue
+            email_hit = bool(rec_email_low) and ent.account_email.strip().lower() == rec_email_low
+            soul_hit = (
+                bool(rec_soul_low)
+                and bool(ent.soul_id)
+                and ent.soul_id.strip().lower() == rec_soul_low
+            )
+            if email_hit or soul_hit:
+                matched_targets.append(ent)
+                seen_eids.add(ent.entity_id)
+        ban_notice_bytes = msgspec.msgpack.encode(
+            ChatEvent(
+                speaker_entity_id=0,
+                speaker_name="SYSTEM",
+                text="你的账号已被管理员封禁，即将断开连接",
+                is_system=True,
+            )
+        )
+        for matched in matched_targets:
+            if matched.session_id > 0:
+                per_session.setdefault(matched.session_id, []).append(ban_notice_bytes)
+                if matched.session_id not in kicked_sids:
+                    kicked_sids.append(matched.session_id)
+            elif kicked_eids_out is not None and matched.entity_id not in kicked_eids_out:
+                kicked_eids_out.append(matched.entity_id)
             dirty = True
         send_admin_reply(actor, True, f"Banned {ban_key}", per_session)
         return dirty, kicked_sids
@@ -464,15 +484,13 @@ def handle_moderation_command(
         send_admin_reply(actor, False, f"Account not found: {target_query}", per_session)
         return False, kicked_sids
     if existing_rec.status != "banned":
-        send_admin_reply(
-            actor, False, f"Account is not banned (status={existing_rec.status})", per_session
-        )
+        msg = f"Account is not banned (status={existing_rec.status})"
+        send_admin_reply(actor, False, msg, per_session)
         return False, kicked_sids
     rec = account_store.set_status(existing_rec.email, "active")
-    if rec is not None:
-        send_admin_reply(actor, True, f"Unbanned {target_query}", per_session)
-    else:
-        send_admin_reply(actor, False, f"Account not found: {target_query}", per_session)
+    ok = rec is not None
+    msg = f"Unbanned {target_query}" if ok else f"Account not found: {target_query}"
+    send_admin_reply(actor, ok, msg, per_session)
     return False, kicked_sids
 
 

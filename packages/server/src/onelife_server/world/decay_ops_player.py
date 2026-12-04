@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from onelife_schema import ServerWorldBundle, TileDelta
 
 from onelife_server.core.containers import (
-    can_mount_object,
     compute_effective_speed_mult,
     transform_container_contents_with_subs,
 )
@@ -21,8 +21,11 @@ from onelife_server.core.transition_engine import (
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
 from onelife_server.world.decay_ops_drop import drop_item_to_world, normalize_sub_tuples
 from onelife_server.world.decay_ops_player_slots import decay_slot_sequence
-from onelife_server.world.entities import EntityTable
+from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.timing_wheel import DecayTimingWheel, compute_decay_duration_ms
+
+if TYPE_CHECKING:
+    from onelife_server.world.property_ops_manager import PropertyManager
 
 
 def process_player_item_decays(
@@ -38,10 +41,65 @@ def process_player_item_decays(
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     decay_events: list[AuditEventDelta],
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+    property_manager: PropertyManager | None = None,
 ) -> bool:
     """Process due auto-decays on player held objects, clothing, and mounted objects."""
     entity_dirty = False
+
+    def _make_tile_filter(actor: PlayerEntity) -> Callable[[int, int], bool] | None:
+        active_pm = property_manager
+        if active_pm is None or active_pm.claim_count() == 0:
+            return None
+
+        def _allowed(tx: int, ty: int) -> bool:
+            rec, _ = active_pm.get_effective_protection(
+                tx, ty, grid, world_bundle.objects, now_ms=now_ms
+            )
+            return rec is None or active_pm.is_authorized(
+                rec, actor, now_ms=now_ms, entities=entities
+            )
+
+        return _allowed
+
+    def _drop(
+        actor: PlayerEntity,
+        tile_filter: Callable[[int, int], bool] | None,
+        oid: int,
+        eta_ms: int,
+        *,
+        contained_ids: tuple[int, ...] = (),
+        contained_etas_ms: tuple[int, ...] = (),
+        contained_sub_ids: tuple[tuple[int, ...], ...] = (),
+        contained_sub_etas_ms: tuple[tuple[int, ...], ...] = (),
+        metadata_id: int = 0,
+        decay_time_stretch: float = 1.0,
+    ) -> None:
+        drop_item_to_world(
+            grid=grid,
+            timing_wheel=timing_wheel,
+            transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
+            cx=actor.x,
+            cy=actor.y,
+            oid=oid,
+            eta_ms=eta_ms,
+            contained_ids=contained_ids,
+            contained_etas_ms=contained_etas_ms,
+            contained_sub_ids=contained_sub_ids,
+            contained_sub_etas_ms=contained_sub_etas_ms,
+            metadata_id=metadata_id,
+            decay_time_stretch=decay_time_stretch,
+            ensure_chunk_fn=ensure_chunk_fn,
+            world_objects=world_bundle.objects,
+            now_ms=now_ms,
+            changed_tiles_by_chunk=changed_tiles_by_chunk,
+            fallback_to_center=True,
+            tile_filter=tile_filter,
+            require_reachable=tile_filter is not None,
+        )
+
     for ent in entities.all_entities():
+        tile_filter = _make_tile_filter(ent)
         if ent.held_object_id > 0:
             if ent.held_decay_eta_ms > 0 and ent.held_decay_eta_ms <= now_ms:
                 rule = lookup_auto_decay(transition_index, ent.held_object_id)
@@ -76,11 +134,14 @@ def process_player_item_decays(
                     kept_h_sub_ids, kept_h_sub_etas = normalize_sub_tuples(
                         raw_h_sub_ids, raw_h_sub_etas
                     )
+                    next_stretch = ent.held_decay_time_stretch if new_held > 0 else 1.0
                     next_eta = 0
                     if new_held > 0:
                         next_rule = lookup_auto_decay(transition_index, new_held)
                         if next_rule is not None:
-                            dur = compute_decay_duration_ms(next_rule, epoch_seconds=epoch_seconds)
+                            dur = compute_decay_duration_ms(
+                                next_rule, epoch_seconds=epoch_seconds, time_stretch=next_stretch
+                            )
                             if dur > 0:
                                 next_eta = now_ms + dur
                     new_held_obj = world_bundle.objects.get(new_held) if new_held > 0 else None
@@ -88,26 +149,17 @@ def process_player_item_decays(
                         new_held_obj.permanent or new_held_obj.floor or new_held_obj.blocks_walking
                     )
                     if unholdable:
-                        drop_item_to_world(
-                            grid=grid,
-                            timing_wheel=timing_wheel,
-                            transition_index=transition_index,
-                            epoch_seconds=epoch_seconds,
-                            cx=ent.x,
-                            cy=ent.y,
-                            oid=new_held,
-                            eta_ms=next_eta,
+                        _drop(
+                            ent,
+                            tile_filter,
+                            new_held,
+                            next_eta,
                             contained_ids=kept_ids,
                             contained_etas_ms=kept_etas,
                             contained_sub_ids=kept_h_sub_ids,
                             contained_sub_etas_ms=kept_h_sub_etas,
                             metadata_id=ent.held_metadata_id,
-                            decay_time_stretch=1.0,
-                            ensure_chunk_fn=ensure_chunk_fn,
-                            world_objects=world_bundle.objects,
-                            now_ms=now_ms,
-                            changed_tiles_by_chunk=changed_tiles_by_chunk,
-                            fallback_to_center=True,
+                            decay_time_stretch=next_stretch,
                         )
                         ent.held_object_id = 0
                         ent.held_contained_ids = ent.held_contained_etas_ms = ()
@@ -121,7 +173,7 @@ def process_player_item_decays(
                         ent.held_contained_sub_ids = kept_h_sub_ids
                         ent.held_contained_sub_etas_ms = kept_h_sub_etas
                         ent.held_decay_eta_ms = next_eta
-                        ent.held_decay_time_stretch = 1.0
+                        ent.held_decay_time_stretch = next_stretch
                         if new_held == 0:
                             ent.held_metadata_id = 0
                     ent.speed_mult = compute_effective_speed_mult(
@@ -135,27 +187,19 @@ def process_player_item_decays(
                         AuditEventDelta("held_decay", now_ms, ent.entity_id, ent.x, ent.y, new_held)
                     )
                     for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in overflow:
-                        drop_item_to_world(
-                            grid=grid,
-                            timing_wheel=timing_wheel,
-                            transition_index=transition_index,
-                            epoch_seconds=epoch_seconds,
-                            cx=ent.x,
-                            cy=ent.y,
-                            oid=ov_oid,
-                            eta_ms=ov_eta,
+                        _drop(
+                            ent,
+                            tile_filter,
+                            ov_oid,
+                            ov_eta,
                             contained_ids=ov_sub_ids,
                             contained_etas_ms=ov_sub_etas,
-                            ensure_chunk_fn=ensure_chunk_fn,
-                            world_objects=world_bundle.objects,
-                            now_ms=now_ms,
-                            changed_tiles_by_chunk=changed_tiles_by_chunk,
                         )
                 else:
                     ent.held_decay_eta_ms = 0
 
             if ent.held_object_id > 0 and ent.held_contained_ids:
-                held_spilled: list[tuple[int, int]] = []
+                held_spilled: list[tuple[int, int, tuple[int, ...], tuple[int, ...]]] = []
                 changed, n_ids, n_etas, n_sub_ids, n_sub_etas = decay_slot_sequence(
                     container_oid=ent.held_object_id,
                     contained_ids=ent.held_contained_ids,
@@ -167,7 +211,7 @@ def process_player_item_decays(
                     epoch_seconds=epoch_seconds,
                     now_ms=now_ms,
                     rng=rng,
-                    spilled_out=held_spilled,
+                    spilled_with_subs=held_spilled,
                 )
                 if changed:
                     ent.held_contained_ids = n_ids
@@ -175,20 +219,14 @@ def process_player_item_decays(
                     ent.held_contained_sub_ids = n_sub_ids
                     ent.held_contained_sub_etas_ms = n_sub_etas
                     entity_dirty = True
-                for sp_oid, sp_eta in held_spilled:
-                    drop_item_to_world(
-                        grid=grid,
-                        timing_wheel=timing_wheel,
-                        transition_index=transition_index,
-                        epoch_seconds=epoch_seconds,
-                        cx=ent.x,
-                        cy=ent.y,
-                        oid=sp_oid,
-                        eta_ms=sp_eta,
-                        ensure_chunk_fn=ensure_chunk_fn,
-                        world_objects=world_bundle.objects,
-                        now_ms=now_ms,
-                        changed_tiles_by_chunk=changed_tiles_by_chunk,
+                for sp_oid, sp_eta, sp_c_ids, sp_c_etas in held_spilled:
+                    _drop(
+                        ent,
+                        tile_filter,
+                        sp_oid,
+                        sp_eta,
+                        contained_ids=sp_c_ids,
+                        contained_etas_ms=sp_c_etas,
                     )
 
         # Worn clothing decay timers (and contained items inside worn backpacks/aprons/shorts)
@@ -260,38 +298,22 @@ def process_player_item_decays(
                         ent.clothing_decay_etas_ms.pop(slot_key, None)
                         cc_map.pop(slot_key, None)
                         cc_etas_map.pop(slot_key, None)
-                        drop_item_to_world(
-                            grid=grid,
-                            timing_wheel=timing_wheel,
-                            transition_index=transition_index,
-                            epoch_seconds=epoch_seconds,
-                            cx=ent.x,
-                            cy=ent.y,
-                            oid=new_worn,
-                            eta_ms=next_w_eta,
+                        _drop(
+                            ent,
+                            tile_filter,
+                            new_worn,
+                            next_w_eta,
                             contained_ids=kept_w_ids,
                             contained_etas_ms=kept_w_etas,
-                            ensure_chunk_fn=ensure_chunk_fn,
-                            world_objects=world_bundle.objects,
-                            now_ms=now_ms,
-                            changed_tiles_by_chunk=changed_tiles_by_chunk,
                         )
                 for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in w_overflow:
-                    drop_item_to_world(
-                        grid=grid,
-                        timing_wheel=timing_wheel,
-                        transition_index=transition_index,
-                        epoch_seconds=epoch_seconds,
-                        cx=ent.x,
-                        cy=ent.y,
-                        oid=ov_oid,
-                        eta_ms=ov_eta,
+                    _drop(
+                        ent,
+                        tile_filter,
+                        ov_oid,
+                        ov_eta,
                         contained_ids=ov_sub_ids,
                         contained_etas_ms=ov_sub_etas,
-                        ensure_chunk_fn=ensure_chunk_fn,
-                        world_objects=world_bundle.objects,
-                        now_ms=now_ms,
-                        changed_tiles_by_chunk=changed_tiles_by_chunk,
                     )
                 decay_events.append(
                     AuditEventDelta("clothing_decay", now_ms, ent.entity_id, ent.x, ent.y, new_worn)
@@ -311,7 +333,7 @@ def process_player_item_decays(
                 if worn_oid <= 0 or not slot_c_ids:
                     continue
                 slot_c_etas = tuple(cc_etas_map.get(slot_key, ()))
-                worn_spilled: list[tuple[int, int]] = []
+                worn_spilled: list[tuple[int, int, tuple[int, ...], tuple[int, ...]]] = []
                 changed, n_ids, n_etas, _, _ = decay_slot_sequence(
                     container_oid=worn_oid,
                     contained_ids=tuple(slot_c_ids),
@@ -321,7 +343,7 @@ def process_player_item_decays(
                     epoch_seconds=epoch_seconds,
                     now_ms=now_ms,
                     rng=rng,
-                    spilled_out=worn_spilled,
+                    spilled_with_subs=worn_spilled,
                 )
                 if changed:
                     if n_ids:
@@ -331,20 +353,14 @@ def process_player_item_decays(
                         cc_map.pop(slot_key, None)
                         cc_etas_map.pop(slot_key, None)
                     entity_dirty = True
-                for sp_oid, sp_eta in worn_spilled:
-                    drop_item_to_world(
-                        grid=grid,
-                        timing_wheel=timing_wheel,
-                        transition_index=transition_index,
-                        epoch_seconds=epoch_seconds,
-                        cx=ent.x,
-                        cy=ent.y,
-                        oid=sp_oid,
-                        eta_ms=sp_eta,
-                        ensure_chunk_fn=ensure_chunk_fn,
-                        world_objects=world_bundle.objects,
-                        now_ms=now_ms,
-                        changed_tiles_by_chunk=changed_tiles_by_chunk,
+                for sp_oid, sp_eta, sp_c_ids, sp_c_etas in worn_spilled:
+                    _drop(
+                        ent,
+                        tile_filter,
+                        sp_oid,
+                        sp_eta,
+                        contained_ids=sp_c_ids,
+                        contained_etas_ms=sp_c_etas,
                     )
 
         if ent.mounted_object_id > 0 and 0 < ent.mounted_decay_eta_ms <= now_ms:
@@ -380,15 +396,21 @@ def process_player_item_decays(
                 kept_m_sub_ids, kept_m_sub_etas = normalize_sub_tuples(
                     raw_m_sub_ids, raw_m_sub_etas
                 )
+                next_m_stretch = ent.mounted_decay_time_stretch if new_mount > 0 else 1.0
                 next_m_eta = 0
                 if new_mount > 0:
                     nm_rule = lookup_auto_decay(transition_index, new_mount)
                     if nm_rule is not None:
-                        mdur = compute_decay_duration_ms(nm_rule, epoch_seconds=epoch_seconds)
+                        mdur = compute_decay_duration_ms(
+                            nm_rule, epoch_seconds=epoch_seconds, time_stretch=next_m_stretch
+                        )
                         if mdur > 0:
                             next_m_eta = now_ms + mdur
                 nm_obj = world_bundle.objects.get(new_mount) if new_mount > 0 else None
-                still_rideable = new_mount > 0 and (nm_obj is None or can_mount_object(nm_obj))
+                still_rideable = new_mount > 0 and (
+                    nm_obj is None
+                    or (nm_obj.rideable and (nm_obj.speed_mult > 0.0 or next_m_eta > 0))
+                )
                 if still_rideable:
                     ent.mounted_object_id = new_mount
                     ent.mounted_contained_ids = kept_m_ids
@@ -396,28 +418,20 @@ def process_player_item_decays(
                     ent.mounted_contained_sub_ids = kept_m_sub_ids
                     ent.mounted_contained_sub_etas_ms = kept_m_sub_etas
                     ent.mounted_decay_eta_ms = next_m_eta
-                    ent.mounted_decay_time_stretch = 1.0
+                    ent.mounted_decay_time_stretch = next_m_stretch
                 else:
                     if new_mount > 0:
-                        drop_item_to_world(
-                            grid=grid,
-                            timing_wheel=timing_wheel,
-                            transition_index=transition_index,
-                            epoch_seconds=epoch_seconds,
-                            cx=ent.x,
-                            cy=ent.y,
-                            oid=new_mount,
-                            eta_ms=next_m_eta,
+                        _drop(
+                            ent,
+                            tile_filter,
+                            new_mount,
+                            next_m_eta,
                             contained_ids=kept_m_ids,
                             contained_etas_ms=kept_m_etas,
                             contained_sub_ids=kept_m_sub_ids,
                             contained_sub_etas_ms=kept_m_sub_etas,
                             metadata_id=ent.mounted_metadata_id,
-                            decay_time_stretch=1.0,
-                            ensure_chunk_fn=ensure_chunk_fn,
-                            world_objects=world_bundle.objects,
-                            now_ms=now_ms,
-                            changed_tiles_by_chunk=changed_tiles_by_chunk,
+                            decay_time_stretch=next_m_stretch,
                         )
                     ent.mounted_object_id = 0
                     ent.mounted_contained_ids = ()
@@ -438,27 +452,19 @@ def process_player_item_decays(
                     AuditEventDelta("mount_decay", now_ms, ent.entity_id, ent.x, ent.y, new_mount)
                 )
                 for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in m_overflow:
-                    drop_item_to_world(
-                        grid=grid,
-                        timing_wheel=timing_wheel,
-                        transition_index=transition_index,
-                        epoch_seconds=epoch_seconds,
-                        cx=ent.x,
-                        cy=ent.y,
-                        oid=ov_oid,
-                        eta_ms=ov_eta,
+                    _drop(
+                        ent,
+                        tile_filter,
+                        ov_oid,
+                        ov_eta,
                         contained_ids=ov_sub_ids,
                         contained_etas_ms=ov_sub_etas,
-                        ensure_chunk_fn=ensure_chunk_fn,
-                        world_objects=world_bundle.objects,
-                        now_ms=now_ms,
-                        changed_tiles_by_chunk=changed_tiles_by_chunk,
                     )
             else:
                 ent.mounted_decay_eta_ms = 0
 
         if ent.mounted_object_id > 0 and ent.mounted_contained_ids:
-            mount_spilled: list[tuple[int, int]] = []
+            mount_spilled: list[tuple[int, int, tuple[int, ...], tuple[int, ...]]] = []
             changed, m_ids, m_etas, m_sub_ids, m_sub_etas = decay_slot_sequence(
                 container_oid=ent.mounted_object_id,
                 contained_ids=ent.mounted_contained_ids,
@@ -470,7 +476,7 @@ def process_player_item_decays(
                 epoch_seconds=epoch_seconds,
                 now_ms=now_ms,
                 rng=rng,
-                spilled_out=mount_spilled,
+                spilled_with_subs=mount_spilled,
             )
             if changed:
                 ent.mounted_contained_ids = m_ids
@@ -478,20 +484,14 @@ def process_player_item_decays(
                 ent.mounted_contained_sub_ids = m_sub_ids
                 ent.mounted_contained_sub_etas_ms = m_sub_etas
                 entity_dirty = True
-            for sp_oid, sp_eta in mount_spilled:
-                drop_item_to_world(
-                    grid=grid,
-                    timing_wheel=timing_wheel,
-                    transition_index=transition_index,
-                    epoch_seconds=epoch_seconds,
-                    cx=ent.x,
-                    cy=ent.y,
-                    oid=sp_oid,
-                    eta_ms=sp_eta,
-                    ensure_chunk_fn=ensure_chunk_fn,
-                    world_objects=world_bundle.objects,
-                    now_ms=now_ms,
-                    changed_tiles_by_chunk=changed_tiles_by_chunk,
+            for sp_oid, sp_eta, sp_c_ids, sp_c_etas in mount_spilled:
+                _drop(
+                    ent,
+                    tile_filter,
+                    sp_oid,
+                    sp_eta,
+                    contained_ids=sp_c_ids,
+                    contained_etas_ms=sp_c_etas,
                 )
 
     return entity_dirty

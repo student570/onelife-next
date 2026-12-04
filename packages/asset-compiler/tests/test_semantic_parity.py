@@ -6,6 +6,7 @@ Every test references exact files/lines in ../OneLife/gameSource/ and real recor
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ from onelife_schema.assets import CategoryDef, ObjectDef, ObjectTags, Transition
 from PIL import Image
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DATA_DIR = REPO_ROOT / "OneLifeData7"
+DATA_DIR = Path(os.environ.get("ONELIFE_DATA7_DIR") or (REPO_ROOT / "OneLifeData7"))
 LANG_DIR = REPO_ROOT.parent / "OneLife" / "gameSource" / "languages"
 ALLOWLIST_PATH = REPO_ROOT / "packages" / "asset-compiler" / "quirks_allowlist.toml"
 

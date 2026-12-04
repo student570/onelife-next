@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from onelife_schema import PlayerMove, ServerObjectDef, ServerWorldBundle, TileAction
 
@@ -67,6 +67,8 @@ def evaluate_tick_commands(
     rng: random.Random | None = None,
     epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
     property_guard: PropertyAccessGuard | None = None,
+    var_serial_counters: dict[int, int] | None = None,
+    tile_biome_fn: Callable[[int, int], int | None] | None = None,
 ) -> StepDeltas:
     """Purely evaluate a tick batch of input commands into immutable StateDeltas."""
     ctx = StepContext(
@@ -79,6 +81,8 @@ def evaluate_tick_commands(
         sim_rng=rng if rng is not None else random.Random(0),  # noqa: S311
         epoch_seconds=epoch_seconds,
         property_guard=property_guard,
+        var_serial_counters=var_serial_counters,
+        tile_biome_fn=tile_biome_fn,
     )
 
     for cmd_seq, cmd in enumerate(commands):
@@ -131,7 +135,11 @@ def evaluate_tick_commands(
                 p.x, p.y, msg.x, msg.y, ctx.local_tiles, world_objects
             ):
                 continue
-        if property_guard is not None and msg.action in _GUARDED_TILE_ACTIONS:
+        if (
+            property_guard is not None
+            and msg.action in _GUARDED_TILE_ACTIONS
+            and not (msg.action == "drop" and p.held_player_id > 0 and (msg.x, msg.y) == (p.x, p.y))
+        ):
             deny_hint = property_guard.check_tile_action(
                 p.entity_id, msg.action, msg.x, msg.y, ctx.local_tiles
             )

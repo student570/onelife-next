@@ -14,11 +14,13 @@ const MIN_TARGET_FPS: int = 30
 const MAX_TARGET_FPS: int = 240
 const SOFTWARE_RENDERER_MAX_FPS: int = 60
 const DEFAULT_TARGET_FPS: int = 60
-const HEAL_ITEM_IDS: PackedInt32Array = [192, 1126, 1378, 1389]
-const HEAL_ITEM_KEYWORDS: PackedStringArray = [
-	"bandage", "sterile", "sterile wool pad", "无菌羊毛垫", "salve", "poultice", "sanitary pad", "gauze pad", "绷带", "药膏"
+const HEAL_ITEM_IDS: PackedInt32Array = [
+	192, 1126, 1373, 1374, 1378, 1386, 1389, 3068, 3605, 5860, 5861, 5862, 5863
 ]
-const HEAL_ITEM_EXCLUDED_KEYWORDS: PackedStringArray = ["dirty", "bloody"]
+const HEAL_ITEM_KEYWORDS: PackedStringArray = [
+	"bandage", "sterile", "sterile wool pad", "无菌羊毛垫", "salve", "poultice", "sanitary pad", "gauze pad", "antivenom", "绷带", "药膏"
+]
+const HEAL_ITEM_EXCLUDED_KEYWORDS: PackedStringArray = ["dirty", "bloody", "sealed"]
 const NON_RIDEABLE_TEST_IDS: PackedInt32Array = [4735, 4960, 4963]
 const ADMIN_SLASH_CMDS: PackedStringArray = [
 	"/who", "/pos", "/tp", "/summon", "/spawn", "/age", "/say", "/kick", "/ban", "/unban", "/vog", "/heal", "/give"
@@ -64,6 +66,7 @@ var _has_prev_stats: bool = false
 var _prev_food: int = 0
 var _prev_last_ate_id: int = 0
 var _pending_eat_oid: int = 0
+var _survival_alerts: SurvivalAlertController = SurvivalAlertController.new()
 
 static func _compute_target_fps(refresh_hz: float, adapter_name: String) -> int:
 	var base_fps: int = roundi(refresh_hz) if refresh_hz > 0.0 else DEFAULT_TARGET_FPS
@@ -294,7 +297,7 @@ func _on_admin_resp(msg: Dictionary) -> void:
 	MainBootstrap.on_admin_resp(self, msg)
 
 func _on_vog_state(msg: Dictionary) -> void:
-	_vog_active = bool(msg.get("enabled", false))
+	_vog_active = HudStatsBinder.safe_bool(msg, "enabled", false)
 	_clear_click_path()
 	if is_instance_valid(hud):
 		hud.set_vog_state(msg)
@@ -324,7 +327,7 @@ func _on_protocol_error(err: String) -> void:
 		hud.set_status("协议错误: " + err)
 
 func _on_pong_received(msg: Dictionary) -> void:
-	var sent_ms: int = int(msg.get("client_ts_ms", 0))
+	var sent_ms: int = HudStatsBinder.safe_int(msg, "client_ts_ms", 0)
 	if sent_ms > 0 and is_instance_valid(hud):
 		hud.set_ping_ms(maxi(0, Time.get_ticks_msec() - sent_ms))
 

@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import msgspec
-from onelife_schema import ServerObjectDef, ServerWorldBundle, TileAction
+from onelife_schema import TileAction
 
+from onelife_server.core._r5_helpers import (
+    check_biome_requirement,
+    extract_use_actor_state,
+    resolve_use_actor_decay_eta,
+)
+from onelife_server.core.container_worn_transitions import (
+    evaluate_use_for_actor,
+    try_self_tile_worn_use,
+)
 from onelife_server.core.containers import (
     can_mount_object,
     compute_effective_speed_mult,
@@ -18,7 +27,6 @@ from onelife_server.core.step_combat_actions import (
 from onelife_server.core.step_helpers import (
     absorb_overflow_into_container_with_subs,
     auto_decay_eta,
-    is_single_or_last_use,
     normalize_sub_contents,
     resolve_cross_end_metadata,
     would_trap_player,
@@ -33,62 +41,14 @@ from onelife_server.core.step_types import (
     TileChangedDelta,
     TileSnapshot,
 )
-from onelife_server.core.transition_engine import (
-    TransitionIndex,
-    TransitionOutcome,
-    evaluate_transition,
-    lookup_auto_decay,
+from onelife_server.core.step_use_extras import (
+    apply_hungry_work_cost,
+    check_hungry_work_cost,
+    is_animal_target,
+    maybe_append_bare_hand_animal_hint,
+    should_reject_container_shrink,
+    try_use_on_contained,
 )
-
-
-def _evaluate_use_for_actor(
-    ctx: StepContext,
-    transition_index: TransitionIndex,
-    world_bundle: ServerWorldBundle,
-    p: PlayerSnapshot,
-    actor_id: int,
-    actor_obj: ServerObjectDef | None,
-    cur_obj: int,
-    target_obj: ServerObjectDef | None,
-    tile: TileSnapshot,
-) -> tuple[TransitionOutcome, bool]:
-    """Evaluate `use` transition for a specific actor (held or mounted) against tile/floor."""
-    if cur_obj == 0 and tile.floor_id > 0:
-        floor_obj = ctx.world_objects.get(tile.floor_id)
-        outcome = evaluate_transition(
-            transition_index,
-            world_bundle,
-            actor_id=actor_id,
-            target_id=tile.floor_id,
-            rng=ctx.sim_rng,
-            player_age=p.age,
-            last_use_actor=is_single_or_last_use(actor_obj),
-            last_use_target=is_single_or_last_use(floor_obj),
-        )
-        if outcome.matched:
-            return outcome, True
-        outcome = evaluate_transition(
-            transition_index,
-            world_bundle,
-            actor_id=actor_id,
-            target_id=0,
-            rng=ctx.sim_rng,
-            player_age=p.age,
-            last_use_actor=False,
-            last_use_target=False,
-        )
-        return outcome, False
-    outcome = evaluate_transition(
-        transition_index,
-        world_bundle,
-        actor_id=actor_id,
-        target_id=cur_obj,
-        rng=ctx.sim_rng,
-        player_age=p.age,
-        last_use_actor=False if cur_obj == 0 else is_single_or_last_use(actor_obj),
-        last_use_target=False if cur_obj == 0 else is_single_or_last_use(target_obj),
-    )
-    return outcome, False
 
 
 def handle_use(
@@ -109,11 +69,30 @@ def handle_use(
 
     if try_pvp_attack(ctx, p, msg, actor_obj, cheb_dist):
         return
+    if try_self_tile_worn_use(
+        p=p,
+        msg_x=msg.x,
+        msg_y=msg.y,
+        cur_obj=cur_obj,
+        world_objects=ctx.world_objects,
+        now_ms=ctx.now_ms,
+        auto_decay_eta_fn=lambda oid: auto_decay_eta(
+            oid, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds
+        ),
+        local_players=ctx.local_players,
+        held_changes=ctx.held_changes,
+        clothing_changes=ctx.clothing_changes,
+        audit_events=ctx.audit_events,
+        transition_index=ctx.transition_index,
+        world_bundle=ctx.world_bundle,
+        sim_rng=ctx.sim_rng,
+    ):
+        return
 
     transition_index = ctx.transition_index
     world_bundle = ctx.world_bundle
     used_mount_actor = False
-    outcome, used_floor_target = _evaluate_use_for_actor(
+    outcome, used_floor_target = evaluate_use_for_actor(
         ctx,
         transition_index,
         world_bundle,
@@ -126,7 +105,7 @@ def handle_use(
     )
     if not outcome.matched and p.held_object_id == 0 and p.mounted_object_id > 0:
         m_obj = ctx.world_objects.get(p.mounted_object_id)
-        m_out, m_floor = _evaluate_use_for_actor(
+        m_out, m_floor = evaluate_use_for_actor(
             ctx,
             transition_index,
             world_bundle,
@@ -141,30 +120,36 @@ def handle_use(
             outcome, used_floor_target, used_mount_actor = m_out, m_floor, True
 
     if not outcome.matched:
-        if (
-            p.held_object_id == 0
-            and target_obj is not None
-            and target_obj.permanent
-            and not used_floor_target
-        ):
-            auto_rule = lookup_auto_decay(ctx.transition_index, cur_obj)
-            is_animal = (auto_rule is not None and auto_rule.move != 0) or (
-                target_obj.deadly_distance > 0
-                and "+tool" not in target_obj.raw_description.lower()
-                and "tattoo needle" not in target_obj.base_name.lower()
-            )
-            if is_animal:
-                label = target_obj.base_name or "动物"
-                ctx.system_hints.append(
-                    (
-                        p.entity_id,
-                        f"无法空手猎杀 {label}，请手持弓箭、小刀或套索等工具进行互动",
-                    )
-                )
+        if not try_use_on_contained(ctx, p, msg, coord, tile, actor_obj, target_obj, cheb_dist):
+            maybe_append_bare_hand_animal_hint(ctx, p, cur_obj, target_obj, used_floor_target)
         return
 
+    eff_target_obj = ctx.world_objects.get(tile.floor_id) if used_floor_target else target_obj
+    target_use_dist = eff_target_obj.use_distance if eff_target_obj is not None else 0
+    side_access_dist = (
+        1 + max(0, eff_target_obj.left_blocking_radius, eff_target_obj.right_blocking_radius)
+        if (eff_target_obj is not None and eff_target_obj.side_access and p.y == msg.y)
+        else 0
+    )
+    if outcome.is_default_trans:
+        if cheb_dist > max(2, target_use_dist, side_access_dist):
+            return
+    else:
+        is_animal_use = not used_floor_target and (
+            is_animal_target(ctx.transition_index, cur_obj, target_obj) or outcome.move != 0
+        )
+        if not is_animal_use:
+            eff_actor_obj = (
+                ctx.world_objects.get(p.mounted_object_id) if used_mount_actor else actor_obj
+            )
+            actor_use_dist = eff_actor_obj.use_distance if eff_actor_obj is not None else 0
+            if cheb_dist > max(2, actor_use_dist, target_use_dist, side_access_dist):
+                return
+
     new_actor_obj = ctx.world_objects.get(outcome.new_actor) if outcome.new_actor > 0 else None
-    new_actor_is_mount = new_actor_obj is not None and can_mount_object(new_actor_obj)
+    new_actor_is_mount = new_actor_obj is not None and can_mount_object(
+        new_actor_obj, allow_permanent=True
+    )
     if new_actor_is_mount and not used_mount_actor and p.mounted_object_id > 0:
         ctx.system_hints.append((p.entity_id, "你已处于骑乘状态，请先下马或栓好当前坐骑"))
         return
@@ -203,6 +188,11 @@ def handle_use(
         ctx.system_hints.append((p.entity_id, "该建造物体会阻挡你或附近玩家，请先后退一格再操作"))
         return
 
+    biome_deny = check_biome_requirement(ctx, use_coord[0], use_coord[1], use_tile, new_t_obj)
+    if biome_deny is not None:
+        ctx.system_hints.append((p.entity_id, biome_deny))
+        return
+
     if used_floor_target:
         new_floor_id = outcome.new_target if (new_t_obj and new_t_obj.floor) else 0
         new_obj_id = 0 if (new_t_obj and new_t_obj.floor) else outcome.new_target
@@ -231,19 +221,31 @@ def handle_use(
         floor_decay_eta = 0
 
     src_actor_id = p.mounted_object_id if used_mount_actor else p.held_object_id
-    src_actor_c_ids = p.mounted_contained_ids if used_mount_actor else p.held_contained_ids
-    src_actor_c_etas = p.mounted_contained_etas_ms if used_mount_actor else p.held_contained_etas_ms
-    src_actor_sub_ids = (
-        p.mounted_contained_sub_ids if used_mount_actor else p.held_contained_sub_ids
-    )
-    src_actor_sub_etas = (
-        p.mounted_contained_sub_etas_ms if used_mount_actor else p.held_contained_sub_etas_ms
-    )
-    src_actor_meta = p.mounted_metadata_id if used_mount_actor else p.held_metadata_id
-    src_actor_eta = p.mounted_decay_eta_ms if used_mount_actor else p.held_decay_eta_ms
-    src_actor_stretch = (
-        p.mounted_decay_time_stretch if used_mount_actor else p.held_decay_time_stretch
-    )
+    eff_actor_pre = ctx.world_objects.get(src_actor_id) if src_actor_id > 0 else None
+    if should_reject_container_shrink(
+        use_tile=use_tile,
+        actor_obj=eff_actor_pre,
+        src_actor_id=src_actor_id,
+        new_actor_id=outcome.new_actor,
+        new_actor_obj=new_actor_obj,
+        new_obj_id=new_obj_id,
+        new_target_obj=new_t_obj,
+        used_floor_target=used_floor_target,
+    ):
+        ctx.system_hints.append((p.entity_id, "容器内仍有物品，请先取出后再进行该操作"))
+        return
+    hw_ok, hw_cost = check_hungry_work_cost(ctx, p, new_actor_obj, new_t_obj)
+    if not hw_ok:
+        return
+    (
+        src_actor_c_ids,
+        src_actor_c_etas,
+        src_actor_sub_ids,
+        src_actor_sub_etas,
+        src_actor_meta,
+        _,
+        src_actor_stretch,
+    ) = extract_use_actor_state(p, used_mount_actor)
 
     # Same-side container retention (preserving 2-level nested sub-containers)
     kept_t_ids, kept_t_etas, kept_t_sub_ids, kept_t_sub_etas, t_ov_entries = (
@@ -371,10 +373,8 @@ def handle_use(
     if new_t_obj is not None and new_t_obj.home_marker:
         ctx.home_changes.append(HomeChangedDelta(p.entity_id, use_coord[0], use_coord[1]))
 
-    new_actor_eta = (
-        src_actor_eta
-        if (outcome.new_actor == src_actor_id and outcome.new_actor > 0 and src_actor_eta > 0)
-        else auto_decay_eta(outcome.new_actor, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
+    new_actor_eta = resolve_use_actor_decay_eta(
+        ctx, p, use_tile, route_to_mount, used_mount_actor, old_t_src, new_obj_id, outcome.new_actor
     )
     new_actor_stretch = 1.0 if outcome.new_actor != src_actor_id else src_actor_stretch
 
@@ -483,6 +483,10 @@ def handle_use(
                     new_held_contained_sub_etas_ms=norm_h_sub_etas,
                 )
             )
+    if hw_cost > 0:
+        apply_hungry_work_cost(
+            ctx, p.entity_id, hw_cost, use_coord, outcome.new_target or outcome.new_actor
+        )
     ctx.audit_events.append(
         AuditEventDelta(
             "tile_use", ctx.now_ms, p.entity_id, use_coord[0], use_coord[1], outcome.new_target

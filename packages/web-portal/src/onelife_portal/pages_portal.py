@@ -104,7 +104,12 @@ PORTAL_HTML: str = f"""<!doctype html>
       document.getElementById('relMeta').textContent = '';
     }}
     async function api(p, opt) {{
-      const r = await fetch(BASE + p, opt);
+      let r;
+      try {{
+        r = await fetch(BASE + p, opt);
+      }} catch (_e) {{
+        return [0, {{error: '网络请求失败，请检查连接后重试'}}];
+      }}
       let data = {{}};
       try {{
         data = await r.json();
@@ -130,7 +135,7 @@ PORTAL_HTML: str = f"""<!doctype html>
       }}
       playerAuthed = false;
       bindBox.style.display = 'none';
-      document.getElementById('me').textContent = '未登录';
+      document.getElementById('me').textContent = s === 0 ? (d.error || '网络请求失败') : '未登录';
       return false;
     }}
     async function login() {{
@@ -360,14 +365,20 @@ ACTIVATE_HTML: str = f"""<!doctype html>
       }}
     }}
     async function activate() {{
-      const r = await fetch(BASE + '/api/activate', {{
-        method: 'POST', headers: {{'content-type': 'application/json'}},
-        body: JSON.stringify({{
-          token: document.getElementById('tok').value,
-          soulId: document.getElementById('soul').value,
-          key: document.getElementById('key').value
-        }})
-      }});
+      let r;
+      try {{
+        r = await fetch(BASE + '/api/activate', {{
+          method: 'POST', headers: {{'content-type': 'application/json'}},
+          body: JSON.stringify({{
+            token: document.getElementById('tok').value,
+            soulId: document.getElementById('soul').value,
+            key: document.getElementById('key').value
+          }})
+        }});
+      }} catch (_e) {{
+        document.getElementById('res').textContent = '网络请求失败，请检查连接后重试';
+        return;
+      }}
       let d = {{}};
       try {{
         d = await r.json();

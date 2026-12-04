@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 import msgspec
 from onelife_schema import ChatEvent, RoleLevel, ServerObjectDef, TileDelta
 
+from onelife_server.world._r5_writing_ops import write_held_metadata_impl
 from onelife_server.world.advanced_ops_hazards import (
     format_healed_notice,
     is_antivenom_item,
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from onelife_server.core.transition_engine import TransitionIndex
     from onelife_server.world.advanced_ops import AdvancedWorldState
     from onelife_server.world.property_ops import PropertyManager
+    from onelife_server.world.timing_wheel import DecayTimingWheel
 
 SUPPORTED_EMOTES: frozenset[str] = frozenset(
     {"happy", "sad", "mad", "ill", "joy", "shock", "love", "wink", "blush"}
@@ -40,6 +42,7 @@ EMOTE_ALIASES: dict[str, str] = {
 }
 EMOTE_DURATION_MS: int = 8_000
 ORDER_BROADCAST_RADIUS: int = 16
+LEAD_MAX_RADIUS: int = 16
 
 SLASH_CURSE_YOU_RE = re.compile(r"^/CURSE\s+YOU(?:\s+(.*))?$", re.IGNORECASE)
 SLASH_CURSE_SHORT_RE = re.compile(r"^/CURSE(?:\s+(.*))?$", re.IGNORECASE)
@@ -64,6 +67,7 @@ def handle_advanced_chat(
     property_manager: PropertyManager | None = None,
     transition_index: TransitionIndex | None = None,
     epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
+    timing_wheel: DecayTimingWheel | None = None,
 ) -> tuple[bool, bool, str | None]:
     """Handle Phase D chat/slash ops: CURSE/FORGIVE, /write, /read, /lead, /exile, /bandage, emotes.
 
@@ -207,6 +211,18 @@ def handle_advanced_chat(
             return True, False, "用法: /write <铭文内容>"
         if state.is_exiled_near_leader(actor, entities):
             return True, False, "你已被附近领袖流放，无法在此书写或修改铭文"
+        if actor.held_object_id > 0:
+            held_mid = write_held_metadata_impl(
+                state.save_metadata_text,
+                actor,
+                arg,
+                world_objects=world_objects,
+                transition_index=transition_index,
+                now_ms=now_ms,
+                epoch_seconds=epoch_seconds,
+            )
+            if held_mid > 0:
+                return True, True, f"已写入铭文 #{held_mid}: {arg[:32]}"
         prop_guard = (
             property_manager.build_step_guard(
                 entities=entities,
@@ -251,6 +267,10 @@ def handle_advanced_chat(
                 arg,
                 world_objects=world_objects,
                 changed_tiles_by_chunk=changed_tiles_by_chunk,
+                transition_index=transition_index,
+                timing_wheel=timing_wheel,
+                now_ms=now_ms,
+                epoch_seconds=epoch_seconds,
             )
             if mid > 0:
                 break
@@ -276,6 +296,10 @@ def handle_advanced_chat(
                 False,
                 f"铭文内容: {target_content}" if target_content else "目标格没有铭文",
             )
+        if actor.held_object_id > 0 and actor.held_metadata_id > 0:
+            held_content = state.metadata_texts.get(actor.held_metadata_id, "")
+            if held_content:
+                return True, False, f"铭文内容: {held_content}"
         read_coords = (
             (actor.x, actor.y),
             (actor.x, actor.y - 1),
@@ -295,6 +319,8 @@ def handle_advanced_chat(
         target = find_target_fn(actor, arg, entities)
         if not isinstance(target, PlayerEntity):
             return True, False, "未找到领袖目标"
+        if max(abs(target.x - actor.x), abs(target.y - actor.y)) > LEAD_MAX_RADIUS:
+            return True, False, f"距离过远，须在 {LEAD_MAX_RADIUS} 格内才能认主"
         ok, msg = state.set_leader(actor, target, entities=entities)
         return True, ok, msg
     if head in ("/unfol", "/unfollow"):

@@ -252,12 +252,13 @@ def pack_texture_atlases(
                     shelf_h = 0
 
                 if sprites[sid].multiplicative_blend:
-                    pad = max(1, padding // 2)
-                    x0 = max(0, cur_x - pad)
-                    y0 = max(0, cur_y - pad)
-                    x1 = min(page_size, cur_x + w + pad)
-                    y1 = min(page_size, cur_y + h + pad)
-                    cur_page.paste((255, 255, 255, 0), (x0, y0, x1, y1))
+                    pad = padding // 2
+                    if pad > 0:
+                        x0 = max(0, cur_x - pad)
+                        y0 = max(0, cur_y - pad)
+                        x1 = min(page_size, cur_x + w + pad)
+                        y1 = min(page_size, cur_y + h + pad)
+                        cur_page.paste((255, 255, 255, 0), (x0, y0, x1, y1))
 
                 im, _ = _load_sprite_image(
                     data_dir,

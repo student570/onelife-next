@@ -12,6 +12,27 @@ from collections.abc import Mapping
 from onelife_schema import ServerObjectDef
 
 
+def extract_cont_tags(obj: ServerObjectDef) -> frozenset[str]:
+    """Return normalized container compatibility tags (e.g. `contFoodDish`, `contLabDish`)."""
+    if obj.cont_tags:
+        return frozenset(t.lstrip("+") for t in obj.cont_tags if t)
+    tags = [
+        tok.lstrip("+")
+        for tok in obj.raw_description.replace("#", " ").split()
+        if tok.startswith("+cont") and not tok.startswith("+contain")
+    ]
+    return frozenset(tags)
+
+
+def is_never_drop(obj: ServerObjectDef | None) -> bool:
+    """Return True if held object carries `+neverDrop` and cannot be dropped/stashed."""
+    if obj is None:
+        return False
+    if obj.never_drop:
+        return True
+    return "+neverDrop" in obj.raw_description.replace("#", " ").split()
+
+
 def _safe_stretch(val: float) -> float:
     try:
         f = float(val)
@@ -63,6 +84,9 @@ def can_put_in_container(
     )
     if container_base > 0 and item_base > 0 and container_base == item_base:
         return False
+    container_tags = extract_cont_tags(container_obj)
+    if container_tags and not (container_tags & extract_cont_tags(item_obj)):
+        return False
     return True
 
 
@@ -86,6 +110,20 @@ def unstretch_eta_on_remove(slot_eta_ms: int, now_ms: int, slot_time_stretch: fl
         return now_ms
     stretch = _safe_stretch(slot_time_stretch)
     return now_ms + max(1, round(float(offset) * stretch))
+
+
+def stretch_eta_tuple(
+    etas: tuple[int, ...],
+    now_ms: int,
+    slot_time_stretch: float,
+    *,
+    unstretch: bool = False,
+) -> tuple[int, ...]:
+    """Scale or unscale a tuple of nested sub-container decay ETAs."""
+    if not etas:
+        return ()
+    fn = unstretch_eta_on_remove if unstretch else stretch_eta_on_put
+    return tuple(fn(e, now_ms, slot_time_stretch) for e in etas)
 
 
 def restretch_eta_on_transform(
@@ -131,11 +169,13 @@ def resolve_wear_slot(
 _NON_MOUNTABLE_RIDEABLE_IDS: frozenset[int] = frozenset({4735, 4960, 4963})
 
 
-def can_mount_object(obj: ServerObjectDef) -> bool:
+def can_mount_object(obj: ServerObjectDef, *, allow_permanent: bool = False) -> bool:
     """Return True if object can be mounted as a movable, non-food rideable."""
     if obj.id in _NON_MOUNTABLE_RIDEABLE_IDS:
         return False
     if not obj.rideable or obj.floor:
+        return False
+    if obj.permanent and not allow_permanent:
         return False
     if not math.isfinite(obj.speed_mult) or obj.speed_mult <= 0.0:
         return False
@@ -172,6 +212,13 @@ def compute_effective_speed_mult(
             mult *= obj.speed_mult
     if mounted_valid and mount_obj is not None:
         mult *= mount_obj.speed_mult
+        if held_object_id > 0:
+            held_obj = world_objects.get(held_object_id)
+            if held_obj is not None and math.isfinite(held_obj.speed_mult):
+                if held_obj.speed_mult <= 0.0:
+                    return 0.0
+                if held_obj.speed_mult < 1.0:
+                    mult *= held_obj.speed_mult
     elif mounted_object_id <= 0 and held_object_id > 0:
         held_obj = world_objects.get(held_object_id)
         if held_obj is not None and math.isfinite(held_obj.speed_mult):
@@ -225,10 +272,20 @@ def transform_container_contents_with_subs(
             kept_ids.append(c_oid)
             kept_etas.append(restretch_eta_on_transform(c_eta, now_ms, old_stretch, new_stretch))
             kept_sub_ids.append(c_sub_ids)
-            kept_sub_etas.append(c_sub_etas)
+            kept_sub_etas.append(
+                tuple(
+                    restretch_eta_on_transform(e, now_ms, old_stretch, new_stretch)
+                    for e in c_sub_etas
+                )
+            )
         else:
             overflow.append(
-                (c_oid, unstretch_eta_on_remove(c_eta, now_ms, old_stretch), c_sub_ids, c_sub_etas)
+                (
+                    c_oid,
+                    unstretch_eta_on_remove(c_eta, now_ms, old_stretch),
+                    c_sub_ids,
+                    stretch_eta_tuple(c_sub_etas, now_ms, old_stretch, unstretch=True),
+                )
             )
     return (
         tuple(kept_ids),

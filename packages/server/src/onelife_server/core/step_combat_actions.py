@@ -5,6 +5,7 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import ServerObjectDef, TileAction
 
+from onelife_server.core._r5_helpers import resolve_pvp_metadata
 from onelife_server.core.containers import (
     compute_effective_speed_mult,
     transform_container_contents_with_subs,
@@ -14,6 +15,7 @@ from onelife_server.core.step_helpers import (
     auto_decay_eta,
     find_adjacent_empty_placement,
     has_wall_between,
+    is_single_or_last_use,
     normalize_sub_contents,
     would_trap_player,
 )
@@ -29,6 +31,7 @@ from onelife_server.core.step_types import (
 from onelife_server.core.transition_engine import DEFAULT_ACTION_AGE, evaluate_transition
 
 _NON_LETHAL_WEAPON_IDS: frozenset[int] = frozenset({2407})
+_PVP_HIT_IMMUNITY_MS: int = 3_000
 _BLOODY_WEAPON_MAP: dict[int, int] = {
     560: 750,  # Knife -> Bloody Knife
     3047: 3048,  # War Sword -> Bloody War Sword
@@ -89,7 +92,12 @@ def find_guarded_adjacent_empty_placement(
 
 
 def _is_non_lethal_weapon(actor_obj: ServerObjectDef) -> bool:
-    return actor_obj.id in _NON_LETHAL_WEAPON_IDS or "snowball" in actor_obj.base_name.lower()
+    lower_name = actor_obj.base_name.lower()
+    return (
+        actor_obj.id in _NON_LETHAL_WEAPON_IDS
+        or "snowball" in lower_name
+        or "tattoo needle" in lower_name
+    )
 
 
 def _place_pvp_projectile_drop(
@@ -98,10 +106,12 @@ def _place_pvp_projectile_drop(
     target_x: int,
     target_y: int,
     drop_oid: int,
+    *,
+    metadata_id: int = 0,
 ) -> None:
     """Safely drop a PvP transition projectile (e.g. Arrow 148) without overwriting objects."""
     drop_obj = ctx.world_objects.get(drop_oid)
-    if drop_obj is None or drop_obj.floor:
+    if drop_obj is None or drop_obj.permanent or drop_obj.floor:
         return
     coord = (target_x, target_y)
     tile = ctx.local_tiles.get(coord, TileSnapshot(object_id=0))
@@ -151,6 +161,7 @@ def _place_pvp_projectile_drop(
     ctx.local_tiles[drop_coord] = TileSnapshot(
         object_id=drop_oid,
         decay_eta_ms=drop_eta,
+        metadata_id=metadata_id,
         decay_time_stretch=1.0,
         floor_id=drop_tile.floor_id,
     )
@@ -161,6 +172,7 @@ def _place_pvp_projectile_drop(
             drop_oid,
             decay_eta_ms=drop_eta,
             decay_time_stretch=1.0,
+            metadata_id=metadata_id,
             floor_id=drop_tile.floor_id,
             actor_entity_id=p.entity_id,
         )
@@ -211,10 +223,12 @@ def try_pvp_attack(
         target_id=0,
         rng=ctx.sim_rng,
         player_age=p.age,
-        last_use_actor=True,
+        last_use_actor=is_single_or_last_use(actor_obj),
         last_use_target=False,
         allow_person_target=True,
     )
+    if pvp_outcome.blocked_by_age:
+        return False
     if pvp_outcome.matched:
         new_actor = pvp_outcome.new_actor
         new_target = pvp_outcome.new_target
@@ -252,7 +266,9 @@ def try_pvp_attack(
         else auto_decay_eta(new_actor, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
     )
     new_actor_stretch = 1.0 if new_actor != p.held_object_id else p.held_decay_time_stretch
-    new_held_meta = p.held_metadata_id if new_actor > 0 else 0
+    new_held_meta, wound_meta = resolve_pvp_metadata(
+        ctx.world_objects, new_actor, new_target, p.held_metadata_id
+    )
     new_speed = compute_effective_speed_mult(
         ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=new_actor
     )
@@ -268,7 +284,12 @@ def try_pvp_attack(
         held_contained_sub_etas_ms=norm_h_sub_etas,
         speed_mult=new_speed,
     )
-    if new_actor != p.held_object_id or kept_h_ids != p.held_contained_ids or bool(h_ov_pvp):
+    if (
+        new_actor != p.held_object_id
+        or kept_h_ids != p.held_contained_ids
+        or new_held_meta != p.held_metadata_id
+        or bool(h_ov_pvp)
+    ):
         ctx.held_changes.append(
             HeldChangedDelta(
                 p.entity_id,
@@ -284,7 +305,13 @@ def try_pvp_attack(
             )
         )
     if new_target > 0:
-        _place_pvp_projectile_drop(ctx, p, msg.x, msg.y, new_target)
+        _place_pvp_projectile_drop(ctx, p, msg.x, msg.y, new_target, metadata_id=wound_meta)
+    ctx.local_players[pvp_victim.entity_id] = msgspec.structs.replace(
+        pvp_victim,
+        hazard_immune_until_ms=max(
+            pvp_victim.hazard_immune_until_ms, ctx.now_ms + _PVP_HIT_IMMUNITY_MS
+        ),
+    )
     ctx.combat_injuries.append(
         CombatInjuryDelta(
             attacker_entity_id=p.entity_id,
@@ -293,6 +320,7 @@ def try_pvp_attack(
             wound_object_id=new_target,
             x=msg.x,
             y=msg.y,
+            metadata_id=wound_meta,
         )
     )
     weapon_label = actor_obj.base_name or "武器"

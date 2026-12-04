@@ -27,11 +27,13 @@ PRESET_PLATFORMS: dict[str, str] = {
 REQUIRED_INCLUDES: tuple[str, ...] = (
     "*.msgpack",
     "*.png",
+    "*.svg",
     "*.wav",
     "*.ogg",
     "*.ttc",
     "*.ttf",
     "*.otf",
+    "assets/manifest.json",
     "assets/client_endpoint.txt",
     "assets/client_config.json",
 )
@@ -54,6 +56,7 @@ _PCK_V2_FIXED_HEADER_SIZE = struct.calcsize(_PCK_V2_FIXED_HEADER_FMT)
 _PCK_ENTRY_META_FMT = "<QQ16sI"
 _PCK_ENTRY_META_SIZE = struct.calcsize(_PCK_ENTRY_META_FMT)
 _SECRET_EXTS: tuple[str, ...] = (".pem", ".key", ".token", ".p12", ".pfx")
+_FONT_EXTS: tuple[str, ...] = (".ttf", ".otf", ".ttc")
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,40 @@ class AssetSummary:
 def _parse_filter_tokens(raw: str) -> set[str]:
     cleaned = raw.strip().strip('"')
     return {tok.strip() for tok in cleaned.split(",") if tok.strip()}
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" or "\u3400" <= ch <= "\u4dbf" for ch in text)
+
+
+def _has_enabled_editor_plugins(proj_text: str) -> bool:
+    in_section = False
+    lines = proj_text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx].strip()
+        idx += 1
+        if not line or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_section = line == "[editor_plugins]"
+            continue
+        if not in_section:
+            continue
+        key, sep, val = line.partition("=")
+        if not sep or key.strip() != "enabled":
+            continue
+        val = val.strip()
+        while val.startswith("PackedStringArray(") and not val.endswith(")") and idx < len(lines):
+            val += lines[idx].strip()
+            idx += 1
+        m = re.match(r"^PackedStringArray\((.*)\)$", val)
+        if m is not None:
+            if m.group(1).strip():
+                return True
+        elif val and val not in {"[]", '""', "''"}:
+            return True
+    return False
 
 
 def _match_forbidden_entry(
@@ -120,7 +157,7 @@ def validate_export_presets(presets_path: Path, project_godot_path: Path) -> lis
         errors.append("project.godot must specify GL Compatibility renderer")
     if 'run/main_scene="res://scenes/main.tscn"' not in proj_text:
         errors.append("project.godot must point run/main_scene to res://scenes/main.tscn")
-    if "[editor_plugins]" in proj_text and "enabled=" in proj_text:
+    if _has_enabled_editor_plugins(proj_text):
         errors.append("project.godot must not enable editor_plugins as a hard dependency")
     for label, text in (("project.godot", proj_text), ("export_presets.cfg", presets_text)):
         if _ABS_PATH_RE.search(text):
@@ -254,9 +291,7 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
 
     if cat.base_objects:
         cjk_obj_count = sum(
-            1
-            for oid in cat.base_objects
-            if any("\u4e00" <= ch <= "\u9fff" for ch in cat.i18n.objects_chinese.get(oid, ""))
+            1 for oid in cat.base_objects if _has_cjk(cat.i18n.objects_chinese.get(oid, ""))
         )
         cjk_ratio = cjk_obj_count / len(cat.base_objects)
         if cjk_ratio < 0.90:
@@ -264,12 +299,10 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
                 f"Chinese i18n CJK coverage too low for base_objects: "
                 f"{cjk_obj_count}/{len(cat.base_objects)} ({cjk_ratio:.1%} < 90.0%)"
             )
+    if cat.i18n.english_ui and not cat.i18n.chinese_ui:
+        raise ValueError("client_catalog.msgpack chinese_ui is empty while english_ui is non-empty")
     if cat.i18n.chinese_ui:
-        cjk_ui_count = sum(
-            1
-            for text in cat.i18n.chinese_ui.values()
-            if any("\u4e00" <= ch <= "\u9fff" for ch in text)
-        )
+        cjk_ui_count = sum(1 for text in cat.i18n.chinese_ui.values() if _has_cjk(text))
         if cjk_ui_count == 0:
             raise ValueError("client_catalog.msgpack chinese_ui contains no CJK characters")
 
@@ -287,7 +320,7 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
                 assets_root, i18n_file.relative_to(assets_root).as_posix(), "i18n_asset"
             )
             content = i18n_file.read_text(encoding="utf-8")
-            if any("\u4e00" <= ch <= "\u9fff" for ch in content):
+            if _has_cjk(content):
                 has_cjk_file = True
         if not has_cjk_file:
             raise ValueError(
@@ -307,9 +340,8 @@ def validate_client_assets(assets_dir: Path) -> AssetSummary:
         fonts_dir = _resolve_safe_asset_path(assets_root, "ui/fonts", "ui_fonts")
         if not fonts_dir.is_dir():
             raise FileNotFoundError(f"Missing UI fonts directory: {fonts_dir}")
-        font_exts = {".ttf", ".otf", ".ttc", ".woff", ".woff2"}
         if not any(
-            p.is_file() and p.suffix.lower() in font_exts for p in sorted(fonts_dir.iterdir())
+            p.is_file() and p.suffix.lower() in _FONT_EXTS for p in sorted(fonts_dir.iterdir())
         ):
             raise ValueError(f"UI fonts directory has no font files: {fonts_dir}")
 
@@ -378,9 +410,8 @@ def verify_pck_contents(pck_path: Path) -> list[str]:
     if not any(p.startswith("assets/") and p.endswith(".png") for p in paths):
         raise ValueError(f"PCK {pck_path} missing raw .png texture under assets/ (stripped?)")
     if any(p.startswith("assets/ui/") for p in paths):
-        font_exts = (".ttf", ".otf", ".ttc", ".woff", ".woff2")
         if not any(
-            p.startswith("assets/ui/fonts/") and p.lower().endswith(font_exts) for p in paths
+            p.startswith("assets/ui/fonts/") and p.lower().endswith(_FONT_EXTS) for p in paths
         ):
             raise ValueError(
                 f"PCK {pck_path} includes assets/ui/ but is missing font files "

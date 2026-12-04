@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 import msgspec
 from onelife_schema import (
@@ -19,8 +20,12 @@ from onelife_server.core.transition_engine import TransitionIndex
 from onelife_server.world.advanced_ops import GridTileView
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.decay_ops import drop_item_to_world, find_nearest_empty_tile
+from onelife_server.world.decay_ops_drop import find_drop_tile
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.timing_wheel import DecayTimingWheel
+
+if TYPE_CHECKING:
+    from onelife_server.world.property_ops_manager import PropertyManager
 
 DROP_SEARCH_MAX_RADIUS: int = 8
 
@@ -31,10 +36,10 @@ def find_unblocked_release_tile(
     x: int,
     y: int,
     *,
-    max_radius: int = 2,
+    max_radius: int = 4,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
 ) -> tuple[int, int]:
-    """Return `(x, y)` if unblocked, else nearest unblocked tile within `max_radius`."""
+    """Return `(x, y)` if unblocked, else adjacent passable tile without crossing walls."""
     tile_view = GridTileView(grid)
 
     def _ok(tx: int, ty: int) -> bool:
@@ -43,20 +48,39 @@ def find_unblocked_release_tile(
             ensure_chunk_fn(cc)
         return not is_tile_blocked(tx, ty, tile_view, world_objects)
 
-    if _ok(x, y):
+    if _ok(x, y) or max_radius <= 0:
         return (x, y)
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = x + dx, y + dy
-                if _ok(tx, ty):
-                    return (tx, ty)
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        nx, ny = x + dx, y + dy
+        if _ok(nx, ny):
+            return (nx, ny)
     return (x, y)
 
 
 _find_unblocked_release_tile = find_unblocked_release_tile
+
+
+def _make_death_tile_filter(
+    ent: PlayerEntity,
+    *,
+    grid: ChunkGrid,
+    world_objects: Mapping[int, ServerObjectDef] | None,
+    property_manager: PropertyManager | None,
+    now_ms: int,
+    entities: EntityTable | None = None,
+) -> Callable[[int, int], bool] | None:
+    if property_manager is None or world_objects is None or property_manager.claim_count() == 0:
+        return None
+
+    def _allowed(tx: int, ty: int) -> bool:
+        rec, _ = property_manager.get_effective_protection(
+            tx, ty, grid, world_objects, now_ms=now_ms
+        )
+        return rec is None or property_manager.is_authorized(
+            rec, ent, now_ms=now_ms, entities=entities
+        )
+
+    return _allowed
 
 
 def _find_drop_tile(
@@ -67,42 +91,39 @@ def _find_drop_tile(
     *,
     max_radius: int = DROP_SEARCH_MAX_RADIUS,
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+    tile_filter: Callable[[int, int], bool] | None = None,
 ) -> tuple[int, int] | None:
-    """Find nearest empty unblocked tile in Chebyshev spiral `0..max_radius`."""
-    tile_view = GridTileView(grid) if world_objects is not None else None
-
-    def _ensure(tx: int, ty: int) -> bool:
-        cc, _ = world_to_chunk(tx, ty)
-        if not grid.has_chunk(cc):
-            if ensure_chunk_fn is None:
-                return False
-            ensure_chunk_fn(cc)
-            if not grid.has_chunk(cc):
-                return False
-        return True
-
-    def _is_empty_unblocked(tx: int, ty: int) -> bool:
-        if not _ensure(tx, ty):
-            return False
-        if grid.get_tile(tx, ty).object_id != 0:
-            return False
-        if world_objects is not None and tile_view is not None:
-            return not is_tile_blocked(tx, ty, tile_view, world_objects)
-        return True
-
-    if _is_empty_unblocked(cx, cy):
-        return (cx, cy)
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = cx + dx, cy + dy
-                if _is_empty_unblocked(tx, ty):
-                    return (tx, ty)
-    return find_nearest_empty_tile(
-        grid, cx, cy, max_radius=max_radius, ensure_chunk_fn=ensure_chunk_fn
+    """Prefer 4-connected reachable unblocked tile respecting `tile_filter`, with safe fallback."""
+    spot = find_drop_tile(
+        grid,
+        cx,
+        cy,
+        max_radius=max_radius,
+        ensure_chunk_fn=ensure_chunk_fn,
+        world_objects=world_objects,
+        tile_filter=tile_filter,
+        require_reachable=world_objects is not None,
     )
+    if spot is not None:
+        return spot
+    if world_objects is not None:
+        spot = find_drop_tile(
+            grid,
+            cx,
+            cy,
+            max_radius=max_radius,
+            ensure_chunk_fn=ensure_chunk_fn,
+            world_objects=world_objects,
+            tile_filter=tile_filter,
+            require_reachable=False,
+        )
+        if spot is not None:
+            return spot
+    if tile_filter is None:
+        return find_nearest_empty_tile(
+            grid, cx, cy, max_radius=max_radius, ensure_chunk_fn=ensure_chunk_fn
+        )
+    return None
 
 
 def drop_player_belongings(
@@ -116,8 +137,18 @@ def drop_player_belongings(
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     world_objects: Mapping[int, ServerObjectDef] | None = None,
+    property_manager: PropertyManager | None = None,
+    entities: EntityTable | None = None,
 ) -> None:
     """Drop player's held item, clothing (with contents), and mount safely to ground."""
+    tile_filter = _make_death_tile_filter(
+        ent,
+        grid=grid,
+        world_objects=world_objects,
+        property_manager=property_manager,
+        now_ms=now_ms,
+        entities=entities,
+    )
 
     def _drop_one(
         oid: int,
@@ -137,7 +168,10 @@ def drop_player_belongings(
             ent.y,
             max_radius=DROP_SEARCH_MAX_RADIUS,
             ensure_chunk_fn=ensure_chunk_fn,
+            tile_filter=tile_filter,
         )
+        if spot is None and tile_filter is not None:
+            return
         tx, ty = spot if spot is not None else (ent.x, ent.y)
         drop_item_to_world(
             grid=grid,
@@ -159,6 +193,7 @@ def drop_player_belongings(
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             ensure_chunk_fn=ensure_chunk_fn,
             world_objects=world_objects,
+            tile_filter=tile_filter,
         )
 
     if ent.held_object_id > 0:
@@ -237,6 +272,7 @@ def settle_player_death(
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     write_grave_metadata_fn: Callable[[int, int, str], int] | None = None,
     remove_entity_fn: Callable[[int], None] | None = None,
+    property_manager: PropertyManager | None = None,
 ) -> int | None:
     """Settle standard player death (release baby, drop items, place grave, send DeathSummary)."""
     sid = ent.session_id
@@ -268,8 +304,18 @@ def settle_player_death(
         changed_tiles_by_chunk=changed_tiles_by_chunk,
         ensure_chunk_fn=ensure_chunk_fn,
         world_objects=world_bundle.objects,
+        property_manager=property_manager,
+        entities=entities,
     )
 
+    grave_filter = _make_death_tile_filter(
+        ent,
+        grid=grid,
+        world_objects=world_bundle.objects,
+        property_manager=property_manager,
+        now_ms=now_ms,
+        entities=entities,
+    )
     grave_spot = _find_drop_tile(
         grid,
         world_bundle.objects,
@@ -277,6 +323,7 @@ def settle_player_death(
         ent.y,
         max_radius=DROP_SEARCH_MAX_RADIUS,
         ensure_chunk_fn=ensure_chunk_fn,
+        tile_filter=grave_filter,
     )
     recorded_grave_id = 0
     gx, gy = ent.x, ent.y

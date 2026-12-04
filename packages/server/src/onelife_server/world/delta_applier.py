@@ -210,14 +210,24 @@ def apply_step_deltas(
     for ci in deltas.combat_injuries:
         victim = entities.get_by_entity_id(ci.victim_entity_id)
         if victim is not None:
+            is_snake_bleeding = (
+                victim.last_hazard_object_id == 764 and victim.bleed_lethal_at_ms > now_ms
+            )
             bleed_end = now_ms + BLEED_DURATION_MS
             victim.bleeding_until_ms = max(victim.bleeding_until_ms, bleed_end)
             if victim.bleed_lethal_at_ms <= 0:
                 victim.bleed_lethal_at_ms = bleed_end
             else:
                 victim.bleed_lethal_at_ms = min(victim.bleed_lethal_at_ms, bleed_end)
+            victim.hazard_immune_until_ms = max(victim.hazard_immune_until_ms, now_ms + 3_000)
             if ci.attacker_entity_id > 0:
                 victim.last_attacker_entity_id = ci.attacker_entity_id
+                if not is_snake_bleeding:
+                    victim.last_hazard_object_id = 0
+            if ci.wound_object_id > 0:
+                victim.__dict__["wound_object_id"] = ci.wound_object_id
+            if ci.metadata_id > 0:
+                victim.__dict__["wound_metadata_id"] = ci.metadata_id
 
 
 __all__ = [

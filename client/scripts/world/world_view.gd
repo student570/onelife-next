@@ -141,7 +141,7 @@ func _compute_local_step_interval() -> float:
 	var speed_mult: float = 1.0
 	if local_entity_id > 0 and _entities.has(local_entity_id):
 		var ed: Dictionary = _to_dict(_entities[local_entity_id])
-		speed_mult = maxf(0.35, float(ed.get("speed_mult", 1.0)))
+		speed_mult = maxf(0.35, HudStatsBinder.safe_float(ed, "speed_mult", 1.0))
 	return (1.0 / MOVE_INTERP_SPEED_TPS) / speed_mult
 
 
@@ -281,7 +281,7 @@ func get_local_tile_pos() -> Vector2i:
 	if not _entities.has(local_entity_id):
 		return Vector2i.ZERO
 	var ed: Dictionary = _to_dict(_entities[local_entity_id])
-	return Vector2i(roundi(float(ed.get("x", 0.0))), roundi(float(ed.get("y", 0.0))))
+	return Vector2i(roundi(HudStatsBinder.safe_float(ed, "x", 0.0)), roundi(HudStatsBinder.safe_float(ed, "y", 0.0)))
 
 
 func get_tile_data(tile: Vector2i) -> Dictionary:
@@ -316,8 +316,8 @@ func screen_to_tile(screen_pos: Vector2) -> Vector2i:
 
 
 func set_vog_state(msg: Dictionary) -> void:
-	_vog_enabled = bool(msg.get("enabled", false))
-	_vog_pos = Vector2(float(msg.get("center_x", 0)), -float(msg.get("center_y", 0))) * TILE_SIZE
+	_vog_enabled = HudStatsBinder.safe_bool(msg, "enabled", false)
+	_vog_pos = Vector2(HudStatsBinder.safe_float(msg, "center_x", 0.0), -HudStatsBinder.safe_float(msg, "center_y", 0.0)) * TILE_SIZE
 	if _camera != null and is_instance_valid(_camera):
 		if _vog_enabled:
 			_camera.position = _vog_pos
@@ -352,14 +352,14 @@ func pan_vog(dir: Vector2i, delta: float) -> void:
 
 
 func show_entity_chat_bubble(msg: Dictionary) -> void:
-	var eid: int = int(msg.get("speaker_entity_id", 0))
+	var eid: int = HudStatsBinder.safe_int(msg, "speaker_entity_id", 0)
 	if eid <= 0 or not _entity_nodes.has(eid):
 		return
 	var n_v: Variant = _entity_nodes[eid]
 	if n_v is EntityView:
 		var ev: EntityView = n_v
 		if is_instance_valid(ev):
-			ev.show_chat_bubble(str(msg.get("text", "")), bool(msg.get("is_curse", false)))
+			ev.show_chat_bubble(HudStatsBinder.safe_str(msg, "text", ""), HudStatsBinder.safe_bool(msg, "is_curse", false))
 
 
 func _process(delta: float) -> void:

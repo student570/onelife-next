@@ -115,6 +115,7 @@ def commit_batch_transaction(
                             row.trusted_entities_json,
                             row.created_ms,
                             row.expires_ms,
+                            row.owner_ancestor_ids_json,
                         )
                         for row in pclaims.values()
                         if row is not None
@@ -126,9 +127,10 @@ def commit_batch_transaction(
                             INSERT INTO property_claims(
                                 x, y, owner_account_id, owner_entity_id,
                                 owner_lineage_id, owner_name, trusted_accounts,
-                                trusted_entities, created_ms, expires_ms
+                                trusted_entities, created_ms, expires_ms,
+                                owner_ancestor_ids_json
                             )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             ON CONFLICT(x, y) DO UPDATE SET
                                 owner_account_id = excluded.owner_account_id,
                                 owner_entity_id = excluded.owner_entity_id,
@@ -137,7 +139,8 @@ def commit_batch_transaction(
                                 trusted_accounts = excluded.trusted_accounts,
                                 trusted_entities = excluded.trusted_entities,
                                 created_ms = excluded.created_ms,
-                                expires_ms = excluded.expires_ms
+                                expires_ms = excluded.expires_ms,
+                                owner_ancestor_ids_json = excluded.owner_ancestor_ids_json
                             """,
                             upserts,
                         )

@@ -223,6 +223,11 @@ def _parse_object_txt_internal(text: str) -> tuple[ObjectDef, bool]:
         may_have_metadata=base_tags.may_have_metadata,
         force_biome=base_tags.force_biome,
         normal_only=base_tags.normal_only,
+        never_drop=base_tags.never_drop,
+        hungry_work_cost=base_tags.hungry_work_cost,
+        can_fly=base_tags.can_fly,
+        use_on_contained=base_tags.use_on_contained,
+        cont_tags=base_tags.cont_tags,
     )
 
     return (

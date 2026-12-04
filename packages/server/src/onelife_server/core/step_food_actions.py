@@ -10,9 +10,11 @@ from onelife_server.core.containers import (
     transform_container_contents_with_subs,
 )
 from onelife_server.core.physiology import evaluate_eat
+from onelife_server.core.step_eat_contained import try_eat_contained_on_ground
 from onelife_server.core.step_helpers import (
     auto_decay_eta,
     consume_held_food_id,
+    has_wall_between,
     normalize_sub_contents,
 )
 from onelife_server.core.step_types import (
@@ -150,7 +152,10 @@ def handle_eat_ground(
             ctx.system_hints.append((p.entity_id, deny_hint))
             return
     food_obj = ctx.world_objects.get(cur_obj)
-    if food_obj is None or food_obj.food_value <= 0 or (is_side_access and p.y != msg.y):
+    if food_obj is None or (is_side_access and p.y != msg.y):
+        return
+    if food_obj.food_value <= 0:
+        try_eat_contained_on_ground(ctx, p, msg, coord, tile, food_obj)
         return
     eat_res = evaluate_eat(
         food_obj,
@@ -264,7 +269,14 @@ def handle_feed(ctx: StepContext, p: PlayerSnapshot, msg: TileAction) -> None:
         and o.food < o.max_food
         and (
             (p.held_player_id > 0 and o.entity_id == p.held_player_id)
-            or (o.x == msg.x and o.y == msg.y)
+            or (
+                o.x == msg.x
+                and o.y == msg.y
+                and (
+                    (o.x, o.y) == (p.x, p.y)
+                    or not has_wall_between(p.x, p.y, o.x, o.y, ctx.local_tiles, ctx.world_objects)
+                )
+            )
         )
     ]
     if not candidates:

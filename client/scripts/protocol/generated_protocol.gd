@@ -62,6 +62,7 @@ const AUTH_ERROR_ACCOUNT_BANNED: String = "account_banned"
 const AUTH_ERROR_ACCOUNT_INACTIVE: String = "account_inactive"
 const AUTH_ERROR_VERSION_MISMATCH: String = "version_mismatch"
 const AUTH_ERROR_SERVER_BUSY: String = "server_busy"
+const AUTH_ERROR_RATE_LIMITED: String = "rate_limited"
 
 const AUTH_ERROR_CODES: Dictionary = {
 	"NONE": "",
@@ -70,6 +71,7 @@ const AUTH_ERROR_CODES: Dictionary = {
 	"ACCOUNT_INACTIVE": "account_inactive",
 	"VERSION_MISMATCH": "version_mismatch",
 	"SERVER_BUSY": "server_busy",
+	"RATE_LIMITED": "rate_limited",
 }
 
 const CLIENT_TAGS: Dictionary = {
@@ -107,7 +109,7 @@ const SERVER_TAGS: Dictionary = {
 	"welcome": ["protocol_version", "data_version", "player_entity_id", "is_eve", "mother_name", "birth_x", "birth_y", "lineage_eve_id", "role", "home_x", "home_y", "has_home"],
 	"chunk_delta": ["chunk_x", "chunk_y", "tiles", "biome_quads", "biome_grid"],
 	"entity_delta": ["server_tick", "entities", "removed_ids"],
-	"stats_update": ["age", "food", "max_food", "temperature", "yum_bonus", "last_ate_id", "craving_id", "home_x", "home_y", "has_home", "bleeding", "dying", "fever"],
+	"stats_update": ["age", "food", "max_food", "temperature", "yum_bonus", "last_ate_id", "craving_id", "home_x", "home_y", "has_home", "bleeding", "dying", "fever", "yum_chain"],
 	"soul_awaken": ["entity_id", "soul_id"],
 	"social_invite": ["from_entity_id", "from_label", "bond_type", "expires_in_sec"],
 	"social_update": ["bonds", "status_message", "clear_invite"],

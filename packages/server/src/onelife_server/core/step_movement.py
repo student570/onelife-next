@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import msgspec
-from onelife_schema import PlayerMove
+from onelife_schema import PlayerMove, ServerObjectDef
 
 from onelife_server.core.movement import (
     is_path_blocked,
     is_path_blocked_by_gate,
+    iter_line_steps,
     validate_player_move,
 )
 from onelife_server.core.step_helpers import tile_floor_speed_mult
@@ -19,6 +20,17 @@ from onelife_server.core.step_types import (
     PropertyAccessGuard,
     StepContext,
 )
+
+
+def _is_flying_mount(p: PlayerSnapshot, world_objects: Mapping[int, ServerObjectDef]) -> bool:
+    if p.mounted_object_id <= 0:
+        return False
+    mounted_obj = world_objects.get(p.mounted_object_id)
+    if mounted_obj is None:
+        return False
+    if mounted_obj.can_fly:
+        return True
+    return "+fly" in mounted_obj.raw_description.replace("#", " ").split()
 
 
 def handle_player_move(
@@ -32,40 +44,50 @@ def handle_player_move(
         ctx.record_rejected_move(p.entity_id)
         return
 
-    gate_fn: Callable[[int, int], bool | None] | None = None
-    if ctx.property_guard is not None:
+    is_flying = _is_flying_mount(p, ctx.world_objects)
+    if not is_flying:
+        gate_fn: Callable[[int, int], bool | None] | None = None
+        if ctx.property_guard is not None:
 
-        def _check_gate(
-            gx: int,
-            gy: int,
-            _pg: PropertyAccessGuard = ctx.property_guard,
-            _peid: int = p.entity_id,
-        ) -> bool | None:
-            return _pg.can_pass_gate(_peid, gx, gy, ctx.local_tiles)
+            def _check_gate(
+                gx: int,
+                gy: int,
+                _pg: PropertyAccessGuard = ctx.property_guard,
+                _peid: int = p.entity_id,
+            ) -> bool | None:
+                return _pg.can_pass_gate(_peid, gx, gy, ctx.local_tiles)
 
-        gate_fn = _check_gate
+            gate_fn = _check_gate
 
-    if is_path_blocked(
-        p.x,
-        p.y,
-        msg.target_x,
-        msg.target_y,
-        ctx.local_tiles,
-        ctx.world_objects,
-        gate_passable_fn=gate_fn,
-    ):
-        if gate_fn is not None and is_path_blocked_by_gate(
-            p.x, p.y, msg.target_x, msg.target_y, gate_fn
+        if is_path_blocked(
+            p.x,
+            p.y,
+            msg.target_x,
+            msg.target_y,
+            ctx.local_tiles,
+            ctx.world_objects,
+            gate_passable_fn=gate_fn,
         ):
-            ctx.system_hints.append((p.entity_id, "该领地大门已锁定，你没有通行权限"))
-        ctx.record_rejected_move(p.entity_id)
-        return
+            if gate_fn is not None and is_path_blocked_by_gate(
+                p.x, p.y, msg.target_x, msg.target_y, gate_fn
+            ):
+                ctx.system_hints.append((p.entity_id, "该领地大门已锁定，你没有通行权限"))
+            ctx.record_rejected_move(p.entity_id)
+            return
 
-    start_floor_mult = tile_floor_speed_mult(ctx.local_tiles.get((p.x, p.y)), ctx.world_objects)
-    end_floor_mult = tile_floor_speed_mult(
-        ctx.local_tiles.get((msg.target_x, msg.target_y)), ctx.world_objects
-    )
-    floor_mult = max(start_floor_mult, end_floor_mult)
+    if is_flying:
+        floor_mult = 1.0
+    else:
+        steps = iter_line_steps(p.x, p.y, msg.target_x, msg.target_y)
+        if steps:
+            path = ((p.x, p.y), *steps)
+            mults = [
+                tile_floor_speed_mult(ctx.local_tiles.get(pos), ctx.world_objects) for pos in path
+            ]
+            inv_sum = sum(0.5 / mults[i] + 0.5 / mults[i + 1] for i in range(len(steps)))
+            floor_mult = float(len(steps)) / inv_sum if inv_sum > 0.0 else 1.0
+        else:
+            floor_mult = tile_floor_speed_mult(ctx.local_tiles.get((p.x, p.y)), ctx.world_objects)
     mv_res = validate_player_move(
         cur_x=p.x,
         cur_y=p.y,

@@ -52,13 +52,29 @@ def compute_indoors_status(
             nobj = world_objects.get(ntile.object_id) if ntile.object_id > 0 else None
             is_wall = (
                 nobj is not None
-                and nobj.blocks_walking
                 and not nobj.floor
                 and (
-                    nobj.wall_layer
-                    or (math.isfinite(nobj.r_value) and nobj.r_value > 0.0)
+                    (
+                        nobj.blocks_walking
+                        and (
+                            nobj.wall_layer
+                            or (math.isfinite(nobj.r_value) and nobj.r_value > 0.0)
+                            or (
+                                "door" in nobj.base_name.lower()
+                                and "removed" not in nobj.base_name.lower()
+                            )
+                        )
+                    )
                     or (
-                        "door" in nobj.base_name.lower() and "removed" not in nobj.base_name.lower()
+                        nobj.wall_layer
+                        and (
+                            "+blocksMoving" in nobj.raw_description
+                            or (
+                                math.isfinite(nobj.r_value)
+                                and nobj.r_value > 0.0
+                                and "open" not in nobj.base_name.lower()
+                            )
+                        )
                     )
                 )
             )

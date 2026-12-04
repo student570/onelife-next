@@ -259,6 +259,8 @@ func start_bgm_playlist(fade_sec: float = DEFAULT_BGM_FADE_SEC) -> bool:
 
 
 func _on_bgm_finished() -> void:
+	if _bgm_stop_after_fade or _bgm_explicitly_stopped:
+		return
 	if not _bgm_active or _music_off or _music_volume <= 0.001 or _music_tracks.is_empty():
 		return
 	_music_track_index = (_music_track_index + 1) % _music_tracks.size()

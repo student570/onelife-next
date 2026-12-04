@@ -156,17 +156,17 @@ static func effective_move_step_interval(main: OneLifeMain) -> float:
 	var speed_mult: float = 1.0
 	if is_instance_valid(main.world_view):
 		var ed: Dictionary = main.world_view.get_local_entity_data()
-		if ed.has("speed_mult"):
-			speed_mult = float(ed.get("speed_mult", 1.0))
+		if ed.get("speed_mult", null) != null:
+			speed_mult = HudStatsBinder.safe_float(ed, "speed_mult", 1.0)
 		else:
-			var age: float = float(ed.get("age", 20.0))
+			var age: float = HudStatsBinder.safe_float(ed, "age", 20.0)
 			if age < 3.0:
 				speed_mult = 0.6 + 0.1 * maxf(0.0, age)
 			elif age < 14.0:
 				speed_mult = 0.9 + 0.1 * ((age - 3.0) / 11.0)
 			elif age > 45.0:
 				speed_mult = maxf(0.75, 1.0 - 0.25 * ((age - 45.0) / 15.0))
-			if int(ed.get("mounted_object_id", 0)) > 0:
+			if HudStatsBinder.safe_int(ed, "mounted_object_id", 0) > 0:
 				speed_mult *= 1.5
 	return OneLifeMain.MOVE_STEP_INTERVAL_SEC / maxf(0.35, speed_mult)
 
@@ -292,10 +292,52 @@ static func process_movement_pacing(main: OneLifeMain, delta: float) -> void:
 		dispatch_predicted_step(main, next_tile, next_tile - prev_ref)
 
 
+static func _is_tile_reachable(wv: WorldView, start: Vector2i, goal: Vector2i) -> bool:
+	if start == goal:
+		return true
+	var heap_nodes: Array[Vector2i] = []
+	var heap_f: Array[int] = []
+	var start_h: int = 10 * (absi(goal.x - start.x) + absi(goal.y - start.y))
+	heap_push(heap_nodes, heap_f, start, start_h)
+	var g_score: Dictionary = {start: 0}
+	var closed: Dictionary = {}
+	var dirs: Array[Vector2i] = [
+		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+	]
+	var expanded: int = 0
+	var max_g: int = OneLifeMain.MAX_CLICK_PATH_STEPS * 10
+	while not heap_nodes.is_empty() and expanded < OneLifeMain.ASTAR_EXPANSION_BUDGET:
+		var cur: Vector2i = heap_pop(heap_nodes, heap_f)
+		if closed.has(cur):
+			continue
+		if cur == goal:
+			return true
+		closed[cur] = true
+		expanded += 1
+		var cur_g: int = int(g_score.get(cur, 0))
+		if cur_g >= max_g:
+			continue
+		for d: Vector2i in dirs:
+			var nxt: Vector2i = cur + d
+			if closed.has(nxt) or not wv.is_tile_walkable(nxt):
+				continue
+			var is_diag: bool = d.x != 0 and d.y != 0
+			if is_diag and not wv.is_tile_walkable(Vector2i(cur.x + d.x, cur.y)) and not wv.is_tile_walkable(Vector2i(cur.x, cur.y + d.y)):
+				continue
+			var tent_g: int = cur_g + (14 if is_diag else 10)
+			if not g_score.has(nxt) or tent_g < int(g_score[nxt]):
+				g_score[nxt] = tent_g
+				var dx_h: int = absi(goal.x - nxt.x)
+				var dy_h: int = absi(goal.y - nxt.y)
+				heap_push(heap_nodes, heap_f, nxt, tent_g + 10 * (dx_h + dy_h) - 6 * mini(dx_h, dy_h))
+	return false
+
+
 static func find_side_access_goal(main: OneLifeMain, start: Vector2i, target: Vector2i, tdef: Dictionary) -> Vector2i:
 	var tags: Dictionary = tdef.get("tags", {}) if tdef.get("tags", {}) is Dictionary else {}
-	var left_r: int = maxi(0, int(tdef.get("left_blocking_radius", tags.get("left_blocking_radius", 0))))
-	var right_r: int = maxi(0, int(tdef.get("right_blocking_radius", tags.get("right_blocking_radius", 0))))
+	var left_r: int = maxi(0, HudStatsBinder.safe_int(tdef, "left_blocking_radius", HudStatsBinder.safe_int(tags, "left_blocking_radius", 0)))
+	var right_r: int = maxi(0, HudStatsBinder.safe_int(tdef, "right_blocking_radius", HudStatsBinder.safe_int(tags, "right_blocking_radius", 0)))
 	var candidates: Array[Vector2i] = [
 		Vector2i(target.x - 1 - left_r, target.y),
 		Vector2i(target.x + 1 + right_r, target.y),
@@ -304,13 +346,26 @@ static func find_side_access_goal(main: OneLifeMain, start: Vector2i, target: Ve
 		candidates.append(Vector2i(target.x - 1, target.y))
 	if right_r > 0:
 		candidates.append(Vector2i(target.x + 1, target.y))
-	var best_tile: Vector2i = target
-	var best_dist: int = 999999
+	var walkable: Array[Vector2i] = []
 	for cand: Vector2i in candidates:
+		if walkable.has(cand):
+			continue
 		if is_instance_valid(main.world_view) and not main.world_view.is_tile_walkable(cand):
 			continue
-		var d: int = absi(cand.x - start.x) + absi(cand.y - start.y)
-		if d < best_dist:
-			best_dist = d
-			best_tile = cand
-	return best_tile
+		walkable.append(cand)
+	if walkable.is_empty():
+		return target
+	for i: int in range(1, walkable.size()):
+		var cur_c: Vector2i = walkable[i]
+		var cur_d: int = absi(cur_c.x - start.x) + absi(cur_c.y - start.y)
+		var j: int = i - 1
+		while j >= 0 and (absi(walkable[j].x - start.x) + absi(walkable[j].y - start.y)) > cur_d:
+			walkable[j + 1] = walkable[j]
+			j -= 1
+		walkable[j + 1] = cur_c
+	if not is_instance_valid(main.world_view):
+		return walkable[0]
+	for cand: Vector2i in walkable:
+		if _is_tile_reachable(main.world_view, start, cand):
+			return cand
+	return walkable[0]

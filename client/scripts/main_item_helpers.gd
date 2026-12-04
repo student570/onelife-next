@@ -17,9 +17,10 @@ static func is_healing_item(obj_def: Dictionary) -> bool:
 	if obj_def.is_empty():
 		return false
 	var oid: int = int(obj_def.get("id", 0))
-	if OneLifeMain.HEAL_ITEM_IDS.has(oid):
-		return true
 	var tags: Dictionary = obj_def.get("tags", {}) if obj_def.get("tags", {}) is Dictionary else {}
+	var dummy_parent: int = int(obj_def.get("use_dummy_parent", tags.get("use_dummy_parent", obj_def.get("parent_id", 0))))
+	if OneLifeMain.HEAL_ITEM_IDS.has(oid) or (dummy_parent > 0 and OneLifeMain.HEAL_ITEM_IDS.has(dummy_parent)):
+		return true
 	var hay: String = (
 		str(obj_def.get("base_name", "")) + " "
 		+ str(obj_def.get("raw_description", "")) + " "
@@ -155,7 +156,7 @@ static func has_any_worn_clothing(ed: Dictionary) -> bool:
 	if raw_cloth is Array:
 		var arr: Array = raw_cloth
 		for v: Variant in arr:
-			if int(v) > 0:
+			if HudStatsBinder.safe_int_val(v, 0) > 0:
 				return true
 	return false
 
@@ -191,6 +192,35 @@ static func get_entity_trigger_distance(hdef: Dictionary) -> int:
 	return 2
 
 
+static func get_max_interact_distance(
+	loader: AssetBundleLoader, held_id: int, target_oid: int, allow_use_range: bool = true
+) -> int:
+	var max_d: int = 2
+	if loader == null:
+		return max_d
+	if allow_use_range and held_id > 0:
+		var hdef: Dictionary = loader.resolve_object(held_id)
+		max_d = maxi(max_d, maxi(HudStatsBinder.safe_int(hdef, "use_distance", 1), get_deadly_distance(hdef)))
+	if target_oid > 0:
+		var tdef: Dictionary = loader.resolve_object(target_oid)
+		if allow_use_range:
+			max_d = maxi(max_d, HudStatsBinder.safe_int(tdef, "use_distance", 1))
+		if is_object_side_access(tdef):
+			var ttags: Dictionary = tdef.get("tags", {}) if tdef.get("tags", {}) is Dictionary else {}
+			var left_r: int = maxi(0, HudStatsBinder.safe_int(tdef, "left_blocking_radius", HudStatsBinder.safe_int(ttags, "left_blocking_radius", 0)))
+			var right_r: int = maxi(0, HudStatsBinder.safe_int(tdef, "right_blocking_radius", HudStatsBinder.safe_int(ttags, "right_blocking_radius", 0)))
+			max_d = maxi(max_d, 1 + maxi(left_r, right_r))
+	return max_d
+
+
+static func count_non_empty_slots(arr: Array) -> int:
+	var cnt: int = 0
+	for v: Variant in arr:
+		if v != null and int(v) > 0:
+			cnt += 1
+	return cnt
+
+
 static func right_click_empty_requires_adjacent(main: OneLifeMain, ed: Dictionary) -> bool:
 	var held_id: int = int(ed.get("held_object_id", 0))
 	var mounted_id: int = int(ed.get("mounted_object_id", 0))
@@ -202,10 +232,7 @@ static func right_click_empty_requires_adjacent(main: OneLifeMain, ed: Dictionar
 		var held_slots: int = int(hdef.get("num_slots", 0))
 		var held_locked: bool = bool(hdef.get("slots_locked", false)) or bool(htags.get("slots_locked", false))
 		var held_cont_raw: Variant = ed.get("held_contained_ids", [])
-		var held_cont_cnt: int = 0
-		if held_cont_raw is Array:
-			var held_cont_arr: Array = held_cont_raw
-			held_cont_cnt = held_cont_arr.size()
+		var held_cont_cnt: int = count_non_empty_slots(held_cont_raw) if held_cont_raw is Array else 0
 		if held_slots > 0 and not held_locked and held_cont_cnt > 0:
 			return true
 	return false
@@ -244,6 +271,55 @@ static func has_transition_between(loader: AssetBundleLoader, actor_oid: int, ta
 	return false
 
 
+static func has_worn_transition(loader: AssetBundleLoader, held_id: int, worn_oid: int) -> bool:
+	if loader == null or worn_oid <= 0:
+		return false
+	var wdef: Dictionary = loader.resolve_object(worn_oid)
+	var wslot: String = str(wdef.get("clothing", "n"))
+	if wslot == "n" or wslot == "":
+		return false
+	var norm_t: int = loader.normalize_recipe_object_id(worn_oid)
+	var actor_cands: Array[int] = [loader.normalize_recipe_object_id(held_id) if held_id > 0 else 0]
+	if held_id == 493:
+		actor_cands.append(151)
+	var rows: Array[Dictionary] = loader.get_recipes_for(norm_t, -1)
+	for r: Dictionary in rows:
+		var ra: int = HudStatsBinder.safe_int(r, "actor", -99)
+		var rt: int = HudStatsBinder.safe_int(r, "target", -99)
+		var nt: int = HudStatsBinder.safe_int(r, "new_target", 0)
+		if rt == norm_t and nt > 0 and actor_cands.has(ra) and str(loader.resolve_object(nt).get("clothing", "n")) == wslot:
+			return true
+	if rows.is_empty() and not loader.transitions.is_empty():
+		for tr_v: Variant in loader.transitions:
+			if tr_v is Array:
+				var tr: Array = tr_v
+				if tr.size() >= 4:
+					var tra: int = loader.normalize_recipe_object_id(HudStatsBinder.safe_int_val(tr[0], -99))
+					var trt: int = loader.normalize_recipe_object_id(HudStatsBinder.safe_int_val(tr[1], -99))
+					var trnt: int = loader.normalize_recipe_object_id(HudStatsBinder.safe_int_val(tr[3], 0))
+					if trt == norm_t and trnt > 0 and actor_cands.has(tra) and str(loader.resolve_object(trnt).get("clothing", "n")) == wslot:
+						return true
+	return false
+
+
+static func find_worn_transition_slot_index(
+	loader: AssetBundleLoader, ed: Dictionary, held_id: int
+) -> int:
+	if loader == null:
+		return -1
+	var raw: Variant = ed.get("clothing_ids", [])
+	if not (raw is Array):
+		return -1
+	var arr: Array = raw
+	var limit: int = mini(arr.size(), 6)
+	for idx: int in range(limit):
+		var v: Variant = arr[idx]
+		var oid: int = int(v) if v != null else 0
+		if oid > 0 and has_worn_transition(loader, held_id, oid):
+			return idx
+	return -1
+
+
 static func should_prefer_object_over_feed(
 	main: OneLifeMain, other_eid: int, held_id: int, target_oid: int, tdef: Dictionary
 ) -> bool:
@@ -266,7 +342,7 @@ static func _find_nearest_other_entity_tile(
 			if dx == 0 and dy == 0:
 				continue
 			var cand: Vector2i = cur + Vector2i(dx, dy)
-			if main.world_view.get_other_entity_at_tile(cand) <= 0:
+			if main.world_view.get_other_entity_at_tile(cand) <= 0 or WorldViewQueries.has_wall_between(main.world_view, cur, cand):
 				continue
 			var cheb: int = maxi(absi(dx), absi(dy))
 			var back_pen: int = 0 if (dx * dir.x + dy * dir.y > 0) else 8
@@ -300,7 +376,7 @@ static func find_f_key_target(main: OneLifeMain, cur: Vector2i, ed: Dictionary, 
 				var cand: Vector2i = cur + Vector2i(dx, dy)
 				var has_obj: bool = int(main.world_view.get_tile_data(cand).get("object_id", 0)) > 0
 				var has_ent: bool = wants_entity and main.world_view.get_other_entity_at_tile(cand) > 0
-				if not has_obj and not has_ent:
+				if (not has_obj and not has_ent) or WorldViewQueries.has_wall_between(main.world_view, cur, cand):
 					continue
 				var cheb: int = maxi(absi(dx), absi(dy))
 				var cross_pen: int = absi(dx * dir.y - dy * dir.x)
@@ -314,10 +390,10 @@ static func find_f_key_target(main: OneLifeMain, cur: Vector2i, ed: Dictionary, 
 			return _find_nearest_other_entity_tile(main, cur, dir, scan_dist)
 		return cur
 	var front: Vector2i = cur + Vector2i(clampi(dir.x, -1, 1), clampi(dir.y, -1, 1))
-	if int(main.world_view.get_tile_data(front).get("object_id", 0)) > 0:
+	if not WorldViewQueries.has_wall_between(main.world_view, cur, front) and int(main.world_view.get_tile_data(front).get("object_id", 0)) > 0:
 		return front
 	if wants_entity:
-		if main.world_view.get_other_entity_at_tile(front) > 0:
+		if not WorldViewQueries.has_wall_between(main.world_view, cur, front) and main.world_view.get_other_entity_at_tile(front) > 0:
 			return front
 		return _find_nearest_other_entity_tile(main, cur, dir, maxi(1, scan_dist))
 	return cur

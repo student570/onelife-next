@@ -32,6 +32,7 @@ def decay_slot_sequence(
     now_ms: int,
     rng: random.Random,
     spilled_out: list[tuple[int, int]] | None = None,
+    spilled_with_subs: list[tuple[int, int, tuple[int, ...], tuple[int, ...]]] | None = None,
 ) -> tuple[
     bool,
     tuple[int, ...],
@@ -44,6 +45,21 @@ def decay_slot_sequence(
         return False, contained_ids, contained_etas_ms, (), ()
     c_obj = world_bundle.objects.get(container_oid)
     stretch = c_obj.slot_time_stretch if c_obj is not None else 1.0
+
+    def _emit_spill(
+        oid: int,
+        eta: int,
+        c_ids: tuple[int, ...] = (),
+        c_etas: tuple[int, ...] = (),
+    ) -> None:
+        if spilled_with_subs is not None:
+            spilled_with_subs.append((oid, eta, c_ids, c_etas))
+        if spilled_out is not None:
+            spilled_out.append((oid, eta))
+            for s_oid, s_eta in zip(c_ids, c_etas, strict=False):
+                if s_oid > 0:
+                    spilled_out.append((s_oid, s_eta))
+
     ids = list(contained_ids)
     etas = list(contained_etas_ms[: len(ids)])
     while len(etas) < len(ids):
@@ -74,15 +90,15 @@ def decay_slot_sequence(
                     old_slot_obj.slot_time_stretch if old_slot_obj is not None else 1.0
                 )
                 if new_oid <= 0:
-                    if spilled_out is not None and sub_ids[i]:
+                    if (spilled_out is not None or spilled_with_subs is not None) and sub_ids[i]:
                         for s_idx, s_oid in enumerate(sub_ids[i]):
                             if s_oid > 0:
                                 s_eta = sub_etas[i][s_idx] if s_idx < len(sub_etas[i]) else 0
-                                spilled_out.append(
-                                    (
-                                        s_oid,
-                                        unstretch_eta_on_remove(s_eta, now_ms, old_slot_stretch),
-                                    )
+                                _emit_spill(
+                                    s_oid,
+                                    unstretch_eta_on_remove(
+                                        s_eta, now_ms, stretch * old_slot_stretch
+                                    ),
                                 )
                     ids.pop(i)
                     etas.pop(i)
@@ -109,7 +125,7 @@ def decay_slot_sequence(
                         )
                     )
                     if not fits_container:
-                        if spilled_out is not None:
+                        if spilled_out is not None or spilled_with_subs is not None:
                             spill_eta = 0
                             if next_rule is not None:
                                 raw_dur = compute_decay_duration_ms(
@@ -117,18 +133,37 @@ def decay_slot_sequence(
                                 )
                                 if raw_dur > 0:
                                     spill_eta = now_ms + raw_dur
-                            spilled_out.append((new_oid, spill_eta))
-                            for s_idx, s_oid in enumerate(sub_ids[i]):
-                                if s_oid > 0:
-                                    s_eta = sub_etas[i][s_idx] if s_idx < len(sub_etas[i]) else 0
-                                    spilled_out.append(
-                                        (
+                            if (
+                                sub_ids[i]
+                                and new_slot_obj is not None
+                                and new_slot_obj.num_slots > 0
+                            ):
+                                kept_c_ids, kept_c_etas, extra_sp = filter_restretch_sub_slots(
+                                    world_bundle.objects,
+                                    new_slot_obj,
+                                    sub_ids[i],
+                                    sub_etas[i],
+                                    old_slot_stretch,
+                                    now_ms,
+                                    outer_stretch=stretch,
+                                    new_outer_stretch=1.0,
+                                )
+                                _emit_spill(new_oid, spill_eta, kept_c_ids, kept_c_etas)
+                                for o, e in extra_sp:
+                                    _emit_spill(o, e)
+                            else:
+                                _emit_spill(new_oid, spill_eta)
+                                for s_idx, s_oid in enumerate(sub_ids[i]):
+                                    if s_oid > 0:
+                                        s_eta = (
+                                            sub_etas[i][s_idx] if s_idx < len(sub_etas[i]) else 0
+                                        )
+                                        _emit_spill(
                                             s_oid,
                                             unstretch_eta_on_remove(
-                                                s_eta, now_ms, old_slot_stretch
+                                                s_eta, now_ms, stretch * old_slot_stretch
                                             ),
                                         )
-                                    )
                         ids.pop(i)
                         etas.pop(i)
                         sub_ids.pop(i)
@@ -146,11 +181,13 @@ def decay_slot_sequence(
                             sub_etas[i],
                             old_slot_stretch,
                             now_ms,
+                            outer_stretch=stretch,
                         )
                         sub_ids[i] = kept_s_ids
                         sub_etas[i] = kept_s_etas
-                        if spilled_out is not None and spilled_s:
-                            spilled_out.extend(spilled_s)
+                        if (spilled_out is not None or spilled_with_subs is not None) and spilled_s:
+                            for o, e in spilled_s:
+                                _emit_spill(o, e)
             else:
                 etas[i] = 0
                 changed = True
@@ -158,6 +195,7 @@ def decay_slot_sequence(
         if sub_ids[i]:
             inner_cont_obj = world_bundle.objects.get(ids[i])
             inner_stretch = inner_cont_obj.slot_time_stretch if inner_cont_obj is not None else 1.0
+            combined_stretch = stretch * inner_stretch
             s_id_list = list(sub_ids[i])
             s_eta_list = list(sub_etas[i][: len(s_id_list)])
             while len(s_eta_list) < len(s_id_list):
@@ -198,7 +236,7 @@ def decay_slot_sequence(
                                 )
                             )
                             if not fits_inner:
-                                if spilled_out is not None:
+                                if spilled_out is not None or spilled_with_subs is not None:
                                     spill_s_eta = 0
                                     if next_s_rule is not None:
                                         raw_s_dur = compute_decay_duration_ms(
@@ -206,7 +244,7 @@ def decay_slot_sequence(
                                         )
                                         if raw_s_dur > 0:
                                             spill_s_eta = now_ms + raw_s_dur
-                                    spilled_out.append((new_sid, spill_s_eta))
+                                    _emit_spill(new_sid, spill_s_eta)
                                 s_id_list.pop(j)
                                 s_eta_list.pop(j)
                                 continue
@@ -215,7 +253,7 @@ def decay_slot_sequence(
                             s_dur = compute_decay_duration_ms(
                                 next_s_rule,
                                 epoch_seconds=epoch_seconds,
-                                time_stretch=inner_stretch,
+                                time_stretch=combined_stretch,
                             )
                             if s_dur > 0:
                                 next_s_eta = now_ms + s_dur

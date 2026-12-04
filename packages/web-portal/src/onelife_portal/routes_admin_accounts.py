@@ -126,30 +126,6 @@ async def handle_admin_account_update(
         await send_json(stream, conn, 400, {"error": "email_required"})
         return
 
-    st_get, get_resp = await ctx.admin_client.request_json(
-        "POST", "/internal/accounts/get", {"identifier": email}
-    )
-    if st_get >= 500:
-        await send_json(stream, conn, 502, {"error": "upstream_unavailable"})
-        return
-    raw_existing = get_resp.get("account") if st_get == 200 else None
-    if st_get == 404 or not isinstance(raw_existing, dict):
-        await send_json(stream, conn, 404, {"error": "account_not_found"})
-        return
-
-    existing = {str(k): v for k, v in cast(dict[object, object], raw_existing).items()}
-    target_email = as_clean_str(existing.get("email")).lower()
-    if not target_email:
-        await send_json(stream, conn, 502, {"error": "invalid_upstream_account"})
-        return
-    prev_role = as_clean_str(existing.get("role")).lower() or "player"
-    prev_status = as_clean_str(existing.get("status")).lower() or "active"
-    prev_soul_raw = existing.get("soulId")
-    prev_soul: str | None = (
-        prev_soul_raw.strip() if isinstance(prev_soul_raw, str) and prev_soul_raw.strip() else None
-    )
-    prev_note = existing.get("note") if isinstance(existing.get("note"), str) else ""
-
     if "role" in sanitized and not isinstance(sanitized["role"], str):
         await send_json(stream, conn, 400, {"error": "invalid_field_type"})
         return
@@ -174,97 +150,91 @@ async def handle_admin_account_update(
         await send_json(stream, conn, 400, {"error": "invalid_field_type"})
         return
 
-    merged_role = as_clean_str(sanitized["role"]).lower() if "role" in sanitized else prev_role
-    merged_status = (
-        as_clean_str(sanitized["status"]).lower() if "status" in sanitized else prev_status
-    )
-    merged_note = str(sanitized["note"]) if "note" in sanitized else prev_note
-    if "soulId" in sanitized:
+    has_role = "role" in sanitized
+    has_status = "status" in sanitized
+    has_note = "note" in sanitized
+    has_soul = "soulId" in sanitized
+    new_role = as_clean_str(sanitized["role"]).lower() if has_role else ""
+    new_status = as_clean_str(sanitized["status"]).lower() if has_status else ""
+    new_note = str(sanitized["note"]) if has_note else ""
+    new_soul: str | None = None
+    if has_soul:
         raw_soul_in = sanitized["soulId"]
-        merged_soul: str | None = (
-            raw_soul_in.strip() or None if isinstance(raw_soul_in, str) else None
-        )
-    else:
-        merged_soul = prev_soul
-
+        new_soul = raw_soul_in.strip() or None if isinstance(raw_soul_in, str) else None
     raw_key = sanitized.get("key")
     key_str = raw_key.strip() if isinstance(raw_key, str) else ""
     key_provided = bool(key_str)
-
-    role_changed = merged_role != prev_role
-    status_changed = merged_status != prev_status
-    soul_changed = merged_soul != prev_soul
-    note_changed = merged_note != prev_note
 
     ts_start = int(time.time() * 1000)
     audit_action = "account_upsert"
     status: int
     resp: dict[str, object]
-    if not key_provided:
-        if not role_changed and not status_changed and not soul_changed and not note_changed:
-            await send_json(stream, conn, 200, {"ok": True, "account": existing})
-            return
-        if status_changed and not role_changed and not soul_changed and not note_changed:
-            audit_action = "account_status"
+    if not key_provided and has_status and not has_role and not has_soul and not has_note:
+        audit_action = "account_status"
+        status, resp = await ctx.admin_client.request_json(
+            "POST",
+            "/internal/accounts/status",
+            {"identifier": email, "status": new_status, "actor": actor},
+        )
+    elif (
+        not key_provided
+        and has_soul
+        and new_soul is not None
+        and not has_role
+        and not has_status
+        and not has_note
+    ):
+        audit_action = "bind_soul"
+        status, resp = await ctx.admin_client.request_json(
+            "POST",
+            "/internal/bind-soul",
+            {"identifier": email, "soulId": new_soul, "actor": actor},
+        )
+        if status == 409 and resp.get("error") == "soul_already_bound":
+            audit_action = "account_upsert"
             status, resp = await ctx.admin_client.request_json(
                 "POST",
-                "/internal/accounts/status",
-                {"identifier": target_email, "status": merged_status, "actor": actor},
-            )
-            if status == 200:
-                updated_acc: dict[str, object] = {**existing, "status": merged_status}
-                resp = {"ok": True, "account": updated_acc}
-        elif (
-            soul_changed
-            and prev_soul is None
-            and merged_soul is not None
-            and not role_changed
-            and not status_changed
-            and not note_changed
-        ):
-            audit_action = "bind_soul"
-            status, resp = await ctx.admin_client.request_json(
-                "POST",
-                "/internal/bind-soul",
-                {"identifier": target_email, "soulId": merged_soul, "actor": actor},
-            )
-            if status == 200:
-                bound_acc: dict[str, object] = {**existing, "soulId": merged_soul}
-                resp = {"ok": True, "account": bound_acc}
-        else:
-            payload: dict[str, object] = {
-                "email": target_email,
-                "role": merged_role,
-                "status": merged_status,
-                "soulId": merged_soul,
-                "note": merged_note,
-                "actor": actor,
-            }
-            status, resp = await ctx.admin_client.request_json(
-                "POST", "/internal/accounts/upsert", payload
+                "/internal/accounts/upsert",
+                {"email": email, "partial": True, "soulId": new_soul, "actor": actor},
             )
     else:
-        payload = {
-            "email": target_email,
-            "key": key_str,
-            "role": merged_role,
-            "status": merged_status,
-            "soulId": merged_soul,
-            "note": merged_note,
-            "actor": actor,
-        }
+        payload: dict[str, object] = {"email": email, "partial": True, "actor": actor}
+        if key_provided:
+            payload["key"] = key_str
+        if has_role:
+            payload["role"] = new_role
+        if has_status:
+            payload["status"] = new_status
+        if has_soul:
+            payload["soulId"] = new_soul
+        if has_note:
+            payload["note"] = new_note
         status, resp = await ctx.admin_client.request_json(
             "POST", "/internal/accounts/upsert", payload
         )
     ts_end = int(time.time() * 1000)
 
+    target_email = email
+    raw_acc = resp.get("account")
+    res_status = new_status
+    res_role = new_role
+    if isinstance(raw_acc, dict):
+        acc_map = {str(k): v for k, v in cast(dict[object, object], raw_acc).items()}
+        target_email = as_clean_str(acc_map.get("email")).lower() or email
+        res_status = as_clean_str(acc_map.get("status")).lower() or res_status
+        res_role = as_clean_str(acc_map.get("role")).lower() or res_role
+
     ctx.clear_admin_verify_cache()
     if status == 200:
         ctx.record_portal_audit_actor(ts_start, ts_end, audit_action, target_email, actor)
     if status == 200 or status >= 500:
-        if key_provided or merged_status != "active":
+        if (
+            key_provided
+            or (has_status and new_status != "active")
+            or (res_status and res_status != "active")
+        ):
             ctx.revoke_subject_sessions(target_email, kinds=("player", "admin"))
-        elif prev_role == "admin" and merged_role != "admin":
+        elif has_role and res_role != "admin":
             ctx.revoke_subject_sessions(target_email, kinds=("admin",))
 
     await send_json(stream, conn, status, resp)

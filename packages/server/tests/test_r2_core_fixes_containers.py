@@ -270,7 +270,7 @@ def test_r2_issue3_handheld_container_take_and_put() -> None:
     assert d_put.held_changes[0].new_held_object_id == 200
     assert d_put.held_changes[0].new_held_contained_ids == (201,)
     assert d_put.held_changes[0].new_held_contained_sub_ids == ((202,),)
-    assert d_put.held_changes[0].new_held_contained_sub_etas_ms == ((50_000,),)
+    assert d_put.held_changes[0].new_held_contained_sub_etas_ms == ((30_000,),)
 
     # 3b. Reject 3-level nesting when ground tile already has contained_sub_ids
     deep_ground = TileSnapshot(
@@ -310,7 +310,7 @@ def test_r2_issue3_handheld_container_take_and_put() -> None:
     assert len(d_take.tile_changes) == 1
     assert d_take.tile_changes[0].new_object_id == 201
     assert d_take.tile_changes[0].contained_ids == (202,)
-    assert d_take.tile_changes[0].contained_decay_etas_ms == (50_000,)
+    assert d_take.tile_changes[0].contained_decay_etas_ms == (90_000,)
     assert len(d_take.held_changes) == 1
     assert d_take.held_changes[0].new_held_contained_ids == (202,)
     assert d_take.held_changes[0].new_held_contained_sub_ids == ()

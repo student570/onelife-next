@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,7 @@ from onelife_asset_compiler.validators.integrity_validator import load_quirks_al
 from onelife_schema import CategoryDef, ObjectDef, ObjectTags, TransitionRule
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DATA_DIR = REPO_ROOT / "OneLifeData7"
+DATA_DIR = Path(os.environ.get("ONELIFE_DATA7_DIR") or (REPO_ROOT / "OneLifeData7"))
 ALLOWLIST_PATH = REPO_ROOT / "packages" / "asset-compiler" / "quirks_allowlist.toml"
 
 
@@ -285,8 +286,18 @@ def test_real_data_parity_for_all_fixes() -> None:
     # Fix 11: zero polluted change_chance==0.0 transitions
     assert not any(r.actor_change_chance == 0.0 or r.target_change_chance == 0.0 for r in rules)
 
-    # Fix 13b: zero dead last_use rules left in compiled bank
-    assert not any(r.last_use_actor or r.last_use_target for r in rules)
+    # Fix 13b: only single-use non-permanent deadly weapon (actor, 0, LA=True, LT=False) PvP rules
+    # may remain with last_use flags; all other _LA/_LT rules must be pruned.
+    remaining_last_use = [r for r in rules if r.last_use_actor or r.last_use_target]
+    for r in remaining_last_use:
+        actor_obj = exp_objs.get(r.actor)
+        assert r.last_use_actor is True
+        assert r.last_use_target is False
+        assert r.target == 0
+        assert actor_obj is not None
+        assert actor_obj.num_uses <= 1
+        assert actor_obj.deadly_distance > 0
+        assert not actor_obj.tags.permanent
 
     # Fix 3: key reverseUse + _LT full-state transitions exist
     for actor_id, target_id, expected_nt in (

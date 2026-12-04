@@ -21,7 +21,8 @@ from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import AppendEvent, PersistenceWorker
 
 _MAX_BODY_BYTES: int = 65536
-_MAX_CONCURRENT_CLIENTS: int = 32
+_MAX_CONCURRENT_CLIENTS: int = 128
+_CONN_ACQUIRE_TIMEOUT_SEC: float = 0.5
 _TRANSPORT_ERRORS = (
     anyio.EndOfStream,
     anyio.ClosedResourceError,
@@ -96,9 +97,11 @@ class InternalAdminServer:
             await listener.serve(self._handle_client)
 
     async def _handle_client(self, stream: SocketStream) -> None:
-        try:
-            self._conn_limiter.acquire_nowait()
-        except anyio.WouldBlock:
+        acquired = False
+        with anyio.move_on_after(_CONN_ACQUIRE_TIMEOUT_SEC):
+            await self._conn_limiter.acquire()
+            acquired = True
+        if not acquired:
             with anyio.CancelScope(shield=True):
                 try:
                     await stream.aclose()

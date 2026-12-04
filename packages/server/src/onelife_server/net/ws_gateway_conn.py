@@ -219,6 +219,7 @@ async def run_writer_loop(
                     code=CloseReason.NORMAL_CLOSURE, reason="session_ended"
                 )
             )
+            await anyio.sleep(0.25)
     except (RemoteProtocolError, LocalProtocolError) as exc:
         log.warning("ws_writer_protocol_error", error=str(exc))
     except (anyio.ClosedResourceError, anyio.BrokenResourceError, TimeoutError, OSError):

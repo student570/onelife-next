@@ -21,6 +21,7 @@ from onelife_portal.db_leaderboards import (
     build_leaderboard_snapshot,
     slice_leaderboard_snapshot,
 )
+from onelife_portal.http_helpers import sanitize_json_value
 
 MAX_LEADERBOARD_LIMIT: int = 100
 MAX_HISTORY_PAGE_SIZE: int = 100
@@ -113,9 +114,8 @@ class ReadOnlyPortalDB:
                 continue
             if isinstance(decoded, dict):
                 raw_map = cast(dict[object, object], decoded)
-                out.append(
-                    (_as_int(seq_raw), _as_int(ts_raw), {str(k): v for k, v in raw_map.items()})
-                )
+                sanitized = cast(dict[str, object], sanitize_json_value(raw_map))
+                out.append((_as_int(seq_raw), _as_int(ts_raw), sanitized))
         return out
 
     def _read_events(
@@ -260,21 +260,31 @@ class ReadOnlyPortalDB:
         return self._slice_leaderboard_snapshot(snapshot, capped)
 
     def are_souls_bonded(self, soul_a: str, soul_b: str) -> bool:
-        """Return True if soul_a and soul_b share any recorded relation_history event."""
+        """Return True if soul_a and soul_b have an active (undissolved) relation_history bond."""
         a_low = soul_a.strip().lower()
         b_low = soul_b.strip().lower()
         if not a_low or not b_low:
             return False
         if a_low == b_low:
             return True
-        for _seq, _ts_ms, rec in self._iter_events("relation_history"):
+        matching: list[tuple[int, int, str]] = []
+        for seq, ts_ms, rec in self._iter_events("relation_history"):
             sa = rec.get("soul_a")
             sb = rec.get("soul_b")
             sa_low = sa.strip().lower() if isinstance(sa, str) else ""
             sb_low = sb.strip().lower() if isinstance(sb, str) else ""
             if (sa_low == a_low and sb_low == b_low) or (sa_low == b_low and sb_low == a_low):
-                return True
-        return False
+                matching.append((seq, ts_ms, str(rec.get("event", "")).strip().lower()))
+        if not matching:
+            return False
+        matching.sort(key=lambda item: (item[0], item[1]))
+        active = False
+        for _seq, _ts_ms, ev in matching:
+            if ev in ("formed", "golden_couple"):
+                active = True
+            elif ev == "dissolved":
+                active = False
+        return active
 
     def _format_life_item(self, seq: int, rec: dict[str, object]) -> dict[str, object]:
         return {

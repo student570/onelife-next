@@ -45,6 +45,7 @@ class AuthErrorCode(StrEnum):
     ACCOUNT_INACTIVE = "account_inactive"
     VERSION_MISMATCH = "version_mismatch"
     SERVER_BUSY = "server_busy"
+    RATE_LIMITED = "rate_limited"
 
 
 class TileDelta(msgspec.Struct, frozen=True):
@@ -200,6 +201,7 @@ class PlayerStatsUpdate(msgspec.Struct, tag_field="t", tag="stats_update", froze
     bleeding: bool = False
     dying: bool = False
     fever: bool = False
+    yum_chain: int = 0
 
 
 class SoulAwaken(msgspec.Struct, tag_field="t", tag="soul_awaken", frozen=True):

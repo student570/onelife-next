@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Protocol
 
 import msgspec
@@ -25,6 +25,7 @@ class TileSnapshot(msgspec.Struct, frozen=True):
     floor_id: int = 0
     contained_sub_ids: tuple[tuple[int, ...], ...] = ()
     contained_sub_etas_ms: tuple[tuple[int, ...], ...] = ()
+    biome: int | None = None
 
 
 class PlayerSnapshot(msgspec.Struct, frozen=True):
@@ -172,6 +173,7 @@ class CombatInjuryDelta(msgspec.Struct, frozen=True):
     wound_object_id: int = 0
     x: int = 0
     y: int = 0
+    metadata_id: int = 0
 
 
 class AuditEventDelta(msgspec.Struct, frozen=True):
@@ -241,8 +243,10 @@ class StepContext:
         "rejected_move_seen",
         "sim_rng",
         "system_hints",
+        "tile_biome_fn",
         "tile_changes",
         "transition_index",
+        "var_serial_counters",
         "world_bundle",
         "world_objects",
     )
@@ -259,6 +263,8 @@ class StepContext:
         sim_rng: random.Random,
         epoch_seconds: int,
         property_guard: PropertyAccessGuard | None,
+        var_serial_counters: dict[int, int] | None = None,
+        tile_biome_fn: Callable[[int, int], int | None] | None = None,
     ) -> None:
         self.local_players: dict[int, PlayerSnapshot] = dict(players)
         self.local_tiles: dict[tuple[int, int], TileSnapshot] = dict(tiles)
@@ -269,6 +275,10 @@ class StepContext:
         self.sim_rng: random.Random = sim_rng
         self.epoch_seconds: int = epoch_seconds
         self.property_guard: PropertyAccessGuard | None = property_guard
+        self.tile_biome_fn: Callable[[int, int], int | None] | None = tile_biome_fn
+        self.var_serial_counters: dict[int, int] = (
+            var_serial_counters if var_serial_counters is not None else {}
+        )
 
         self.moves: list[MoveDelta] = []
         self.tile_changes: list[TileChangedDelta] = []

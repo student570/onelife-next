@@ -103,7 +103,7 @@ def _write_json_atomic(path: Path, doc: dict[str, object]) -> None:
 def create_online_sqlite_snapshot(db_path: Path, dest_path: Path) -> tuple[Path, str, int]:
     """Create a consistent point-in-time SQLite snapshot using stepped Connection.backup()."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    quoted_path = urllib.parse.quote(db_path.resolve().as_posix(), safe="/")
+    quoted_path = urllib.parse.quote(db_path.resolve().as_posix(), safe="/:")
     src_uri = f"file:{quoted_path}?mode=ro"
     src_conn: sqlite3.Connection | None = None
     dst_conn: sqlite3.Connection | None = None
@@ -167,7 +167,7 @@ def restore_and_verify_backup(
                 f"Backup raw SQLite SHA-256 mismatch: expected {expected_raw_sha256}, "
                 f"got {actual_raw_sha}"
             )
-        quoted = urllib.parse.quote(tmp_path.resolve().as_posix(), safe="/")
+        quoted = urllib.parse.quote(tmp_path.resolve().as_posix(), safe="/:")
         conn = sqlite3.connect(f"file:{quoted}?mode=ro", uri=True, timeout=10.0)
         try:
             row = conn.execute("PRAGMA quick_check;").fetchone()

@@ -255,12 +255,12 @@ func update_from_entity(ed: Dictionary) -> void:
 	_has_state_sig = true
 	rebuild_count += 1
 
-	_held_player_id = int(ed.get("held_player_id", 0))
-	_held_object_id = int(ed.get("held_object_id", 0))
+	_held_player_id = HudStatsBinder.safe_int(ed, "held_player_id", 0)
+	_held_object_id = HudStatsBinder.safe_int(ed, "held_object_id", 0)
 	if _held_object_id != _prev_held_oid_for_page or _held_object_id <= 0:
 		_contained_page_offset = 0
 		_prev_held_oid_for_page = _held_object_id
-	var next_mount_oid: int = int(ed.get("mounted_object_id", 0))
+	var next_mount_oid: int = HudStatsBinder.safe_int(ed, "mounted_object_id", 0)
 	if next_mount_oid != _prev_mounted_oid_for_page or next_mount_oid <= 0:
 		_mount_contained_page_offset = 0
 		_prev_mounted_oid_for_page = next_mount_oid
@@ -290,10 +290,10 @@ func update_from_entity(ed: Dictionary) -> void:
 	if raw_hcont_check is Array:
 		var hc_chk: Array = raw_hcont_check
 		for hcv: Variant in hc_chk:
-			if int(hcv) > 0:
+			if HudStatsBinder.safe_int_val(hcv, 0) > 0:
 				has_held_cont = true
 				break
-	var has_mount_now: bool = int(ed.get("mounted_object_id", 0)) > 0
+	var has_mount_now: bool = next_mount_oid > 0
 	var slot_caps: Vector2i = _get_visible_slot_caps(has_held_cont, has_mount_now)
 
 	_rebuild_contained_slots(ed.get("held_contained_ids", []), slot_caps.x, ed.get("held_contained_sub_ids", []))

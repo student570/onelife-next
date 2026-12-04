@@ -3,96 +3,20 @@
 from __future__ import annotations
 
 import logging
-import math
 
 import msgspec
 from onelife_schema.assets import ObjectDef, TransitionRule
 
+from onelife_asset_compiler.expanders._used_transition_helpers import (
+    build_steps,
+    eligible_dummies_with_self,
+    resolve_last_use_no_change,
+    round_half_up_c,
+)
+
 MAX_EXPANSIONS_PER_RULE = 4096
 
 logger = logging.getLogger(__name__)
-
-
-def _round_half_up_c(val: float) -> int:
-    """Approximate C lrint() behavior for positive non-negative fractions."""
-    return math.floor(val + 0.5)
-
-
-def _build_steps(
-    obj: ObjectDef | None,
-    new_obj: ObjectDef | None,
-    orig_id: int,
-    orig_new_id: int,
-    reverse_use: bool,
-    no_use: bool,
-    min_use_fraction: float,
-) -> tuple[bool, list[tuple[int, int, int]]]:
-    """Return (did_decrement, list of (from_id, to_id, no_change_id))."""
-    if (
-        obj is not None
-        and new_obj is not None
-        and obj.num_uses > 1
-        and obj.num_uses == new_obj.num_uses
-    ):
-        steps: list[tuple[int, int, int]] = []
-        dir_step = 1 if reverse_use else -1
-        if no_use:
-            dir_step = 0
-            steps.append((obj.id, new_obj.id, new_obj.id))
-
-        for u in range(obj.num_uses):
-            if (u + 1) / float(obj.num_uses) < min_use_fraction:
-                continue
-            u_to = u + dir_step
-            from_id = -1
-            if u < obj.num_uses - 1:
-                from_id = obj.use_dummy_ids[u]
-            elif dir_step == -1:
-                from_id = obj.id
-
-            to_id = -1
-            no_change_id = -1
-            if 0 <= u_to < obj.num_uses - 1:
-                to_id = new_obj.use_dummy_ids[u_to]
-                no_change_id = new_obj.use_dummy_ids[u] if u < obj.num_uses - 1 else new_obj.id
-            elif u_to < 0:
-                pass
-            elif u_to >= obj.num_uses - 1:
-                to_id = new_obj.id
-                if dir_step == 1 and from_id != -1:
-                    no_change_id = (
-                        new_obj.use_dummy_ids[u] if u < new_obj.num_uses - 1 else new_obj.id
-                    )
-                else:
-                    no_change_id = new_obj.id
-
-            if from_id != -1 and to_id != -1:
-                steps.append((from_id, to_id, no_change_id))
-
-        return True, steps
-
-    if obj is not None and reverse_use and new_obj is not None and new_obj.num_uses > 1:
-        return False, [(obj.id, new_obj.use_dummy_ids[0], -1)]
-
-    steps = [(orig_id, orig_new_id, orig_new_id)]
-    if obj is not None and obj.num_uses > 1:
-        for u in range(obj.num_uses - 1):
-            use_fraction = (u + 1) / float(obj.num_uses)
-            if use_fraction >= min_use_fraction:
-                steps.append((obj.use_dummy_ids[u], orig_new_id, orig_new_id))
-    return False, steps
-
-
-def _eligible_dummies_with_self(
-    obj: ObjectDef | None, orig_id: int, min_use_fraction: float
-) -> list[int]:
-    out: list[int] = []
-    if obj is not None and obj.num_uses > 1:
-        for u in range(obj.num_uses - 1):
-            if (u + 1) / float(obj.num_uses) >= min_use_fraction:
-                out.append(obj.use_dummy_ids[u])
-    out.append(orig_id)
-    return out
 
 
 def expand_used_object_transitions(
@@ -109,6 +33,15 @@ def expand_used_object_transitions(
         for r in rules
         if r.source_kind == "authored"
     }
+    la_keys: set[tuple[int, int]] = {(r.actor, r.target) for r in rules if r.last_use_actor}
+    lt_keys: set[tuple[int, int]] = {(r.actor, r.target) for r in rules if r.last_use_target}
+    non_lt_by_key: dict[tuple[int, int, bool], TransitionRule] = {
+        (r.actor, r.target, r.last_use_actor): r for r in rules if not r.last_use_target
+    }
+    non_la_by_key: dict[tuple[int, int, bool], TransitionRule] = {
+        (r.actor, r.target, r.last_use_target): r for r in rules if not r.last_use_actor
+    }
+
     to_delete: list[tuple[int, int, bool, bool]] = []
     deleted_keys: set[tuple[int, int, bool, bool]] = set()
     normal_additions: list[TransitionRule] = []
@@ -180,10 +113,13 @@ def expand_used_object_transitions(
                 )
                 target_use_tag_processed = True
 
+        pair_key = (tr.actor, tr.target)
+        has_la = pair_key in la_keys
+        has_lt = pair_key in lt_keys
         processed = False
 
         if not tr.last_use_target and not tr.last_use_actor:
-            actor_dec, actor_steps = _build_steps(
+            actor_dec, actor_mapped, actor_steps = build_steps(
                 actor,
                 new_actor,
                 base.actor,
@@ -191,8 +127,9 @@ def expand_used_object_transitions(
                 tr.reverse_use_actor,
                 tr.no_use_actor,
                 tr.actor_min_use_fraction,
+                has_last_use=has_la,
             )
-            target_dec, target_steps = _build_steps(
+            target_dec, target_mapped, target_steps = build_steps(
                 target,
                 new_target,
                 base.target,
@@ -200,9 +137,10 @@ def expand_used_object_transitions(
                 tr.reverse_use_target,
                 tr.no_use_target,
                 tr.target_min_use_fraction,
+                has_last_use=has_lt,
             )
 
-            if actor_dec or target_dec:
+            if actor_dec or target_dec or actor_mapped or target_mapped:
                 if len(actor_steps) * len(target_steps) > MAX_EXPANSIONS_PER_RULE:
                     raise ValueError(
                         f"Used-object transition Cartesian product for ({tr.actor}, {tr.target}) "
@@ -237,7 +175,7 @@ def expand_used_object_transitions(
                     and target.num_uses == new_actor.num_uses
                     and target.use_chance == new_actor.use_chance
                 ):
-                    actor_cands = _eligible_dummies_with_self(
+                    actor_cands = eligible_dummies_with_self(
                         actor, base.actor, tr.actor_min_use_fraction
                     )
                     for u in range(target.num_uses - 1):
@@ -252,6 +190,9 @@ def expand_used_object_transitions(
                                     new_actor=new_actor.use_dummy_ids[u],
                                 )
                             )
+                    for a_id in actor_cands:
+                        if a_id != base.actor:
+                            _append_rule(msgspec.structs.replace(base, actor=a_id))
                     processed = True
                 elif (
                     actor is not None
@@ -260,7 +201,7 @@ def expand_used_object_transitions(
                     and actor.num_uses == new_target.num_uses
                     and actor.use_chance == new_target.use_chance
                 ):
-                    target_cands = _eligible_dummies_with_self(
+                    target_cands = eligible_dummies_with_self(
                         target, base.target, tr.target_min_use_fraction
                     )
                     for u in range(actor.num_uses - 1):
@@ -275,6 +216,9 @@ def expand_used_object_transitions(
                                     new_target=new_target.use_dummy_ids[u],
                                 )
                             )
+                    for t_id in target_cands:
+                        if t_id != base.target:
+                            _append_rule(msgspec.structs.replace(base, target=t_id))
                     processed = True
                 elif (
                     target is not None
@@ -282,14 +226,14 @@ def expand_used_object_transitions(
                     and target.num_uses > 1
                     and new_target.num_uses > 1
                 ):
-                    actor_cands = _eligible_dummies_with_self(
+                    actor_cands = eligible_dummies_with_self(
                         actor, base.actor, tr.actor_min_use_fraction
                     )
                     for u in range(target.num_uses - 1):
                         if (u + 1) / float(target.num_uses) < tr.target_min_use_fraction:
                             continue
                         use_fraction = (u + 1) / float(target.num_uses)
-                        uses_left = _round_half_up_c(use_fraction * new_target.num_uses) - 1
+                        uses_left = round_half_up_c(use_fraction * new_target.num_uses) - 1
                         uses_left = max(0, min(uses_left, new_target.num_uses - 2))
                         for a_id in actor_cands:
                             _append_rule(
@@ -300,8 +244,12 @@ def expand_used_object_transitions(
                                     new_target=new_target.use_dummy_ids[uses_left],
                                 )
                             )
+                    for a_id in actor_cands:
+                        if a_id != base.actor:
+                            _append_rule(msgspec.structs.replace(base, actor=a_id))
                     processed = True
 
+        preserve_pvp_last_use = False
         if not processed:
             if tr.last_use_actor or tr.last_use_target:
                 actor_valid = not tr.last_use_actor or (
@@ -311,7 +259,16 @@ def expand_used_object_transitions(
                     target is not None and target.num_uses > 1 and bool(target.use_dummy_ids)
                 )
                 if not (actor_valid and target_valid):
-                    if (tr.actor, tr.target) in allowed_legacy_last_use:
+                    if (
+                        tr.last_use_actor
+                        and not tr.last_use_target
+                        and tr.target == 0
+                        and actor is not None
+                        and actor.deadly_distance > 0
+                        and not actor.tags.permanent
+                    ):
+                        preserve_pvp_last_use = True
+                    elif (tr.actor, tr.target) in allowed_legacy_last_use:
                         logger.debug(
                             "Ignoring allowlisted legacy last_use transition (%d, %d) "
                             "targeting object with num_uses <= 1",
@@ -334,27 +291,58 @@ def expand_used_object_transitions(
                     # Exempt both last_use sides from min_use_fraction so terminal transitions fire.
                     cur_a = actor.use_dummy_ids[0] if not tr.reverse_use_actor else base.actor
                     cur_t = target.use_dummy_ids[0] if not tr.reverse_use_target else base.target
+                    norm_a = non_la_by_key.get(
+                        (tr.actor, tr.target, tr.last_use_target)
+                    ) or non_la_by_key.get((tr.actor, tr.target, False))
+                    norm_t = non_lt_by_key.get(
+                        (tr.actor, tr.target, tr.last_use_actor)
+                    ) or non_lt_by_key.get((tr.actor, tr.target, False))
+                    no_chg_a = resolve_last_use_no_change(
+                        actor,
+                        cur_a,
+                        tr.reverse_use_actor,
+                        norm_a.new_actor if norm_a is not None else None,
+                        objects,
+                    )
+                    no_chg_t = resolve_last_use_no_change(
+                        target,
+                        cur_t,
+                        tr.reverse_use_target,
+                        norm_t.new_target if norm_t is not None else None,
+                        objects,
+                    )
                     _append_rule(
                         msgspec.structs.replace(
                             base,
                             actor=cur_a,
                             target=cur_t,
+                            actor_min_use_fraction=0.0,
+                            target_min_use_fraction=0.0,
                             actor_change_chance=actor_use_chance,
                             target_change_chance=target_use_chance,
-                            new_actor_no_change=cur_a,
-                            new_target_no_change=cur_t,
+                            new_actor_no_change=no_chg_a,
+                            new_target_no_change=no_chg_t,
                         )
                     )
                 elif tr.last_use_actor and actor is not None:
                     # Exempt last_use actor side from actor_min_use_fraction.
                     cur_a = actor.use_dummy_ids[0] if not tr.reverse_use_actor else base.actor
+                    norm_a = non_la_by_key.get((tr.actor, tr.target, False))
+                    no_chg_a = resolve_last_use_no_change(
+                        actor,
+                        cur_a,
+                        tr.reverse_use_actor,
+                        norm_a.new_actor if norm_a is not None else None,
+                        objects,
+                    )
                     step_base = msgspec.structs.replace(
                         base,
                         actor=cur_a,
+                        actor_min_use_fraction=0.0,
                         actor_change_chance=actor_use_chance,
-                        new_actor_no_change=cur_a,
+                        new_actor_no_change=no_chg_a,
                     )
-                    target_dec, target_steps = _build_steps(
+                    target_dec, _, target_steps = build_steps(
                         target,
                         new_target,
                         step_base.target,
@@ -362,6 +350,7 @@ def expand_used_object_transitions(
                         tr.reverse_use_target,
                         tr.no_use_target,
                         tr.target_min_use_fraction,
+                        has_last_use=has_lt,
                     )
                     for t_from, t_to, t_no_chg in target_steps:
                         _append_rule(
@@ -376,13 +365,22 @@ def expand_used_object_transitions(
                 elif tr.last_use_target and target is not None:
                     # Exempt last_use target side from target_min_use_fraction.
                     cur_t = target.use_dummy_ids[0] if not tr.reverse_use_target else base.target
+                    norm_t = non_lt_by_key.get((tr.actor, tr.target, False))
+                    no_chg_t = resolve_last_use_no_change(
+                        target,
+                        cur_t,
+                        tr.reverse_use_target,
+                        norm_t.new_target if norm_t is not None else None,
+                        objects,
+                    )
                     step_base = msgspec.structs.replace(
                         base,
                         target=cur_t,
+                        target_min_use_fraction=0.0,
                         target_change_chance=target_use_chance,
-                        new_target_no_change=cur_t,
+                        new_target_no_change=no_chg_t,
                     )
-                    actor_dec, actor_steps = _build_steps(
+                    actor_dec, _, actor_steps = build_steps(
                         actor,
                         new_actor,
                         step_base.actor,
@@ -390,6 +388,7 @@ def expand_used_object_transitions(
                         tr.reverse_use_actor,
                         tr.no_use_actor,
                         tr.actor_min_use_fraction,
+                        has_last_use=has_la,
                     )
                     for a_from, a_to, a_no_chg in actor_steps:
                         _append_rule(
@@ -442,10 +441,10 @@ def expand_used_object_transitions(
                                 )
                             )
             else:
-                actor_dummies = _eligible_dummies_with_self(
+                actor_dummies = eligible_dummies_with_self(
                     actor, tr.actor, tr.actor_min_use_fraction
                 )
-                target_dummies = _eligible_dummies_with_self(
+                target_dummies = eligible_dummies_with_self(
                     target, tr.target, tr.target_min_use_fraction
                 )
 
@@ -462,7 +461,7 @@ def expand_used_object_transitions(
         if not rule_additions and target_use_tag_processed:
             _append_rule(base)
 
-        if tr.last_use_actor or tr.last_use_target:
+        if (tr.last_use_actor or tr.last_use_target) and not preserve_pvp_last_use:
             to_delete.append(orig_key)
             deleted_keys.add(orig_key)
             last_use_additions.extend(rule_additions)

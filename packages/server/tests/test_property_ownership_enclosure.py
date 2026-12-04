@@ -189,6 +189,9 @@ def test_bounded_bfs_enclosure_and_cache_invalidation(tmp_path: Path) -> None:
         )
         alice, _ = eng.spawn_player_session(1, "alice", soul_id="soul-alice")
         bob, _ = eng.spawn_player_session(2, "bob", soul_id="soul-bob")
+        bob.mother_entity_id = 0
+        bob.ancestor_ids = ()
+        bob.lineage_eve_id = bob.entity_id
 
         _build_5x5_enclosure(eng, alice.entity_id, bundle.objects, cx=10, cy=10, now_ms=100_000)
 

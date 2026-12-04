@@ -142,15 +142,15 @@ func toggle_blacklist(name_or_id: String) -> bool:
 	return true
 
 func is_message_blocked(msg: Dictionary) -> bool:
-	var is_sys: bool = bool(msg.get("is_system", false))
+	var is_sys: bool = HudStatsBinder.safe_bool(msg, "is_system", false)
 	if is_sys:
 		return false
 	if _no_chat:
 		return true
-	var speaker: String = str(msg.get("speaker_name", "")).strip_edges().to_lower()
+	var speaker: String = HudStatsBinder.safe_str(msg, "speaker_name", "").strip_edges().to_lower()
 	if speaker != "" and _blacklist.has(speaker):
 		return true
-	var speaker_eid: int = int(msg.get("speaker_entity_id", 0))
+	var speaker_eid: int = HudStatsBinder.safe_int(msg, "speaker_entity_id", 0)
 	if speaker_eid > 0 and _blacklist.has(str(speaker_eid)):
 		return true
 	return false
@@ -158,14 +158,14 @@ func is_message_blocked(msg: Dictionary) -> bool:
 func append_chat(msg: Dictionary) -> void:
 	if is_message_blocked(msg):
 		return
-	var is_sys: bool = bool(msg.get("is_system", false))
-	var speaker: String = str(msg.get("speaker_name", "")).strip_edges()
+	var is_sys: bool = HudStatsBinder.safe_bool(msg, "is_system", false)
+	var speaker: String = HudStatsBinder.safe_str(msg, "speaker_name", "").strip_edges()
 	_messages.append(msg)
 	while _messages.size() > MAX_LOG_LINES:
 		var _drop_m: Variant = _messages.pop_front()
-	var text: String = str(msg.get("text", ""))
-	var is_curse: bool = bool(msg.get("is_curse", false))
-	var is_err: bool = bool(msg.get("is_error", false))
+	var text: String = HudStatsBinder.safe_str(msg, "text", "")
+	var is_curse: bool = HudStatsBinder.safe_bool(msg, "is_curse", false)
+	var is_err: bool = HudStatsBinder.safe_bool(msg, "is_error", false)
 	if is_sys:
 		var hdr_color: Color = UiTheme.COLOR_CRIMSON if is_err else UiTheme.COLOR_AMBER
 		var body_color: Color = UiTheme.COLOR_CRIMSON if is_err else UiTheme.COLOR_CREAM

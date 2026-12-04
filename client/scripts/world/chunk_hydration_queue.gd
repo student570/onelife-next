@@ -12,6 +12,8 @@ var _near_order: Array[Vector2i] = []
 var _near_head: int = 0
 var _far_order: Array[Vector2i] = []
 var _far_head: int = 0
+var _overflow_chunks: Dictionary = {}
+var _evicted_far_coords: Array[Vector2i] = []
 
 
 func enqueue(
@@ -22,16 +24,16 @@ func enqueue(
 	is_hydrated: bool = false,
 	floor_id: int = 0,
 	priority_near: bool = false,
-) -> void:
+) -> bool:
 	var existed: bool = _jobs.has(coord)
 	var effective_near: bool = priority_near
 	if not existed:
 		if _jobs.size() >= MAX_QUEUE_CAPACITY:
 			if priority_near:
 				if not _evict_one_far():
-					return
+					return false
 			else:
-				return
+				return false
 		if priority_near:
 			_near_order.append(coord)
 		else:
@@ -52,6 +54,7 @@ func enqueue(
 		"floor_id": floor_id,
 		"priority_near": effective_near,
 	}
+	return true
 
 
 func _evict_one_far() -> bool:
@@ -62,16 +65,57 @@ func _evict_one_far() -> bool:
 			var j: Dictionary = _jobs[coord]
 			if not bool(j.get("priority_near", false)):
 				var _er: bool = _jobs.erase(coord)
+				_evicted_far_coords.append(coord)
 				_maybe_compact_far()
 				return true
 	_maybe_compact_far()
 	return false
 
 
+func mark_overflow_chunk(chunk_key: Vector2i) -> void:
+	_overflow_chunks[chunk_key] = true
+
+
+func erase_overflow_chunk(chunk_key: Vector2i) -> void:
+	var _eo: bool = _overflow_chunks.erase(chunk_key)
+
+
+func is_overflow_chunk(chunk_key: Vector2i) -> bool:
+	return _overflow_chunks.has(chunk_key)
+
+
+func has_overflow_chunks() -> bool:
+	return not _overflow_chunks.is_empty()
+
+
+func get_overflow_chunk_keys() -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	for ck_v: Variant in _overflow_chunks.keys():
+		var ck: Vector2i = ck_v
+		out.append(ck)
+	return out
+
+
+func drain_evicted_coords() -> Array[Vector2i]:
+	if _evicted_far_coords.is_empty():
+		return []
+	var out: Array[Vector2i] = _evicted_far_coords.duplicate()
+	_evicted_far_coords.clear()
+	return out
+
+
+func has_coord(coord: Vector2i) -> bool:
+	return _jobs.has(coord)
+
+
+func remaining_capacity() -> int:
+	return maxi(0, MAX_QUEUE_CAPACITY - _jobs.size())
+
+
 func remove_coord(coord: Vector2i) -> void:
 	var _er: bool = _jobs.erase(coord)
 	if _jobs.is_empty():
-		clear()
+		_reset_job_orders()
 
 
 func pop_one() -> Dictionary:
@@ -85,7 +129,7 @@ func pop_one() -> Dictionary:
 			var _er: bool = _jobs.erase(coord)
 			_maybe_compact_near()
 			if _jobs.is_empty():
-				clear()
+				_reset_job_orders()
 			return job
 	_maybe_compact_near()
 
@@ -97,11 +141,11 @@ func pop_one() -> Dictionary:
 			var _er: bool = _jobs.erase(coord)
 			_maybe_compact_far()
 			if _jobs.is_empty():
-				clear()
+				_reset_job_orders()
 			return job
 	_maybe_compact_far()
 	if _jobs.is_empty():
-		clear()
+		_reset_job_orders()
 	return {}
 
 
@@ -127,7 +171,7 @@ func pop_batch(max_count: int) -> Array[Dictionary]:
 			out.append(job)
 	_maybe_compact_far()
 	if _jobs.is_empty():
-		clear()
+		_reset_job_orders()
 	return out
 
 
@@ -150,6 +194,7 @@ func _maybe_compact_far() -> void:
 
 
 func purge_chunk(chunk_key: Vector2i, chunk_size: int) -> void:
+	var _eov: bool = _overflow_chunks.erase(chunk_key)
 	if _jobs.is_empty():
 		return
 	var to_remove: Array[Vector2i] = []
@@ -160,11 +205,15 @@ func purge_chunk(chunk_key: Vector2i, chunk_size: int) -> void:
 	for c: Vector2i in to_remove:
 		var _er: bool = _jobs.erase(c)
 	if _jobs.is_empty():
-		clear()
+		_reset_job_orders()
 
 
 func purge_chunks_set(unload_set: Dictionary, chunk_size: int) -> void:
-	if _jobs.is_empty() or unload_set.is_empty():
+	if unload_set.is_empty():
+		return
+	for ck_v: Variant in unload_set.keys():
+		var _eov: bool = _overflow_chunks.erase(ck_v)
+	if _jobs.is_empty():
 		return
 	var to_remove: Array[Vector2i] = []
 	for coord_v: Variant in _jobs.keys():
@@ -174,7 +223,7 @@ func purge_chunks_set(unload_set: Dictionary, chunk_size: int) -> void:
 	for c: Vector2i in to_remove:
 		var _er: bool = _jobs.erase(c)
 	if _jobs.is_empty():
-		clear()
+		_reset_job_orders()
 	else:
 		_compact_live_orders()
 
@@ -203,7 +252,7 @@ func _compact_live_orders() -> void:
 		_far_head = 0
 
 
-func clear() -> void:
+func _reset_job_orders() -> void:
 	_jobs.clear()
 	_near_order.clear()
 	_near_head = 0
@@ -211,8 +260,22 @@ func clear() -> void:
 	_far_head = 0
 
 
+func clear() -> void:
+	_reset_job_orders()
+	_overflow_chunks.clear()
+	_evicted_far_coords.clear()
+
+
 func pending_count() -> int:
 	return _jobs.size()
+
+
+func collect_pending_chunks(chunk_size: int) -> Dictionary:
+	var out: Dictionary = {}
+	for coord_v: Variant in _jobs.keys():
+		var coord: Vector2i = coord_v
+		out[tile_to_chunk(coord, chunk_size)] = true
+	return out
 
 
 static func tile_to_chunk(tile: Vector2i, chunk_size: int) -> Vector2i:

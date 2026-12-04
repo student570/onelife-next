@@ -380,5 +380,6 @@ def test_admin_partial_update_omits_key_for_supporting_upstream(tmp_path: Path) 
     assert "key" not in received_upserts[0]
     assert received_upserts[0]["actor"] == "boss@local"
     assert received_upserts[0]["note"] == "new-note"
-    assert received_upserts[0]["soulId"] == "BobSoul"
-    assert received_upserts[0]["role"] == "player"
+    assert received_upserts[0]["partial"] is True
+    assert "soulId" not in received_upserts[0]
+    assert "role" not in received_upserts[0]

@@ -56,6 +56,7 @@ var _cached_held_flipped: bool = false
 var _cached_clothing_ids: Array[int] = []
 var _cached_clothing_flipped: bool = false
 var _has_cached_clothing: bool = false
+var _clothing_contained_cache: Dictionary = {}
 
 var _anchor_oid: int = -1
 var _anchor_gen: int = -1

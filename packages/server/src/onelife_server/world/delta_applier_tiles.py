@@ -196,9 +196,8 @@ def apply_tile_changes(
                 if path:
                     first_step = path[0]
                     dest_prev_oid = grid.get_tile(first_step[0], first_step[1]).object_id
-                    moved_coords[(tc.x, tc.y)] = first_step
                     motion_events: list[AuditEventDelta] = []
-                    animal_motion.start_motion(
+                    moved_first = animal_motion.start_motion(
                         x=tc.x,
                         y=tc.y,
                         object_id=tc.new_object_id,
@@ -215,6 +214,22 @@ def apply_tile_changes(
                         decay_events=motion_events,
                         source_object_id=prev_tile.object_id,
                     )
+                    if moved_first:
+                        moved_coords[(tc.x, tc.y)] = first_step
+                    else:
+                        first_step = (tc.x, tc.y)
+                        stay_cc, _ = world_to_chunk(tc.x, tc.y)
+                        changed_tiles_by_chunk.setdefault(stay_cc, []).append(
+                            TileDelta(
+                                x=tc.x,
+                                y=tc.y,
+                                object_id=tc.new_object_id,
+                                contained_ids=tc.contained_ids,
+                                metadata_id=tc.metadata_id,
+                                floor_id=tc.floor_id,
+                                contained_sub_ids=tc_sub_ids,
+                            )
+                        )
                     if audit_events_out is not None and motion_events:
                         audit_events_out.extend(motion_events)
                     if property_manager is not None:
@@ -231,6 +246,7 @@ def apply_tile_changes(
                             actor=actor_ent,
                             world_objects=world_bundle.objects,
                             now_ms=now_ms,
+                            grid=grid,
                         )
                         if first_step != (tc.x, tc.y):
                             property_manager.on_tile_changed(
@@ -241,6 +257,7 @@ def apply_tile_changes(
                                 actor=actor_ent,
                                 world_objects=world_bundle.objects,
                                 now_ms=now_ms,
+                                grid=grid,
                             )
                     for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in tc.overflow_drops:
                         deferred_overflows.append(
@@ -351,6 +368,7 @@ def apply_tile_changes(
                     actor=actor_ent,
                     world_objects=world_bundle.objects,
                     now_ms=now_ms,
+                    grid=grid,
                 )
             property_manager.on_tile_changed(
                 dest_x,
@@ -360,6 +378,7 @@ def apply_tile_changes(
                 actor=actor_ent,
                 world_objects=world_bundle.objects,
                 now_ms=now_ms,
+                grid=grid,
             )
         changed_tiles_by_chunk.setdefault(c_coord, []).append(td)
         for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in tc.overflow_drops:

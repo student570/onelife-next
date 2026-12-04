@@ -31,6 +31,8 @@ def write_accounts_tsv_atomic(
     """Atomically write 7-column accounts.tsv with 0o600 permissions and return stat signature."""
     lines = ["email\tpure_key\trole\tstatus\tcreated_at\tnote\tsoul_id"]
     for fields in rows:
+        if fields and fields[0].lstrip().startswith("#"):
+            raise ValueError("TSV email field cannot start with '#'")
         for idx, val in enumerate(fields):
             if _CONTROL_CHARS_RE.search(val):
                 raise ValueError(f"TSV field {idx} contains forbidden control characters")
@@ -72,16 +74,22 @@ def parse_accounts_tsv_lines(
     new_by_email: dict[str, ParsedAccountTuple] = {}
     new_by_soul: dict[str, str] = {}
     admins = 0
+    saw_first_content_line = False
     for line_no, line in enumerate(lines, start=1):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
+        is_first_content_line = not saw_first_content_line
+        saw_first_content_line = True
         parts = line.split("\t")
         if len(parts) < 4:
             _log.warning("accounts_tsv_malformed_line", line_no=line_no, cols=len(parts))
             continue
+        if _CONTROL_CHARS_RE.search(parts[0]):
+            _log.warning("accounts_tsv_invalid_email", line_no=line_no)
+            continue
         email = parts[0].strip().lower()
-        if not email or email == "email":
+        if not email or email.startswith("#") or (is_first_content_line and email == "email"):
             continue
         prev_rec = new_by_email.pop(email, None)
         if prev_rec is not None:

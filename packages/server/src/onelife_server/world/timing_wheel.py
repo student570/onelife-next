@@ -279,7 +279,11 @@ class DecayTimingWheel:
                 seq = next(self._seq)
                 stretch = _safe_time_stretch(state.decay_time_stretch)
                 ephemeral = (
-                    bool(is_ephemeral_fn(state.object_id)) if is_ephemeral_fn is not None else False
+                    not state.contained_ids
+                    and state.metadata_id == 0
+                    and bool(is_ephemeral_fn(state.object_id))
+                    if is_ephemeral_fn is not None
+                    else False
                 )
                 key: TimerKey = (x, y, -1)
                 self._active[key] = (state.decay_eta_ms, seq, state.object_id, stretch, ephemeral)

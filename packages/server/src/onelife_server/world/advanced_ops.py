@@ -10,6 +10,7 @@ from onelife_schema import ServerObjectDef, TileDelta
 
 from onelife_server.world import advanced_ops_chat as _chat
 from onelife_server.world import advanced_ops_hazards as _hazards
+from onelife_server.world._r5_writing_ops import write_tile_metadata_impl
 from onelife_server.world.advanced_ops_chat import (
     EMOTE_ALIASES,
     EMOTE_DURATION_MS,
@@ -32,13 +33,14 @@ from onelife_server.world.advanced_ops_hazards import (
     is_writable_object,
     try_heal_tile_action_impl,
 )
-from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState, world_to_chunk
+from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS
 
 if TYPE_CHECKING:
     from onelife_server.core.transition_engine import TransitionIndex
     from onelife_server.world.animal_motion import AnimalMotionManager
+    from onelife_server.world.timing_wheel import DecayTimingWheel
 
 CURSE_MAX_DISTANCE: int = 16
 MAX_CURSE_TOKENS: int = 1
@@ -141,11 +143,11 @@ class AdvancedWorldState:
 
         self.monument_calls = _nonneg("monument_calls")
         self.monument_steps = _nonneg("monument_steps")
-        self.apocalypse_triggered = world_meta.get("apocalypse_triggered", "0") in (
+        self.apocalypse_triggered = world_meta.get("apocalypse_triggered", "0") in {
             "1",
             "true",
             "True",
-        )
+        }
         self.apocalypse_count = _nonneg("apocalypse_count")
         self.apocalypse_triggered_at_ms = _nonneg("apocalypse_triggered_at_ms")
         self.monument_tiles.clear()
@@ -163,9 +165,13 @@ class AdvancedWorldState:
         items = [(x, y, oid) for (x, y), oid in sorted(self.monument_tiles.items())]
         return msgspec.json.encode(items).decode("ascii")
 
+    def _persist_wm(self, key: str, value: str) -> None:
+        if self._persist_world_meta_fn is not None:
+            self._persist_world_meta_fn(key, value)
+
     def clear_monument_tile(self, pos: tuple[int, int]) -> None:
-        if self.monument_tiles.pop(pos, None) is not None and self._persist_world_meta_fn:
-            self._persist_world_meta_fn("monument_tiles", self._encode_monument_tiles())
+        if self.monument_tiles.pop(pos, None) is not None:
+            self._persist_wm("monument_tiles", self._encode_monument_tiles())
 
     def export_world_meta(self) -> dict[str, str]:
         return {
@@ -196,6 +202,16 @@ class AdvancedWorldState:
         for target_key, givers in self.curse_givers_by_target.items():
             self.curse_scores_by_soul[target_key] = sum(givers.values())
 
+    def save_metadata_text(self, existing_id: int, text: str) -> int:
+        mid = existing_id if existing_id > 0 else self.next_metadata_id
+        if existing_id <= 0:
+            self.next_metadata_id += 1
+        trimmed = text[:256]
+        self.metadata_texts[mid] = trimmed
+        if self._persist_meta_fn is not None:
+            self._persist_meta_fn(mid, trimmed)
+        return mid
+
     def write_metadata(
         self,
         grid: ChunkGrid,
@@ -205,50 +221,24 @@ class AdvancedWorldState:
         *,
         world_objects: Mapping[int, ServerObjectDef] | None = None,
         changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]] | None = None,
+        transition_index: TransitionIndex | None = None,
+        timing_wheel: DecayTimingWheel | None = None,
+        now_ms: int = 0,
+        epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
     ) -> int:
-        tile = grid.get_tile(x, y)
-        if tile.object_id <= 0:
-            return 0
-        if world_objects is not None:
-            obj = world_objects.get(tile.object_id)
-            if obj is not None and not is_writable_object(obj):
-                return 0
-        mid = tile.metadata_id if tile.metadata_id > 0 else self.next_metadata_id
-        if tile.metadata_id <= 0:
-            self.next_metadata_id += 1
-        trimmed = text[:256]
-        self.metadata_texts[mid] = trimmed
-        if self._persist_meta_fn is not None:
-            self._persist_meta_fn(mid, trimmed)
-        grid.set_tile(
+        return write_tile_metadata_impl(
+            self.save_metadata_text,
+            grid,
             x,
             y,
-            TileState(
-                object_id=tile.object_id,
-                contained_ids=tile.contained_ids,
-                metadata_id=mid,
-                decay_eta_ms=tile.decay_eta_ms,
-                decay_time_stretch=tile.decay_time_stretch,
-                contained_decay_etas_ms=tile.contained_decay_etas_ms,
-                floor_id=tile.floor_id,
-                contained_sub_ids=tile.contained_sub_ids,
-                contained_sub_etas_ms=tile.contained_sub_etas_ms,
-                floor_decay_eta_ms=tile.floor_decay_eta_ms,
-            ),
+            text,
+            world_objects=world_objects,
+            changed_tiles_by_chunk=changed_tiles_by_chunk,
+            transition_index=transition_index,
+            timing_wheel=timing_wheel,
+            now_ms=now_ms,
+            epoch_seconds=epoch_seconds,
         )
-        if changed_tiles_by_chunk is not None:
-            cc, _ = world_to_chunk(x, y)
-            td = TileDelta(
-                x=x,
-                y=y,
-                object_id=tile.object_id,
-                contained_ids=tile.contained_ids,
-                metadata_id=mid,
-                floor_id=tile.floor_id,
-                contained_sub_ids=tile.contained_sub_ids,
-            )
-            changed_tiles_by_chunk.setdefault(cc, []).append(td)
-        return mid
 
     def read_metadata(self, grid: ChunkGrid, x: int, y: int) -> str:
         tile = grid.get_tile(x, y)
@@ -268,6 +258,8 @@ class AdvancedWorldState:
         if delta > 0:
             if not giver.soul_id:
                 return False, "游客账号无法使用诅咒功能，请先登录绑定灵魂账号"
+            if target.disconnected_at_ms > 0:
+                return False, "不能诅咒已断线离线的玩家"
             if max(abs(giver.x - target.x), abs(giver.y - target.y)) > CURSE_MAX_DISTANCE:
                 return False, f"距离过远（超过 {CURSE_MAX_DISTANCE} 格），无法诅咒该玩家"
             if self.curse_givers_by_target.get(target_key, {}).get(giver_key, 0) >= 1:
@@ -374,28 +366,22 @@ class AdvancedWorldState:
             if self.monument_tiles.get(pos) == obj.id:
                 return None
             self.monument_tiles[pos] = obj.id
-            if self._persist_world_meta_fn is not None:
-                self._persist_world_meta_fn("monument_tiles", self._encode_monument_tiles())
+            self._persist_wm("monument_tiles", self._encode_monument_tiles())
         if obj.apocalypse_trigger and not self.apocalypse_triggered:
             self.apocalypse_triggered = True
             self.apocalypse_count += 1
             self.apocalypse_triggered_at_ms = now_ms
-            if self._persist_world_meta_fn is not None:
-                self._persist_world_meta_fn("apocalypse_triggered", "1")
-                self._persist_world_meta_fn("apocalypse_count", str(self.apocalypse_count))
-                self._persist_world_meta_fn(
-                    "apocalypse_triggered_at_ms", str(self.apocalypse_triggered_at_ms)
-                )
+            self._persist_wm("apocalypse_triggered", "1")
+            self._persist_wm("apocalypse_count", str(self.apocalypse_count))
+            self._persist_wm("apocalypse_triggered_at_ms", str(self.apocalypse_triggered_at_ms))
             return "末日仪式已触发！天崩地裂，世间万物归于终结！"
         if obj.monument_call:
             self.monument_calls += 1
-            if self._persist_world_meta_fn is not None:
-                self._persist_world_meta_fn("monument_calls", str(self.monument_calls))
+            self._persist_wm("monument_calls", str(self.monument_calls))
             return f"纪念碑召唤响彻大地！(第 {self.monument_calls} 次)"
         if obj.monument_step:
             self.monument_steps += 1
-            if self._persist_world_meta_fn is not None:
-                self._persist_world_meta_fn("monument_steps", str(self.monument_steps))
+            self._persist_wm("monument_steps", str(self.monument_steps))
             return f"纪念碑建设推进了一步！(第 {self.monument_steps} 步)"
         if obj.monument_done:
             return "一座伟大的纪念碑落成！"

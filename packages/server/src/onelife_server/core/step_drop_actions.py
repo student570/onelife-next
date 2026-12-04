@@ -7,6 +7,7 @@ from onelife_schema import ServerObjectDef, TileAction
 
 from onelife_server.core.containers import (
     compute_effective_speed_mult,
+    is_never_drop,
     transform_container_contents_with_subs,
 )
 from onelife_server.core.movement import is_tile_blocked
@@ -96,6 +97,10 @@ def handle_drop_baby(
     baby_id = p.held_player_id
     baby = ctx.local_players.get(baby_id)
     drop_x, drop_y = msg.x, msg.y
+    if (drop_x, drop_y) != (p.x, p.y) and has_wall_between(
+        p.x, p.y, drop_x, drop_y, ctx.local_tiles, ctx.world_objects
+    ):
+        return
     if is_tile_blocked(drop_x, drop_y, ctx.local_tiles, ctx.world_objects):
         drop_x, drop_y = p.x, p.y
     ctx.local_players[p.entity_id] = msgspec.structs.replace(p, held_player_id=0)
@@ -296,6 +301,8 @@ def handle_drop_object(
     cur_obj = tile.object_id
     dropped_id = p.held_object_id
     dropped_obj = ctx.world_objects.get(dropped_id)
+    if is_never_drop(dropped_obj):
+        return
 
     # Floor objects always place onto `floor_id` (even when `tile.object_id > 0`),
     # and are rejected if a floor already exists rather than becoming a ground object.

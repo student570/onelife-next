@@ -210,11 +210,19 @@ def format_public_trusted_list(rec: PropertyRecord, entities: EntityTable | None
                     matched_accounts.add(acc)
     unmatched_accounts = rec.trusted_account_ids - matched_accounts
     unmatched_eids = rec.trusted_entity_ids - matched_eids
-    offline_count = max(len(unmatched_accounts), len(unmatched_eids))
+    offline_named: list[str] = []
+    unnamed_acc_count = 0
+    for acc in sorted(unmatched_accounts):
+        lbl = rec.trusted_labels.get(acc, "").strip()
+        if lbl and is_safe_public_owner_name(lbl, acc, entities):
+            offline_named.append(f"{lbl}(离线)")
+        else:
+            unnamed_acc_count += 1
+    extra_offline = max(unnamed_acc_count, len(unmatched_eids) - len(offline_named))
 
-    parts: list[str] = sorted(online_labels)
-    if offline_count > 0:
-        parts.append(f"离线成员 {offline_count} 人")
+    parts: list[str] = sorted(online_labels) + offline_named
+    if extra_offline > 0:
+        parts.append(f"离线成员 {extra_offline} 人")
     return "、".join(parts) if parts else "无"
 
 
@@ -262,7 +270,9 @@ def format_property_info(
     owner_label = resolve_public_owner_label(target_rec, entities)
     trusted_str = format_public_trusted_list(target_rec, entities)
     enclosed_str = "是" if is_enclosed else "否"
-    auth_str = "有" if manager.is_authorized(target_rec, actor, now_ms=now_ms) else "无"
+    auth_str = (
+        "有" if manager.is_authorized(target_rec, actor, now_ms=now_ms, entities=entities) else "无"
+    )
     if target_rec.expires_ms > 0:
         rem_sec = max(0, (target_rec.expires_ms - now_ms) // 1000)
         status_str = f"限时保护（剩余 {rem_sec} 秒）"
@@ -272,6 +282,41 @@ def format_property_info(
         f"领地归属: {owner_label} | 状态: {status_str} | 闭合保护: {enclosed_str} "
         f"| 你的权限: {auth_str} | 已授权: {trusted_str}"
     )
+
+
+def _find_trusted_online_target(
+    manager: PropertyManager,
+    actor: PlayerEntity,
+    arg: str,
+    entities: EntityTable,
+    *,
+    now_ms: int,
+) -> PlayerEntity | None:
+    """Prefer an online entity matching `arg` who is trusted on `actor`'s active claims."""
+    cleaned = arg.strip()
+    if not cleaned or cleaned.isdigit():
+        return None
+    trusted_accs: set[str] = set()
+    trusted_eids: set[int] = set()
+    for rec in manager.all_records():
+        if manager.is_owner(rec, actor) and not (now_ms > 0 and rec.is_expired(now_ms)):
+            trusted_accs.update(rec.trusted_account_ids)
+            trusted_eids.update(rec.trusted_entity_ids)
+    if not trusted_accs and not trusted_eids:
+        return None
+    low = cleaned.lower()
+    for ent in entities.all_entities():
+        if ent.entity_id == actor.entity_id or ent.session_id <= 0:
+            continue
+        ent_acc = resolve_player_account_id(ent)
+        in_trusted = ent.entity_id in trusted_eids or bool(ent_acc and ent_acc in trusted_accs)
+        if not in_trusted:
+            continue
+        if (ent.character_name and ent.character_name.lower() == low) or (
+            can_reveal_soul(ent.age) and ent.soul_id and ent.soul_id.lower() == low
+        ):
+            return ent
+    return None
 
 
 def handle_property_chat(
@@ -338,23 +383,36 @@ def handle_property_chat(
 
     if sub == "untrust":
         if not arg:
-            return True, "用法: /prop untrust <玩家名|ID> 或 /untrust <玩家名|ID>"
-        target = find_target_fn(actor, arg, entities)
-        if not isinstance(target, PlayerEntity):
-            return True, "未找到目标玩家"
-        ok, count = manager.untrust_player(actor, target, now_ms=now_ms)
-        if not ok:
+            return True, "用法: /prop untrust <玩家名|ID|all> 或 /untrust <玩家名|ID|all>"
+        if arg.lower() == "all":
+            ok_all, count_all, label_all = manager.untrust_by_query(actor, "all", now_ms=now_ms)
+            if not ok_all:
+                return True, "你的领地当前没有可撤销的授权成员"
+            return True, f"已撤销 {label_all} 的领地权限（共 {count_all} 处领地）"
+        target = _find_trusted_online_target(manager, actor, arg, entities, now_ms=now_ms)
+        if target is None:
+            target = find_target_fn(actor, arg, entities)
+        if isinstance(target, PlayerEntity):
+            ok, count = manager.untrust_player(actor, target, now_ms=now_ms)
+            if ok:
+                t_label = player_display_name(target)
+                if per_session is not None and target.session_id > 0:
+                    notice = ChatEvent(
+                        speaker_entity_id=0,
+                        speaker_name="SYSTEM",
+                        text=f"{player_display_name(actor)} 已撤销你的领地通行与操作权限",
+                        is_system=True,
+                    )
+                    per_session.setdefault(target.session_id, []).append(
+                        msgspec.msgpack.encode(notice)
+                    )
+                return True, f"已撤销 {t_label} 的领地权限（共 {count} 处领地）"
+        ok_off, count_off, label_off = manager.untrust_by_query(actor, arg, now_ms=now_ms)
+        if ok_off:
+            return True, f"已撤销 {label_off} 的领地权限（共 {count_off} 处领地）"
+        if isinstance(target, PlayerEntity):
             return True, "该玩家不在你的领地授权列表中"
-        t_label = player_display_name(target)
-        if per_session is not None and target.session_id > 0:
-            notice = ChatEvent(
-                speaker_entity_id=0,
-                speaker_name="SYSTEM",
-                text=f"{player_display_name(actor)} 已撤销你的领地通行与操作权限",
-                is_system=True,
-            )
-            per_session.setdefault(target.session_id, []).append(msgspec.msgpack.encode(notice))
-        return True, f"已撤销 {t_label} 的领地权限（共 {count} 处领地）"
+        return True, "未找到匹配的在线或离线授权成员"
 
     if sub == "release":
         released = manager.release_nearby_property(actor, grid, world_objects, now_ms=now_ms)

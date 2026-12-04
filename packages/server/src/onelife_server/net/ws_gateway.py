@@ -5,13 +5,17 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import cast
 
 import anyio
+import msgspec
 import structlog.contextvars
 import wsproto
 import wsproto.events
 from anyio.abc import SocketStream
 from anyio.streams.memory import MemoryObjectReceiveStream
+from onelife_schema import DeathSummary, decode_server_msg
 from wsproto.connection import ConnectionState
 from wsproto.frame_protocol import CloseReason
 
@@ -50,7 +54,7 @@ from onelife_server.net.ws_gateway_conn import (
     WsSendFn as WsSendFn,
 )
 from onelife_server.net.ws_gateway_conn import (
-    _SessionSlot as _SessionSlot,  # pyright: ignore[reportPrivateUsage]
+    _SessionSlot as _BaseSessionSlot,  # pyright: ignore[reportPrivateUsage]
 )
 from onelife_server.net.ws_gateway_conn import (
     enable_keepalive,
@@ -66,6 +70,21 @@ from onelife_server.net.ws_gateway_frame import handle_client_payload, run_reade
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import PersistenceWorker
 from onelife_server.world.tick_engine import TickBroadcast, TickEngine
+
+_MAX_PENDING_POST_AUTH_PACKETS: int = 256
+
+
+def _is_terminal_control_packet(raw: bytes) -> bool:
+    try:
+        return isinstance(decode_server_msg(raw), DeathSummary)
+    except (msgspec.DecodeError, ValueError):
+        return False
+
+
+@dataclass
+class _SessionSlot(_BaseSessionSlot):
+    pending_post_auth_packets: list[bytes] = field(default_factory=list)
+    writer_done: anyio.Event = field(default_factory=anyio.Event)
 
 
 class WSGateway:
@@ -137,7 +156,8 @@ class WSGateway:
         self._log = get_logger("ws_gateway")
 
         self._session_counter = itertools.count(1)
-        self._sessions: dict[int, _SessionSlot] = {}
+        self._sessions: dict[int, _BaseSessionSlot] = {}
+        self._session_close_overrides: dict[int, tuple[int, str]] = {}
         self._ip_counts: dict[str, int] = {}
         self._reject_limiter = anyio.CapacityLimiter(_REJECT_CONCURRENCY_LIMIT)
         self._login_rate_limiter = LoginRateLimiter()
@@ -153,7 +173,7 @@ class WSGateway:
     def has_pending_disconnects(self) -> bool:
         return any(s.disconnect_deadline is not None for s in self._sessions.values())
 
-    def _consume_rate_token(self, slot: _SessionSlot) -> bool:
+    def _consume_rate_token(self, slot: _BaseSessionSlot) -> bool:
         now = anyio.current_time()
         elapsed = max(0.0, now - slot.rate_last_ts)
         slot.rate_last_ts = now
@@ -166,9 +186,46 @@ class WSGateway:
         slot.rate_tokens -= 1.0
         return True
 
+    def _close_slot_gracefully(self, slot: _BaseSessionSlot, now: float) -> None:
+        slot.closing = True
+        if isinstance(slot, _SessionSlot) and slot.pending_post_auth_packets:
+            terminal = [
+                pkt for pkt in slot.pending_post_auth_packets if _is_terminal_control_packet(pkt)
+            ]
+            slot.pending_post_auth_packets.clear()
+            for pkt in terminal:
+                try:
+                    slot.send_stream.send_nowait(pkt)
+                except (anyio.WouldBlock, anyio.ClosedResourceError, anyio.BrokenResourceError):
+                    break
+        slot.send_stream.close()
+        if slot.disconnect_deadline is None:
+            slot.disconnect_deadline = now + 1.0
+
+    def _mark_pending_replaced_sessions(self) -> None:
+        raw_pending: object = getattr(self._tick_engine, "_pending_replaced_sids", ())
+        if not isinstance(raw_pending, (list, tuple)):
+            return
+        now = anyio.current_time()
+        for raw_sid in cast(list[object] | tuple[object, ...], raw_pending):
+            if not isinstance(raw_sid, int):
+                continue
+            slot = self._sessions.get(raw_sid)
+            if slot is None:
+                continue
+            self._session_close_overrides[raw_sid] = (4001, "session_replaced")
+            self._close_slot_gracefully(slot, now)
+
     def dispatch_broadcast(self, broadcast: TickBroadcast) -> None:
         """Push per-session packets non-blockingly; disconnect slow clients or dead sessions."""
         now = anyio.current_time()
+        self._mark_pending_replaced_sessions()
+        for sid in broadcast.replaced_session_ids:
+            slot = self._sessions.get(sid)
+            if slot is None:
+                continue
+            self._session_close_overrides[sid] = (4001, "session_replaced")
+            self._close_slot_gracefully(slot, now)
         # Force-cancel any previously marked disconnecting sessions whose grace expired
         for sid, slot in list(self._sessions.items()):
             if slot.disconnect_deadline is not None and now >= slot.disconnect_deadline:
@@ -178,6 +235,24 @@ class WSGateway:
         for sid, packets in broadcast.per_session_packets.items():
             slot = self._sessions.get(sid)
             if slot is None or slot.closing:
+                continue
+            if not slot.authenticated:
+                if not packets or not isinstance(slot, _SessionSlot):
+                    continue
+                pending = slot.pending_post_auth_packets
+                if len(pending) + len(packets) > _MAX_PENDING_POST_AUTH_PACKETS:
+                    self._log.warning(
+                        "slow_client_post_auth_buffer_overflow",
+                        session_id=sid,
+                        buffered=len(pending),
+                        incoming=len(packets),
+                    )
+                    pending.clear()
+                    slot.closing = True
+                    slot.send_stream.close()
+                    slot.cancel_scope.cancel()
+                    continue
+                pending.extend(packets)
                 continue
             for raw in packets:
                 try:
@@ -192,12 +267,7 @@ class WSGateway:
             slot = self._sessions.get(sid)
             if slot is None:
                 continue
-            slot.closing = True
-            slot.send_stream.close()
-            if sid not in broadcast.per_session_packets or slot.disconnect_deadline is not None:
-                slot.cancel_scope.cancel()
-            else:
-                slot.disconnect_deadline = now + 1.0
+            self._close_slot_gracefully(slot, now)
 
     async def serve(
         self, *, task_status: anyio.abc.TaskStatus[int] = anyio.TASK_STATUS_IGNORED
@@ -282,8 +352,18 @@ class WSGateway:
                         return
 
                     async with anyio.create_task_group() as tg:
-                        tg.start_soon(self._writer_loop, recv_stream, _ws_send, tg.cancel_scope)
+                        tg.start_soon(
+                            self._writer_loop,
+                            recv_stream,
+                            _ws_send,
+                            tg.cancel_scope,
+                            session_id,
+                            slot.writer_done,
+                        )
                         await self._reader_loop(stream, ws, slot, _ws_send, tg.cancel_scope)
+                        if slot.closing:
+                            with anyio.move_on_after(1.0):
+                                await slot.writer_done.wait()
                         tg.cancel_scope.cancel()
             except* _WS_CONN_ERRORS as eg:
                 self._log.debug(
@@ -300,6 +380,8 @@ class WSGateway:
                 )
             finally:
                 self._sessions.pop(session_id, None)
+                self._session_close_overrides.pop(session_id, None)
+                slot.pending_post_auth_packets.clear()
                 if ip_counted:
                     rem = self._ip_counts.get(peer_ip, 1) - 1
                     if rem <= 0:
@@ -341,8 +423,24 @@ class WSGateway:
         recv_stream: MemoryObjectReceiveStream[bytes],
         ws_send: WsSendFn,
         tg_cancel_scope: anyio.CancelScope,
+        session_id: int | None = None,
+        writer_done: anyio.Event | None = None,
     ) -> None:
-        await run_writer_loop(recv_stream, ws_send, tg_cancel_scope, self._log)
+        async def _send_with_close_override(event: wsproto.events.Event) -> None:
+            if session_id is not None and isinstance(event, wsproto.events.CloseConnection):
+                override = self._session_close_overrides.get(session_id)
+                if override is not None:
+                    code, reason = override
+                    event = wsproto.events.CloseConnection(code=code, reason=reason)
+            await ws_send(event)
+
+        try:
+            await run_writer_loop(
+                recv_stream, _send_with_close_override, tg_cancel_scope, self._log
+            )
+        finally:
+            if writer_done is not None:
+                writer_done.set()
 
     async def _reader_loop(
         self,
@@ -373,10 +471,11 @@ class WSGateway:
     async def _handle_payload(
         self,
         payload: bytes,
-        slot: _SessionSlot,
+        slot: _BaseSessionSlot,
         ws_send: WsSendFn,
     ) -> bool:
-        return await handle_client_payload(
+        pending = slot.pending_post_auth_packets if isinstance(slot, _SessionSlot) else None
+        ok = await handle_client_payload(
             payload=payload,
             slot=slot,
             ws_send=ws_send,
@@ -386,4 +485,7 @@ class WSGateway:
             tick_engine=self._tick_engine,
             login_rate_limiter=self._login_rate_limiter,
             log=self._log,
+            pending_post_auth_packets=pending,
         )
+        self._mark_pending_replaced_sessions()
+        return ok

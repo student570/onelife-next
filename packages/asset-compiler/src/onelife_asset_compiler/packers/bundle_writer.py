@@ -119,6 +119,11 @@ def _to_server_object(obj: ObjectDef) -> ServerObjectDef:
         force_biome=obj.tags.force_biome,
         normal_only=obj.tags.normal_only,
         side_access=obj.tags.side_access,
+        never_drop=obj.tags.never_drop,
+        hungry_work_cost=obj.tags.hungry_work_cost,
+        can_fly=obj.tags.can_fly,
+        use_on_contained=obj.tags.use_on_contained,
+        cont_tags=obj.tags.cont_tags,
     )
 
 

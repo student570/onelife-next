@@ -116,7 +116,11 @@ def _expand_categories(
                         is None
                     ):
                         new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
-                        new_target = o_id if tr.new_target == parent_id else tr.new_target
+                        new_target = (
+                            o_id
+                            if (tr.new_target == parent_id and tr.target != parent_id)
+                            else tr.new_target
+                        )
                         bank.upsert(
                             msgspec.structs.replace(
                                 tr,
@@ -133,7 +137,11 @@ def _expand_categories(
                         is None
                     ):
                         new_target = o_id if tr.new_target == parent_id else tr.new_target
-                        new_actor = o_id if tr.new_actor == parent_id else tr.new_actor
+                        new_actor = (
+                            o_id
+                            if (tr.new_actor == parent_id and tr.actor != parent_id)
+                            else tr.new_actor
+                        )
                         bank.upsert(
                             msgspec.structs.replace(
                                 tr,
@@ -261,9 +269,17 @@ def _expand_generic_use(bank: TransitionBank, objects: dict[int, ObjectDef]) -> 
                     tr = bank.get_record(idx)
                     if tr.source_kind == "__deleted__" or tr.target == -1:
                         continue
+                    new_actor_obj = objects.get(tr.new_actor) if tr.new_actor > 0 else None
+                    same_uses_actor_variant = (
+                        generic.last_use_actor
+                        and not tr.reverse_use_actor
+                        and obj.num_uses > 1
+                        and new_actor_obj is not None
+                        and new_actor_obj.num_uses == obj.num_uses
+                    )
                     if (
                         tr.actor == o_id
-                        and tr.new_actor == o_id
+                        and (tr.new_actor == o_id or same_uses_actor_variant)
                         and not tr.last_use_actor
                         and not tr.no_use_actor
                     ):

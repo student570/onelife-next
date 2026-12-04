@@ -21,11 +21,7 @@ from onelife_schema import (
 
 from onelife_server.auth.account_store import AccountStore, AuthDecision
 from onelife_server.core.movement import compute_effective_speed_mult
-from onelife_server.core.physiology import (
-    BASE_HUNGER_INTERVAL_SEC,
-    SECONDS_PER_YEAR,
-    canonical_yum_food_id,
-)
+from onelife_server.core.physiology import BASE_HUNGER_INTERVAL_SEC, SECONDS_PER_YEAR
 from onelife_server.core.step_kernel import SimInputCommand
 from onelife_server.core.transition_engine import build_transition_index, lookup_auto_decay
 from onelife_server.observability.logging import get_logger
@@ -37,11 +33,10 @@ from onelife_server.persistence.sqlite_writer import (
 from onelife_server.world.advanced_ops import AdvancedWorldState
 from onelife_server.world.animal_motion import AnimalMotionManager, is_cyclic_natural_decay
 from onelife_server.world.biome_gen import generate_chunk_if_absent
-from onelife_server.world.broadcaster import (
-    MAX_FRESH_CHUNK_GENS_PER_TICK,
-)
+from onelife_server.world.broadcaster import MAX_FRESH_CHUNK_GENS_PER_TICK
 from onelife_server.world.broadcaster import TickBroadcast as TickBroadcast
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
+from onelife_server.world.craving_pool import build_edible_craving_pool
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.lifecycle_ops_death import find_unblocked_release_tile
 from onelife_server.world.lineage import LineageManager
@@ -141,14 +136,8 @@ class TickEngine:
         self._advanced = AdvancedWorldState()
         self._property = PropertyManager()
         self._animal_motion = AnimalMotionManager()
-        self._edible_canonical_ids: tuple[int, ...] = tuple(
-            sorted(
-                {
-                    canonical_yum_food_id(obj)
-                    for obj in world_bundle.objects.values()
-                    if obj.food_value > 0 and not obj.is_use_dummy and not obj.is_variable_dummy
-                }
-            )
+        self._edible_canonical_ids: tuple[int, ...] = build_edible_craving_pool(
+            world_bundle.objects
         )
         init_meta, init_curses = persistence.load_advanced_state()
         self._advanced.load_persisted(init_meta, init_curses)
@@ -198,7 +187,9 @@ class TickEngine:
 
     def _is_ephemeral_object(self, object_id: int) -> bool:
         rule = lookup_auto_decay(self._transition_index, object_id)
-        return rule is not None and is_cyclic_natural_decay(object_id, rule, self._transition_index)
+        return rule is not None and is_cyclic_natural_decay(
+            object_id, rule, self._transition_index, world_objects=self._world_bundle.objects
+        )
 
     def _persist_world_meta_kv(self, key: str, value: str) -> None:
         if self._persistence.health == WriterHealth.HEALTHY:
@@ -276,6 +267,7 @@ class TickEngine:
             time_stretch=time_stretch,
             preserve_metadata=preserve_metadata,
             ephemeral_if_cyclic=ephemeral_if_cyclic,
+            world_objects=self._world_bundle.objects,
         )
 
     @property
@@ -323,6 +315,7 @@ class TickEngine:
             self._rng_seed,
             coord,
             now_ms,
+            world_objects=self._world_bundle.objects,
         )
 
     def _has_hazard_within_radius(self, cx: int, cy: int, *, radius: int = 2) -> bool:
@@ -417,6 +410,9 @@ class TickEngine:
         handle_player_disconnect_impl(self, session_id, force_drop=force_drop)
 
     def shutdown_drop_all_players(self) -> int:
+        self._grid.mark_many_dirty(
+            c for c in self._animal_motion.drain_deferred_dirty_chunks() if self._grid.has_chunk(c)
+        )
         return shutdown_drop_all_players_impl(self)
 
     def queue_kick_account(self, email: str, soul_id: str | None = None) -> None:

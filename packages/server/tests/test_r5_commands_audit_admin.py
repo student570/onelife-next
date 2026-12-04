@@ -69,9 +69,9 @@ def test_item1_needle_healing_ids_and_dynamic_fever_notice() -> None:
     )
     assert handled is True and dirty is True
     assert reply is not None and "包扎止血" in reply
-    assert healer.held_object_id == 0 and healer.bleed_lethal_at_ms == 0
+    assert healer.held_object_id == 191 and healer.bleed_lethal_at_ms == 0
 
-    # 2. Click self-heal holding 1126 (Needle and Ball of Thread -> steps down to 192)
+    # 2. Click self-heal holding 1126 (Needle and Ball of Thread -> returns 191 Bone Needle)
     healer.held_object_id = 1126
     healer.bleeding_until_ms = now_ms + 20_000
     healer.bleed_lethal_at_ms = now_ms + 20_000
@@ -80,15 +80,15 @@ def test_item1_needle_healing_ids_and_dynamic_fever_notice() -> None:
         healer, "use", healer.x, healer.y, entities, bundle.objects, now_ms, ps_self
     )
     assert h_ok is True and d_ok is True
-    assert healer.held_object_id == 192 and healer.bleed_lethal_at_ms == 0
+    assert healer.held_object_id == 191 and healer.bleed_lethal_at_ms == 0
 
-    # 3. Pure yellow fever on another player via /bandage gives fever notice
+    # 3. Pure yellow fever on another player via /bandage is rejected with natural-recovery hint
     healer.held_object_id = 1378
     patient.fever_until_ms = now_ms + 30_000
     patient.bleeding_until_ms = 0
     patient.bleed_lethal_at_ms = 0
     ps_cmd: dict[int, list[bytes]] = {}
-    handled2, dirty2, _ = handle_advanced_chat(
+    handled2, dirty2, reply2 = handle_advanced_chat(
         state,
         healer,
         "/bandage ALICE",
@@ -99,26 +99,21 @@ def test_item1_needle_healing_ids_and_dynamic_fever_notice() -> None:
         now_ms=now_ms,
         per_session=ps_cmd,
     )
-    assert handled2 is True and dirty2 is True
-    p_msgs = [m for m in _decode_session(ps_cmd, 2) if isinstance(m, ChatEvent)]
-    assert len(p_msgs) == 1
-    assert "黄热病发烧" in p_msgs[0].text
-    assert "包扎止血" not in p_msgs[0].text
+    assert handled2 is True and dirty2 is False
+    assert reply2 is not None and "黄热病" in reply2 and "自然" in reply2
+    assert healer.held_object_id == 1378 and patient.fever_until_ms == now_ms + 30_000
 
-    # 4. Treating pure yellow fever via tile click also gives fever notice
+    # 4. Treating pure yellow fever via tile click also does not consume bandage
     healer.held_object_id = 192
     patient.fever_until_ms = now_ms + 30_000
     ps_click: dict[int, list[bytes]] = {}
     h3, d3 = state.try_heal_tile_action(
         healer, "use", patient.x, patient.y, entities, bundle.objects, now_ms, ps_click
     )
-    assert h3 is True and d3 is True
-    click_msgs = [m for m in _decode_session(ps_click, 2) if isinstance(m, ChatEvent)]
-    assert len(click_msgs) == 1
-    assert "黄热病发烧" in click_msgs[0].text
-    assert "包扎止血" not in click_msgs[0].text
+    assert h3 is True and d3 is False
+    assert healer.held_object_id == 192 and patient.fever_until_ms == now_ms + 30_000
 
-    # 5. Treating both bleeding and fever mentions both
+    # 5. Treating bleeding while fever is active heals bleeding and leaves fever untouched
     healer.held_object_id = 1126
     patient.bleeding_until_ms = now_ms + 20_000
     patient.bleed_lethal_at_ms = now_ms + 20_000
@@ -128,9 +123,10 @@ def test_item1_needle_healing_ids_and_dynamic_fever_notice() -> None:
         healer, "use", patient.x, patient.y, entities, bundle.objects, now_ms, ps_both
     )
     assert h4 is True and d4 is True
+    assert patient.bleed_lethal_at_ms == 0 and patient.fever_until_ms == now_ms + 30_000
     both_msgs = [m for m in _decode_session(ps_both, 2) if isinstance(m, ChatEvent)]
     assert len(both_msgs) == 1
-    assert "包扎止血" in both_msgs[0].text and "发烧" in both_msgs[0].text
+    assert "包扎止血" in both_msgs[0].text
 
 
 def test_item2_admin_multiword_names_give_unban_kick_notice_and_empty(tmp_path: Path) -> None:

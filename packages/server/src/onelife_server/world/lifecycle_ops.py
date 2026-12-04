@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING
 
 import msgspec
 from onelife_schema import (
@@ -23,8 +24,10 @@ from onelife_server.core.physiology import (
 from onelife_server.core.social import SocialModifiers
 from onelife_server.core.step_kernel import AuditEventDelta
 from onelife_server.core.transition_engine import TransitionIndex
+from onelife_server.world.advanced_ops_hazards import has_wall_between
 from onelife_server.world.biome_gen import get_biome
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
+from onelife_server.world.craving_pool import build_edible_craving_pool
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.indoors_ops import compute_indoors_status
 from onelife_server.world.lifecycle_ops_death import (
@@ -43,6 +46,9 @@ from onelife_server.world.lifecycle_ops_death import (
     settle_player_death as settle_player_death,
 )
 from onelife_server.world.timing_wheel import DecayTimingWheel
+
+if TYPE_CHECKING:
+    from onelife_server.world.property_ops import PropertyManager
 
 NURSE_INTERVAL_MS: int = 4_000
 NURSE_MIN_AGE: float = 14.0
@@ -69,6 +75,8 @@ def sample_nearby_heat(
                 continue
             obj = world_objects.get(tile.object_id)
             if obj is not None and obj.heat_value != 0:
+                if (dx or dy) and has_wall_between(grid, world_objects, px, py, px + dx, py + dy):
+                    continue
                 dist = max(abs(dx), abs(dy))
                 total_heat += float(obj.heat_value) / float(1 + dist)
     if held_object_id > 0:
@@ -97,6 +105,28 @@ def _has_nearby_structure(
     return False
 
 
+def release_carried_baby(
+    carrier: PlayerEntity,
+    baby: PlayerEntity,
+    *,
+    grid: ChunkGrid,
+    world_objects: Mapping[int, ServerObjectDef],
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
+) -> None:
+    """Release `baby` from `carrier` onto a passable 4-connected tile near `carrier`."""
+    rx, ry = _find_unblocked_release_tile(
+        grid,
+        world_objects,
+        carrier.x,
+        carrier.y,
+        ensure_chunk_fn=ensure_chunk_fn,
+    )
+    baby.x, baby.y = rx, ry
+    baby.carried_by_entity_id = 0
+    if carrier.held_player_id == baby.entity_id:
+        carrier.held_player_id = 0
+
+
 def step_all_physiology(
     *,
     entities: EntityTable,
@@ -123,6 +153,7 @@ def step_all_physiology(
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     write_grave_metadata_fn: Callable[[int, int, str], int] | None = None,
     remove_entity_fn: Callable[[int], None] | None = None,
+    property_manager: PropertyManager | None = None,
 ) -> tuple[bool, tuple[int, ...]]:
     """Advance physiology for all live players; handle nursing, death drops, graves & stats."""
     entity_dirty = False
@@ -143,16 +174,13 @@ def step_all_physiology(
                 ent.held_player_id = 0
                 entity_dirty = True
             elif baby.age >= 3.0:
-                rx, ry = _find_unblocked_release_tile(
-                    grid,
-                    world_bundle.objects,
-                    ent.x,
-                    ent.y,
+                release_carried_baby(
+                    ent,
+                    baby,
+                    grid=grid,
+                    world_objects=world_bundle.objects,
                     ensure_chunk_fn=ensure_chunk_fn,
                 )
-                baby.x, baby.y = rx, ry
-                baby.carried_by_entity_id = 0
-                ent.held_player_id = 0
                 entity_dirty = True
             else:
                 carrier_obj = world_bundle.objects.get(ent.object_id)
@@ -250,10 +278,15 @@ def step_all_physiology(
         )
 
         is_bleeding = ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms
-        if not is_bleeding and (ent.bleeding_until_ms > 0 or ent.last_attacker_entity_id > 0):
+        if not is_bleeding and (
+            ent.bleeding_until_ms > 0
+            or ent.last_attacker_entity_id > 0
+            or ent.last_hazard_object_id > 0
+        ):
             ent.bleeding_until_ms = 0
             ent.bleed_lethal_at_ms = 0
             ent.last_attacker_entity_id = 0
+            ent.last_hazard_object_id = 0
             entity_dirty = True
         is_intoxicated = ent.alcohol_until_ms > now_ms
         if not is_intoxicated and ent.alcohol_until_ms > 0:
@@ -265,6 +298,9 @@ def step_all_physiology(
         if not has_fever and ent.fever_until_ms > 0:
             ent.fever_until_ms = 0
             ent.fever_object_id = 0
+            if ent.emote == "ill":
+                ent.emote = ""
+                ent.emote_until_ms = 0
             entity_dirty = True
         fever_temp_bonus = 0.15 if has_fever else 0.0
         if has_fever:
@@ -319,6 +355,7 @@ def step_all_physiology(
             bleeding=is_bleeding,
             bleed_lethal_at_ms=ent.bleed_lethal_at_ms,
             last_attacker_entity_id=ent.last_attacker_entity_id,
+            last_hazard_object_id=ent.last_hazard_object_id,
         )
         ent.age, ent.food, ent.max_food = res.new_age, res.new_food, res.new_max_food
         ent.yum_bonus, ent.temperature, ent.hunger_acc_sec = (
@@ -352,11 +389,26 @@ def step_all_physiology(
                 ensure_chunk_fn=ensure_chunk_fn,
                 write_grave_metadata_fn=write_grave_metadata_fn,
                 remove_entity_fn=remove_entity_fn,
+                property_manager=property_manager,
             )
             if dead_sid is not None:
                 disconnect_sids.append(dead_sid)
             entity_dirty = True
             continue
+
+        if ent.carried_by_entity_id > 0 and ent.age >= 3.0:
+            live_carrier = entities.get_by_entity_id(ent.carried_by_entity_id)
+            if live_carrier is not None:
+                release_carried_baby(
+                    live_carrier,
+                    ent,
+                    grid=grid,
+                    world_objects=world_bundle.objects,
+                    ensure_chunk_fn=ensure_chunk_fn,
+                )
+            else:
+                ent.carried_by_entity_id = 0
+            entity_dirty = True
 
         ate_obj = world_bundle.objects.get(ent.last_ate_id) if ent.last_ate_id > 0 else None
         ate_canon = canonical_yum_food_id(ate_obj) if ate_obj is not None else 0
@@ -366,17 +418,7 @@ def step_all_physiology(
         ):
             ent.satisfied_craving_pending = False
             if edible_pool is None:
-                edible_pool = tuple(
-                    sorted(
-                        {
-                            canonical_yum_food_id(obj)
-                            for obj in world_bundle.objects.values()
-                            if obj.food_value > 0
-                            and not obj.is_use_dummy
-                            and not obj.is_variable_dummy
-                        }
-                    )
-                )
+                edible_pool = build_edible_craving_pool(world_bundle.objects)
             remaining = [oid for oid in edible_pool if oid not in ent.eaten_food_ids]
             if remaining:
                 pick_idx = world_seed ^ ent.entity_id ^ len(ent.eaten_food_ids) ^ (now_ms // 1000)
@@ -425,6 +467,7 @@ def step_all_physiology(
                 bleeding=is_bleeding,
                 dying=cur_dying,
                 fever=has_fever,
+                yum_chain=ent.yum_chain,
             )
             per_session.setdefault(sid, []).append(msgspec.msgpack.encode(upd))
 

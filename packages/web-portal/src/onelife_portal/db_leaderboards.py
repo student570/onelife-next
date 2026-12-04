@@ -134,7 +134,7 @@ def build_leaderboard_snapshot(
                     entry[k] = as_int(entry[k]) + 1
             elif event == "golden_couple":
                 entry["goldenCoupleCount"] = as_int(entry["goldenCoupleCount"]) + 1
-            if isinstance(other, str) and other.strip():
+            if event == "formed" and isinstance(other, str) and other.strip():
                 other_key = other.strip().lower()
                 if other_key != me_key:
                     partners_by_soul.setdefault(me_key, set()).add(other_key)

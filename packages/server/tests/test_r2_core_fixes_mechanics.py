@@ -257,7 +257,7 @@ def test_r2_issue7_p2_fixes() -> None:
     bundle = _bundle(objs, rules)
     t_idx = build_transition_index(rules)
 
-    # 7a. Stepping from wild (0,0) onto road (6,0) uses max(1.0, 2.0) = 2.0 floor_mult
+    # 7a. Walking along a paved road (0,0)..(6,0) applies 2.0 floor_mult across steps
     p_move = PlayerSnapshot(
         entity_id=1,
         x=0,
@@ -270,7 +270,7 @@ def test_r2_issue7_p2_fixes() -> None:
     d_move = evaluate_tick_commands(
         commands=(SimInputCommand(1, 1, PlayerMove(seq=1, target_x=6, target_y=0)),),
         players={1: p_move},
-        tiles={(6, 0): TileSnapshot(object_id=0, floor_id=600)},
+        tiles={(x, 0): TileSnapshot(object_id=0, floor_id=600) for x in range(7)},
         world_objects=objs,
         now_ms=11_000,  # 1s * 4 tps * 2.0 = 8 tiles budget (wild 1.0 would only refill 4 tiles)
     )

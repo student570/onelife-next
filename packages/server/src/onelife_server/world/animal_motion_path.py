@@ -11,11 +11,32 @@ from onelife_schema import ServerObjectDef, TransitionRule
 from onelife_server.core.movement import BASE_MOVE_SPEED_TPS, is_tile_blocked
 from onelife_server.core.transition_engine import TransitionIndex, lookup_auto_decay
 from onelife_server.world.advanced_ops import ANIMAL_SENSE_RADIUS, GridTileView
+from onelife_server.world.animal_motion_cyclic import (
+    RABBIT_FAMILY_HOLE_OUT_OBJECT_ID,
+    RABBIT_HOLE_OBJECT_ID,
+    is_cyclic_natural_decay,
+)
 from onelife_server.world.chunk_grid import ChunkGrid, world_to_chunk
 from onelife_server.world.entities import PlayerEntity
 from onelife_server.world.timing_wheel import compute_decay_duration_ms
 
-RABBIT_HOLE_OBJECT_ID: int = 161
+__all__ = [
+    "FLOOR_DECAY_SLOT_INDEX",
+    "MAX_ANIMAL_PATH_STEPS",
+    "MAX_CHASE_PATH_STEPS",
+    "MIN_ANIMAL_STEP_MS",
+    "RABBIT_FAMILY_HOLE_OUT_OBJECT_ID",
+    "RABBIT_HOLE_OBJECT_ID",
+    "can_enter_tile",
+    "compute_animal_step_duration_ms",
+    "compute_fallback_decay_eta",
+    "has_collision_transition",
+    "is_cyclic_natural_decay",
+    "is_passable_doorway",
+    "lookup_moving_object_transition",
+    "plan_animal_path",
+    "resolve_animal_step_target",
+]
 MAX_ANIMAL_PATH_STEPS: int = 16
 MAX_CHASE_PATH_STEPS: int = 3
 MIN_ANIMAL_STEP_MS: int = 50
@@ -68,23 +89,6 @@ def has_collision_transition(
     return False
 
 
-def is_cyclic_natural_decay(
-    object_id: int,
-    rule: TransitionRule,
-    transition_index: TransitionIndex | None = None,
-) -> bool:
-    """Return True if `(object_id, rule)` is a cyclic natural animal or rabbit-hole timer."""
-    if rule.move != 0 or object_id == RABBIT_HOLE_OBJECT_ID:
-        return True
-    if transition_index is not None and rule.new_target > 0:
-        if rule.new_target == RABBIT_HOLE_OBJECT_ID:
-            return True
-        next_rule = lookup_auto_decay(transition_index, rule.new_target)
-        if next_rule is not None and (next_rule.move != 0 or next_rule.new_target == object_id):
-            return True
-    return False
-
-
 def compute_animal_step_duration_ms(obj: ServerObjectDef | None) -> int:
     """Compute per-tile step duration in ms from `obj.speed_mult`."""
     speed_mult = (
@@ -127,7 +131,11 @@ def is_passable_doorway(
     if oid <= 0:
         return False
     obj = world_objects.get(oid)
-    return obj is not None and obj.wall_layer and not obj.blocks_walking
+    if obj is None or not obj.wall_layer or obj.blocks_walking:
+        return False
+    if "+blocksMoving" in obj.raw_description or (math.isfinite(obj.r_value) and obj.r_value > 0.0):
+        return False
+    return True
 
 
 def can_enter_tile(
@@ -268,6 +276,22 @@ def plan_animal_path(
             dx_raw = target.x - cx
             dy_raw = target.y - cy
             if mode == 1 and abs(dx_raw) + abs(dy_raw) <= 1:
+                needs_separation = source_oid > 0 and (
+                    source_oid != moving_oid
+                    or (
+                        transition_index is not None
+                        and (source_oid, -1, False, False) in transition_index.by_key
+                    )
+                )
+                if not path and needs_separation:
+                    player_tiles = {(p.x, p.y) for p in nearby}
+                    for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nx, ny = cx + ddx, cy + ddy
+                        if (nx, ny) in player_tiles:
+                            continue
+                        if can_enter_tile(nx, ny, grid, tile_view, world_objects, visited):
+                            path.append((nx, ny))
+                            break
                 break
             sx = 1 if dx_raw > 0 else (-1 if dx_raw < 0 else 0)
             sy = 1 if dy_raw > 0 else (-1 if dy_raw < 0 else 0)

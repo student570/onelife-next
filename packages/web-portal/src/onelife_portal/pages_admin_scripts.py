@@ -26,7 +26,12 @@ ADMIN_SCRIPT: str = """  <script>
       parent.appendChild(tr);
     }
     async function api(p, opt) {
-      const r = await fetch(BASE + p, opt);
+      let r;
+      try {
+        r = await fetch(BASE + p, opt);
+      } catch (_e) {
+        return [0, {error: '网络请求失败，请检查连接后重试'}];
+      }
       let data = {};
       try {
         data = await r.json();

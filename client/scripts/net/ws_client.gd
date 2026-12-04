@@ -189,10 +189,12 @@ func poll_network() -> void:
 			_state = State.CLOSING
 			_state_entered_ms = now_ms
 		elif now_ms - _state_entered_ms > CLOSE_TIMEOUT_MS:
+			var fallback_reason: String = _local_close_reason if _local_close_reason != "" else "close_timeout"
+			_local_close_reason = ""
 			_clear_credentials()
 			_clear_deferred_chunks()
 			_state = State.DISCONNECTED
-			disconnected.emit("1006:close_timeout")
+			disconnected.emit("1006:%s" % fallback_reason)
 	elif st == WebSocketPeer.STATE_CLOSED:
 		var active_peer: WebSocketPeer = _peer
 		_in_close_drain = true
@@ -358,6 +360,8 @@ func _handle_inbound_packet(raw: PackedByteArray) -> void:
 		return
 	var simple_sig: String = WSPacketCodec.get_simple_signal_name(res.tag)
 	if simple_sig != "":
+		if _state != State.READY and not (_state == State.CLOSING and _local_close_reason == ""):
+			return
 		emit_signal(simple_sig, res.data)
 		return
 	match res.tag:

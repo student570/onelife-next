@@ -83,6 +83,9 @@ def apply_container_wear_mount_action(
             held_changes=held_changes,
             clothing_changes=clothing_changes,
             audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
         )
 
     if (
@@ -101,6 +104,9 @@ def apply_container_wear_mount_action(
             held_changes=held_changes,
             clothing_changes=clothing_changes,
             audit_events=audit_events,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
         )
 
     if (
@@ -146,6 +152,9 @@ def apply_container_wear_mount_action(
             audit_events=audit_events,
             property_guard=property_guard,
             system_hints=system_hints,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
         )
 
     if msg.action == "take" and p.held_player_id == 0 and p.age >= DEFAULT_ACTION_AGE:
@@ -248,6 +257,9 @@ def apply_container_wear_mount_action(
             audit_events=audit_events,
             property_guard=property_guard,
             system_hints=system_hints,
+            transition_index=transition_index,
+            world_bundle=world_bundle,
+            sim_rng=sim_rng,
         )
 
     return False

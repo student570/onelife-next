@@ -5,7 +5,7 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import TileAction
 
-from onelife_server.core.containers import compute_effective_speed_mult
+from onelife_server.core.containers import compute_effective_speed_mult, is_never_drop
 from onelife_server.core.step_helpers import (
     auto_decay_eta,
     lookup_generic_drop_rule,
@@ -135,8 +135,12 @@ def handle_swap(
     cur_obj = tile.object_id
     old_held = p.held_object_id
     old_held_obj = ctx.world_objects.get(old_held)
-    if not can_pickup_ground_object(cur_obj, p.age, ctx.world_objects) or (
-        old_held_obj is not None and (old_held_obj.floor or old_held_obj.permanent)
+    if (
+        not can_pickup_ground_object(cur_obj, p.age, ctx.world_objects)
+        or old_held_obj is None
+        or old_held_obj.floor
+        or old_held_obj.permanent
+        or is_never_drop(old_held_obj)
     ):
         return
     if ctx.transition_index is not None:
@@ -215,7 +219,7 @@ def handle_swap(
             new_held_contained_sub_etas_ms=tile.contained_sub_etas_ms,
         )
     )
-    if old_held_obj is not None and old_held_obj.home_marker:
+    if old_held_obj.home_marker:
         ctx.home_changes.append(HomeChangedDelta(p.entity_id, msg.x, msg.y))
     ctx.audit_events.append(
         AuditEventDelta("tile_swap", ctx.now_ms, p.entity_id, msg.x, msg.y, cur_obj)

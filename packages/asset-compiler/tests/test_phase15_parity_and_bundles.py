@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import msgspec
@@ -47,7 +48,7 @@ from onelife_schema import (
 from onelife_schema.assets import AnimationTrack, I18nBundle
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DATA_DIR = REPO_ROOT / "OneLifeData7"
+DATA_DIR = Path(os.environ.get("ONELIFE_DATA7_DIR") or (REPO_ROOT / "OneLifeData7"))
 
 
 @pytest.fixture(scope="module")
@@ -153,7 +154,8 @@ def test_independent_lt_branches_and_reverse_lt(
     assert syn_bank.get_trans(syn_objs[10].use_dummy_ids[0], t_target_d0, False, False) is None
     pass_u1 = syn_bank.get_trans(syn_objs[10].use_dummy_ids[1], t_target_d0, False, False)
     assert pass_u1 is not None
-    assert pass_u1.new_actor == syn_objs[20].use_dummy_ids[0]
+    # Different actor/new_actor with same num_uses and no _LA preserves durability (dir_step=0)
+    assert pass_u1.new_actor == syn_objs[20].use_dummy_ids[1]
     assert pass_u1.new_target == 99
 
 

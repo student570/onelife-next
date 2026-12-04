@@ -152,7 +152,7 @@ static func _encode_nested_id_lists(raw: Variant, fixed_len: int = -1) -> String
 		if i < outer.size() and outer[i] is Array:
 			var raw_slot_arr: Array = outer[i]
 			for item_v: Variant in raw_slot_arr:
-				var item_id: int = int(item_v)
+				var item_id: int = HudStatsBinder.safe_int_val(item_v, 0)
 				if item_id > 0:
 					slot_strs.append(str(item_id))
 		group_strs.append(",".join(slot_strs))
@@ -162,10 +162,10 @@ static func _encode_nested_id_lists(raw: Variant, fixed_len: int = -1) -> String
 static func build_state_signature(bar: EquipmentBar, ed: Dictionary) -> String:
 	var loader_gen: int = bar.asset_loader.catalog_generation if bar.asset_loader != null else -1
 	var loader_loaded: int = 1 if (bar.asset_loader != null and bar.asset_loader.loaded) else 0
-	var held_pid: int = int(ed.get("held_player_id", 0))
+	var held_pid: int = HudStatsBinder.safe_int(ed, "held_player_id", 0)
 	var held_pname: String = bar.resolve_held_player_name(ed, held_pid)
-	var held_oid: int = int(ed.get("held_object_id", 0))
-	var mount_oid: int = int(ed.get("mounted_object_id", 0))
+	var held_oid: int = HudStatsBinder.safe_int(ed, "held_object_id", 0)
+	var mount_oid: int = HudStatsBinder.safe_int(ed, "mounted_object_id", 0)
 
 	var compact_flag: int = (2 if bar._narrow_mode else 1) if bar._compact_mode else 0
 	var parts: PackedStringArray = PackedStringArray()
@@ -176,7 +176,7 @@ static func build_state_signature(bar: EquipmentBar, ed: Dictionary) -> String:
 		var hcont_arr: Array = raw_hcont
 		var hc_strs: PackedStringArray = PackedStringArray()
 		for v: Variant in hcont_arr:
-			var oid: int = int(v)
+			var oid: int = HudStatsBinder.safe_int_val(v, 0)
 			if oid > 0:
 				hc_strs.append(str(oid))
 		parts.append("hc=" + ",".join(hc_strs))
@@ -188,7 +188,7 @@ static func build_state_signature(bar: EquipmentBar, ed: Dictionary) -> String:
 	var cloth_arr: Array = raw_cloth if raw_cloth is Array else []
 	var cl_strs: PackedStringArray = PackedStringArray()
 	for i: int in range(EquipmentBar.CLOTHING_SLOT_NAMES.size()):
-		var cid: int = int(cloth_arr[i]) if i < cloth_arr.size() else 0
+		var cid: int = HudStatsBinder.safe_int_val(cloth_arr[i], 0) if i < cloth_arr.size() else 0
 		cl_strs.append(str(cid))
 	parts.append("cl=" + ",".join(cl_strs))
 
@@ -199,7 +199,7 @@ static func build_state_signature(bar: EquipmentBar, ed: Dictionary) -> String:
 		var mcont_arr: Array = raw_mcont
 		var mc_strs: PackedStringArray = PackedStringArray()
 		for mv: Variant in mcont_arr:
-			var moid: int = int(mv)
+			var moid: int = HudStatsBinder.safe_int_val(mv, 0)
 			if moid > 0:
 				mc_strs.append(str(moid))
 		parts.append("mc=" + ",".join(mc_strs))

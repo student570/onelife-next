@@ -42,11 +42,11 @@ static func make_right_label(col: Color, sz: int) -> Label:
 	return lbl
 
 
-static func make_bar(width: float, mod_col: Color) -> ProgressBar:
+static func make_bar(width: float, mod_col: Color, max_val: float = 20.0) -> ProgressBar:
 	var pb: ProgressBar = ProgressBar.new()
 	pb.custom_minimum_size = Vector2(width, 12.0)
 	pb.show_percentage = false
-	pb.max_value = 20.0
+	pb.max_value = max_val
 	pb.value = 0.0
 	pb.modulate = mod_col
 	return pb
@@ -137,7 +137,7 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	bl_v.add_child(food_row)
 	hud._food_bar = make_bar(124.0, Color.WHITE)
 	food_row.add_child(hud._food_bar)
-	hud._yum_bar = make_bar(58.0, UiTheme.COLOR_GOLD)
+	hud._yum_bar = make_bar(58.0, UiTheme.COLOR_GOLD, 100.0)
 	food_row.add_child(hud._yum_bar)
 	hud._food_lbl = UiTheme.make_label("饱食: 0/20 | +0", UiTheme.COLOR_CREAM, 12)
 	bl_v.add_child(hud._food_lbl)
@@ -192,7 +192,7 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._home_lbl = make_clip_label("归巢: 无", UiTheme.COLOR_AMBER, 12)
 	hud._home_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	br_v.add_child(hud._home_lbl)
-	hud._curse_lbl = UiTheme.make_label("状态: 正常", UiTheme.COLOR_MINT, 12)
+	hud._curse_lbl = make_clip_label("状态: 正常", UiTheme.COLOR_MINT, 12)
 	hud._curse_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	br_v.add_child(hud._curse_lbl)
 

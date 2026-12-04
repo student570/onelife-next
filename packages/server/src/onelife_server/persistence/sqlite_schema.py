@@ -52,6 +52,7 @@ class PropertyClaimRow(msgspec.Struct, frozen=True):
     trusted_entities_json: str = "[]"
     created_ms: int = 0
     expires_ms: int = 0
+    owner_ancestor_ids_json: str = "[]"
 
 
 class FlushStats(msgspec.Struct, frozen=True):
@@ -152,10 +153,17 @@ def open_wal_connection(db_path: Path) -> sqlite3.Connection:
                 trusted_entities TEXT NOT NULL DEFAULT '[]',
                 created_ms INTEGER NOT NULL DEFAULT 0,
                 expires_ms INTEGER NOT NULL DEFAULT 0,
+                owner_ancestor_ids_json TEXT NOT NULL DEFAULT '[]',
                 PRIMARY KEY (x, y)
             );
             """
         )
+        pc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(property_claims)").fetchall()}
+        if "owner_ancestor_ids_json" not in pc_cols:
+            conn.execute(
+                "ALTER TABLE property_claims "
+                "ADD COLUMN owner_ancestor_ids_json TEXT NOT NULL DEFAULT '[]'"
+            )
         if current_uv < _SCHEMA_USER_VERSION:
             conn.execute(f"PRAGMA user_version={_SCHEMA_USER_VERSION};")
         conn.commit()
@@ -184,11 +192,20 @@ def load_initial_world_state(
     initial_curses = [(str(tk), str(gk)) for tk, gk in c_rows]
     wm_rows = conn.execute("SELECT key, value FROM world_meta").fetchall()
     initial_world_meta = {str(k): str(v) for k, v in wm_rows}
-    pc_rows = conn.execute(
-        "SELECT x, y, owner_account_id, owner_entity_id, owner_lineage_id, "
-        "owner_name, trusted_accounts, trusted_entities, created_ms, expires_ms "
-        "FROM property_claims"
-    ).fetchall()
+    pc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(property_claims)").fetchall()}
+    has_anc_col = "owner_ancestor_ids_json" in pc_cols
+    if has_anc_col:
+        pc_rows = conn.execute(
+            "SELECT x, y, owner_account_id, owner_entity_id, owner_lineage_id, "
+            "owner_name, trusted_accounts, trusted_entities, created_ms, expires_ms, "
+            "owner_ancestor_ids_json FROM property_claims"
+        ).fetchall()
+    else:
+        pc_rows = conn.execute(
+            "SELECT x, y, owner_account_id, owner_entity_id, owner_lineage_id, "
+            "owner_name, trusted_accounts, trusted_entities, created_ms, expires_ms, "
+            "'[]' FROM property_claims"
+        ).fetchall()
     initial_property_claims = [
         PropertyClaimRow(
             x=int(r[0]),
@@ -201,6 +218,7 @@ def load_initial_world_state(
             trusted_entities_json=str(r[7]),
             created_ms=int(r[8]),
             expires_ms=int(r[9]),
+            owner_ancestor_ids_json=str(r[10]),
         )
         for r in pc_rows
     ]

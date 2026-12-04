@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 import msgspec
 from onelife_schema import ChatEvent, RoleLevel, SoulAwaken
 
 from onelife_server.core.social import can_reveal_soul, can_self_name
 from onelife_server.world.entities import EntityTable, PlayerEntity
+
+if TYPE_CHECKING:
+    from onelife_server.world.social_ops import SocialManager
 
 CHAT_HEARING_RADIUS: int = 16
 _I_AM_RE = re.compile(r"^I\s+AM(?:\s+(.*))?$")
@@ -61,6 +65,8 @@ def max_speech_length_for_age(age: float) -> int:
 def check_soul_awakening(
     entities: EntityTable,
     per_session: dict[int, list[bytes]],
+    *,
+    social: SocialManager | None = None,
 ) -> bool:
     """Send `SoulAwaken` to awakened player and visible observers; returns True if any awakened."""
     awakened_any = False
@@ -89,6 +95,8 @@ def check_soul_awakening(
                 or ent.entity_id in observer.visible_entity_ids
             ):
                 _enqueue_pkt(per_session, observer.session_id, raw)
+        if social is not None:
+            social.notify_partners_update(ent.entity_id, entities, per_session)
     return awakened_any
 
 
@@ -169,29 +177,24 @@ def try_self_name(
     return True
 
 
-def _apply_mother_naming(
-    mother: PlayerEntity,
-    given_name: str,
-    entities: EntityTable,
-) -> bool:
-    """Name nearest unnamed child of `mother` within 8 tiles (`YOU ARE <NAME>`)."""
+def _find_namable_child(mother: PlayerEntity, entities: EntityTable) -> PlayerEntity | None:
+    """Return nearest online unnamed child of `mother` within 8 tiles, if any."""
     candidates: list[tuple[int, int, PlayerEntity]] = []
     for ent in entities.all_entities():
-        if ent.entity_id == mother.entity_id:
-            continue
-        if ent.mother_entity_id != mother.entity_id:
-            continue
-        if ent.character_name != "":
+        if (
+            ent.entity_id == mother.entity_id
+            or ent.mother_entity_id != mother.entity_id
+            or ent.session_id <= 0
+            or ent.character_name != ""
+        ):
             continue
         dist = max(abs(ent.x - mother.x), abs(ent.y - mother.y))
         if dist <= 8:
             candidates.append((dist, ent.entity_id, ent))
     if not candidates:
-        return False
+        return None
     candidates.sort(key=lambda item: (item[0], item[1]))
-    child = candidates[0][2]
-    child.character_name = format_child_name_with_surname(given_name, mother.character_name)
-    return True
+    return candidates[0][2]
 
 
 def handle_say_or_self_name(
@@ -210,7 +213,7 @@ def handle_say_or_self_name(
 
     dirty = False
     you_are_match = _YOU_ARE_RE.match(cleaned)
-    if you_are_match is not None:
+    if you_are_match is not None and speaker.age >= 14.0:
         given_name = (you_are_match.group(1) or "").strip()[:32]
         if not given_name:
             hint = ChatEvent(
@@ -230,8 +233,8 @@ def handle_say_or_self_name(
             )
             _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(res_warn))
             return False
-        dirty = _apply_mother_naming(speaker, given_name, entities)
-        if not dirty:
+        child = _find_namable_child(speaker, entities)
+        if child is None:
             warn = ChatEvent(
                 speaker_entity_id=0,
                 speaker_name="SYSTEM",
@@ -240,6 +243,8 @@ def handle_say_or_self_name(
             )
             _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(warn))
             return False
+        child.character_name = format_child_name_with_surname(given_name, speaker.character_name)
+        dirty = True
 
     spoken = cleaned[: max_speech_length_for_age(speaker.age)]
     evt = ChatEvent(

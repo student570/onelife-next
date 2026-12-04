@@ -22,8 +22,6 @@ from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord, ChunkGrid, T
 
 
 def has_blocking_conflict(
-    grid: ChunkGrid,
-    blocking_radii: dict[int, tuple[int, int]],
     wx: int,
     wy: int,
     l_rad: int,
@@ -32,57 +30,63 @@ def has_blocking_conflict(
     base_y: int,
     local_blocking: dict[int, tuple[int, int]],
 ) -> bool:
-    """Check cross-chunk and wide-blocking clearance around `(wx, wy)` to prevent sealing paths."""
+    """Check intra-chunk clearance and stateless chunk-seam rules (independent of load order)."""
+    lx = wx - base_x
+    ly = wy - base_y
+    if lx == 0 or ly == 0:
+        return True
+    if (l_rad > 0 or r_rad > 0) and (lx <= 0 or lx >= CHUNK_SIZE - 1):
+        return True
+    if l_rad > 0 and lx - l_rad <= 0:
+        return True
+    if r_rad > 0 and lx + r_rad >= CHUNK_SIZE:
+        return True
+
     span_l = l_rad + 1 if l_rad > 0 else 1
     span_r = r_rad + 1 if r_rad > 0 else 1
     end_x = base_x + CHUNK_SIZE
     end_y = base_y + CHUNK_SIZE
-    get_tile = grid.get_tile
 
     for dy in (-1, 0, 1):
         ny = wy + dy
-        in_y = base_y <= ny < end_y
-        row_off = (ny - base_y) * CHUNK_SIZE if in_y else 0
+        if not (base_y <= ny < end_y):
+            continue
+        row_off = (ny - base_y) * CHUNK_SIZE
         for dx in range(-span_l, span_r + 1):
             if dx == 0 and dy == 0:
                 continue
             nx = wx + dx
-            if in_y and base_x <= nx < end_x:
-                if (row_off + (nx - base_x)) in local_blocking:
-                    return True
-            else:
-                st = get_tile(nx, ny)
-                if st.object_id > 0 and st.object_id in blocking_radii:
-                    return True
+            if base_x <= nx < end_x and (row_off + (nx - base_x)) in local_blocking:
+                return True
 
     # Also check if a wide obstacle farther left/right reaches into `[wx - l_rad, wx + r_rad]`
-    in_wy = base_y <= wy < end_y
-    wy_row = (wy - base_y) * CHUNK_SIZE if in_wy else 0
+    wy_row = ly * CHUNK_SIZE
     for r in range(span_l + 1, span_l + 4):
         nx = wx - r
-        if in_wy and base_x <= nx < end_x:
+        if base_x <= nx < end_x:
             radii = local_blocking.get(wy_row + (nx - base_x))
             if radii is not None and radii[1] >= r - l_rad:
                 return True
-        else:
-            st = get_tile(nx, wy)
-            if st.object_id > 0:
-                radii = blocking_radii.get(st.object_id)
-                if radii is not None and radii[1] >= r - l_rad:
-                    return True
     for r in range(span_r + 1, span_r + 4):
         nx = wx + r
-        if in_wy and base_x <= nx < end_x:
+        if base_x <= nx < end_x:
             radii = local_blocking.get(wy_row + (nx - base_x))
             if radii is not None and radii[0] >= r - r_rad:
                 return True
-        else:
-            st = get_tile(nx, wy)
-            if st.object_id > 0:
-                radii = blocking_radii.get(st.object_id)
-                if radii is not None and radii[0] >= r - r_rad:
-                    return True
     return False
+
+
+def _has_occupied_span(occupied: set[int], row_off: int, lx: int, l_rad: int, r_rad: int) -> bool:
+    start = max(0, lx - l_rad)
+    end = min(CHUNK_SIZE - 1, lx + r_rad)
+    return any((row_off + nx) in occupied for nx in range(start, end + 1))
+
+
+def _mark_occupied_span(occupied: set[int], row_off: int, lx: int, l_rad: int, r_rad: int) -> None:
+    start = max(0, lx - l_rad)
+    end = min(CHUNK_SIZE - 1, lx + r_rad)
+    for nx in range(start, end + 1):
+        occupied.add(row_off + nx)
 
 
 def generate_chunk_if_absent(
@@ -119,7 +123,6 @@ def generate_chunk_if_absent(
     cx, cy = coord
     base_x = cx * CHUNK_SIZE
     base_y = cy * CHUNK_SIZE
-    blocking_radii = cfg.blocking_radii
     occupied: set[int] = set()
     local_blocking: dict[int, tuple[int, int]] = {}
     set_tile = grid.set_tile
@@ -176,16 +179,26 @@ def generate_chunk_if_absent(
                     flat_idx = ly * CHUNK_SIZE + lx
                     if flat_idx in occupied:
                         continue
-                    if spec.blocks_walking and has_blocking_conflict(
-                        grid,
-                        blocking_radii,
-                        tx,
-                        ty,
-                        spec.left_blocking_radius,
-                        spec.right_blocking_radius,
-                        base_x,
-                        base_y,
-                        local_blocking,
+                    if spec.blocks_walking and (
+                        has_blocking_conflict(
+                            tx,
+                            ty,
+                            spec.left_blocking_radius,
+                            spec.right_blocking_radius,
+                            base_x,
+                            base_y,
+                            local_blocking,
+                        )
+                        or (
+                            (spec.left_blocking_radius > 0 or spec.right_blocking_radius > 0)
+                            and _has_occupied_span(
+                                occupied,
+                                ly * CHUNK_SIZE,
+                                lx,
+                                spec.left_blocking_radius,
+                                spec.right_blocking_radius,
+                            )
+                        )
                     ):
                         continue
                     set_tile(tx, ty, TileState(object_id=spec.obj_id), mark_dirty=False)
@@ -195,6 +208,14 @@ def generate_chunk_if_absent(
                             spec.left_blocking_radius,
                             spec.right_blocking_radius,
                         )
+                        if spec.left_blocking_radius > 0 or spec.right_blocking_radius > 0:
+                            _mark_occupied_span(
+                                occupied,
+                                ly * CHUNK_SIZE,
+                                lx,
+                                spec.left_blocking_radius,
+                                spec.right_blocking_radius,
+                            )
                     break
 
     if not cfg.cdf_by_biome:
@@ -264,19 +285,26 @@ def generate_chunk_if_absent(
             thresholds, items = cdf_entry
             idx = bisect_right(thresholds, rng_random())
             oid, blocks_walk, l_rad, r_rad = items[idx if idx < len(items) else len(items) - 1]
-            if blocks_walk and has_blocking_conflict(
-                grid,
-                blocking_radii,
-                wx,
-                wy,
-                l_rad,
-                r_rad,
-                base_x,
-                base_y,
-                local_blocking,
+            if blocks_walk and (
+                has_blocking_conflict(
+                    wx,
+                    wy,
+                    l_rad,
+                    r_rad,
+                    base_x,
+                    base_y,
+                    local_blocking,
+                )
+                or (
+                    (l_rad > 0 or r_rad > 0)
+                    and _has_occupied_span(occupied, row_off, lx, l_rad, r_rad)
+                )
             ):
                 continue
             set_tile(wx, wy, TileState(object_id=oid), mark_dirty=False)
+            occupied.add(flat_idx)
             if blocks_walk:
                 local_blocking[flat_idx] = (l_rad, r_rad)
+                if l_rad > 0 or r_rad > 0:
+                    _mark_occupied_span(occupied, row_off, lx, l_rad, r_rad)
     return True

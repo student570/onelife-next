@@ -159,6 +159,16 @@ static func resolve_object(
 
 	var merged: Dictionary = parent_def.duplicate(true)
 	merged["id"] = object_id
+	merged["parent_id"] = parent_id
+	var dkind: String = str(ov.get("dummy_kind", ""))
+	if dkind != "":
+		merged["dummy_kind"] = dkind
+	if ov.has("dummy_index"):
+		merged["dummy_index"] = int(ov.get("dummy_index", -1))
+	if dkind == "use" or bool(ov.get("is_use_dummy", false)):
+		merged["is_use_dummy"] = true
+		merged["use_dummy_parent"] = parent_id
+		merged["use_dummy_index"] = int(ov.get("dummy_index", ov.get("use_dummy_index", -1)))
 	var tags: Dictionary = to_dict(merged.get("tags", {})).duplicate(true)
 	var ov_raw: String = str(ov.get("raw_description", ""))
 	var ov_base: String = str(ov.get("base_name", ""))

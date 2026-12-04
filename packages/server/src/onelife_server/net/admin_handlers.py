@@ -20,8 +20,10 @@ from onelife_server.auth.account_store import (
     AccountStore,
     SoulAlreadyBoundError,
 )
+from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import AppendEvent, PersistenceWorker
 
+_log = get_logger("admin_handlers")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _MAX_PORTAL_MODULES: int = 64
 _ALLOWED_URL_PREFIXES: tuple[str, ...] = ("https://", "http://", "/")
@@ -50,6 +52,22 @@ def _record_audit(
     )
 
 
+def _actor(data: dict[str, object]) -> str:
+    return (_get_str(data, "actor", "internal") or "internal").strip()[:128]
+
+
+def _audited_ok(
+    ctx: AdminRouteContext,
+    action: str,
+    detail: dict[str, object],
+    response: dict[str, object],
+) -> tuple[int, dict[str, object]]:
+    if not _record_audit(ctx.persistence, action, detail):
+        _log.error("admin_audit_enqueue_failed_after_commit", action=action, detail=detail)
+        return 200, {**response, "auditWarning": True}
+    return 200, response
+
+
 def _parse_json_obj(raw: bytes) -> dict[str, object] | None:
     if not raw:
         return {}
@@ -57,10 +75,11 @@ def _parse_json_obj(raw: bytes) -> dict[str, object] | None:
         data: object = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
-    if not isinstance(data, dict):
-        return None
-    raw_map = cast(dict[object, object], data)
-    return {str(k): v for k, v in raw_map.items()}
+    return (
+        {str(k): v for k, v in cast(dict[object, object], data).items()}
+        if isinstance(data, dict)
+        else None
+    )
 
 
 def _get_str(data: dict[str, object], key: str, default: str = "") -> str | None:
@@ -68,9 +87,17 @@ def _get_str(data: dict[str, object], key: str, default: str = "") -> str | None
     if key not in data:
         return default
     val = data[key]
-    if not isinstance(val, str):
-        return None
-    return val
+    return val if isinstance(val, str) else None
+
+
+def _get_strs(data: dict[str, object], *specs: tuple[str, str]) -> list[str] | None:
+    out: list[str] = []
+    for key, default in specs:
+        val = _get_str(data, key, default)
+        if val is None:
+            return None
+        out.append(val)
+    return out
 
 
 def _has_control_chars(*values: str | None) -> bool:
@@ -80,10 +107,8 @@ def _has_control_chars(*values: str | None) -> bool:
 def _is_safe_module_url(url: str) -> bool:
     if not url:
         return True
-    if _CONTROL_CHARS_RE.search(url) is not None:
-        return False
     low = url.lower()
-    if low.startswith("//") or low.startswith("/\\"):
+    if _CONTROL_CHARS_RE.search(url) is not None or low.startswith(("//", "/\\")):
         return False
     return any(low.startswith(prefix) for prefix in _ALLOWED_URL_PREFIXES)
 
@@ -106,38 +131,27 @@ def _handle_activate(
     if not ctx.persistence.can_accept_event():
         return 503, {"error": "persistence_backpressure"}
 
-    raw_email = _get_str(data, "email")
-    raw_soul_id = _get_str(data, "soulId")
-    raw_key = _get_str(data, "key")
-    raw_note = _get_str(data, "note", "activated")
-    if raw_email is None or raw_soul_id is None or raw_key is None or raw_note is None:
+    fields = _get_strs(data, ("email", ""), ("soulId", ""), ("key", ""), ("note", "activated"))
+    if fields is None:
         return 400, {"error": "invalid_field_type"}
+    raw_email, raw_soul_id, raw_key, raw_note = fields
 
     email = raw_email.strip().lower()
     soul_id = raw_soul_id.strip()
     key = raw_key.strip() or secrets.token_hex(16).upper()
     note = raw_note[:120]
-    if not email:
-        return 400, {"error": "email_required"}
-    if not soul_id:
-        return 400, {"error": "soul_id_required"}
+    if not email or not soul_id:
+        return 400, {"error": "email_required" if not email else "soul_id_required"}
     if _has_control_chars(email, soul_id, key, note):
         return 400, {"error": "invalid_control_characters"}
 
     try:
-        rec = ctx.account_store.activate_account(
-            email,
-            key,
-            soul_id=soul_id,
-            note=note,
-        )
+        rec = ctx.account_store.activate_account(email, key, soul_id=soul_id, note=note)
     except AccountExistsError:
         return 409, {"error": "account_already_exists"}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    if not _record_audit(ctx.persistence, "activate", {"email": rec.email, "soul_id": rec.soul_id}):
-        return 503, {"error": "persistence_backpressure"}
-    return 200, {
+    body: dict[str, object] = {
         "ok": True,
         "email": rec.email,
         "soulId": rec.soul_id,
@@ -145,6 +159,7 @@ def _handle_activate(
         "role": str(rec.role),
         "status": rec.status,
     }
+    return _audited_ok(ctx, "activate", {"email": rec.email, "soul_id": rec.soul_id}, body)
 
 
 def _handle_bind_soul(
@@ -154,13 +169,10 @@ def _handle_bind_soul(
     if not ctx.persistence.can_accept_event():
         return 503, {"error": "persistence_backpressure"}
 
-    raw_identifier = _get_str(data, "identifier")
-    raw_soul_id = _get_str(data, "soulId")
-    if raw_identifier is None or raw_soul_id is None:
+    f = _get_strs(data, ("identifier", ""), ("soulId", ""))
+    if f is None:
         return 400, {"error": "invalid_field_type"}
-
-    identifier = raw_identifier.strip()
-    soul_id = raw_soul_id.strip()
+    identifier, soul_id = f[0].strip(), f[1].strip()
     if not identifier or not soul_id:
         return 400, {"error": "identifier_and_soul_id_required"}
     if _has_control_chars(identifier, soul_id):
@@ -174,14 +186,22 @@ def _handle_bind_soul(
         return 409, {"error": "soul_already_bound"}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
-    if not _record_audit(
-        ctx.persistence,
+    detail: dict[str, object] = {
+        "actor": _actor(data),
+        "email": updated.email,
+        "soul_id": updated.soul_id,
+    }
+    return _audited_ok(
+        ctx,
         "bind_soul",
-        {"actor": actor, "email": updated.email, "soul_id": updated.soul_id},
-    ):
-        return 503, {"error": "persistence_backpressure"}
-    return 200, {"ok": True, "email": updated.email, "soulId": updated.soul_id}
+        detail,
+        {
+            "ok": True,
+            "email": updated.email,
+            "soulId": updated.soul_id,
+            "account": _account_dict(updated),
+        },
+    )
 
 
 def _handle_account_upsert(
@@ -190,37 +210,44 @@ def _handle_account_upsert(
 ) -> tuple[int, dict[str, object]]:
     if not ctx.persistence.can_accept_event():
         return 503, {"error": "persistence_backpressure"}
-
-    raw_email = _get_str(data, "email")
-    raw_key = _get_str(data, "key", "")
-    raw_role = _get_str(data, "role", "player")
-    raw_status = _get_str(data, "status", "active")
-    raw_note = _get_str(data, "note", "")
-    if (
-        raw_email is None
-        or raw_key is None
-        or raw_role is None
-        or raw_status is None
-        or raw_note is None
-    ):
+    raw_partial = data.get("partial", False)
+    raw_create_only = data.get("createOnly", False)
+    if not isinstance(raw_partial, bool) or not isinstance(raw_create_only, bool):
         return 400, {"error": "invalid_field_type"}
+
+    fields = _get_strs(
+        data, ("email", ""), ("key", ""), ("role", "player"), ("status", "active"), ("note", "")
+    )
+    if fields is None:
+        return 400, {"error": "invalid_field_type"}
+    raw_email, raw_key, raw_role, raw_status, raw_note = fields
 
     email = raw_email.strip().lower()
     key = raw_key.strip()
-    prev_rec = ctx.account_store.get_by_email(email) if email else None
-    if not email or (not key and prev_rec is None):
+    prev_rec = (
+        ctx.account_store.get_by_identifier(email)
+        if (email and raw_partial)
+        else (ctx.account_store.get_by_email(email) if email else None)
+    )
+    if not email or (not raw_partial and not key and prev_rec is None):
         return 400, {"error": "email_and_key_required"}
     effective_key: str | None = key if key else None
 
-    role_raw = raw_role.strip().lower()
-    if role_raw not in ("admin", "player"):
-        return 400, {"error": "invalid_role"}
-    role = RoleLevel.ADMIN if role_raw == "admin" else RoleLevel.PLAYER
+    role_opt: RoleLevel | None = None
+    if not raw_partial or "role" in data:
+        role_raw = raw_role.strip().lower()
+        if role_raw not in ("admin", "player"):
+            return 400, {"error": "invalid_role"}
+        role_opt = RoleLevel.ADMIN if role_raw == "admin" else RoleLevel.PLAYER
 
-    status = raw_status.strip().lower()
-    if status not in ("active", "banned", "pending", "disabled"):
-        return 400, {"error": "invalid_status"}
+    status_opt: str | None = None
+    if not raw_partial or "status" in data:
+        st_raw = raw_status.strip().lower()
+        if st_raw not in ("active", "banned", "pending", "disabled"):
+            return 400, {"error": "invalid_status"}
+        status_opt = st_raw
 
+    has_soul = "soulId" in data
     soul_raw = data.get("soulId")
     if soul_raw is None:
         soul_id: str | None = None
@@ -229,44 +256,55 @@ def _handle_account_upsert(
     else:
         return 400, {"error": "invalid_field_type"}
 
-    note = raw_note[:120]
-    if _has_control_chars(email, key, note, soul_id):
+    note_opt: str | None = raw_note[:120] if (not raw_partial or "note" in data) else None
+    if _has_control_chars(raw_email, raw_key, note_opt, soul_id):
         return 400, {"error": "invalid_control_characters"}
 
-    raw_create_only = data.get("createOnly", False)
-    if not isinstance(raw_create_only, bool):
-        return 400, {"error": "invalid_field_type"}
     try:
-        rec = ctx.account_store.upsert_account(
-            email,
-            effective_key,
-            role=role,
-            status=status,
-            soul_id=soul_id,
-            note=note,
-            create_only=raw_create_only,
+        rec = (
+            ctx.account_store.patch_account(
+                email,
+                key=effective_key,
+                role=role_opt,
+                status=status_opt,
+                soul_id=soul_id,
+                update_soul_id=has_soul,
+                note=note_opt,
+            )
+            if raw_partial
+            else ctx.account_store.upsert_account(
+                email,
+                effective_key,
+                role=role_opt or RoleLevel.PLAYER,
+                status=status_opt or "active",
+                soul_id=soul_id,
+                note=note_opt or "",
+                create_only=raw_create_only,
+            )
         )
+    except KeyError:
+        return 404, {"error": "account_not_found"}
     except AccountExistsError:
         return 409, {"error": "account_already_exists"}
     except ValueError as exc:
         return 400, {"error": str(exc)}
-    demoted_from_admin = (
+    demoted = (
         prev_rec is not None and prev_rec.role == RoleLevel.ADMIN and rec.role != RoleLevel.ADMIN
     )
+    key_rotated = prev_rec is not None and bool(effective_key)
     if (
-        rec.status in ("banned", "disabled", "pending") or demoted_from_admin
-    ) and ctx.kick_account_fn is not None:
+        rec.status in ("banned", "disabled", "pending") or demoted or key_rotated
+    ) and ctx.kick_account_fn:
         ctx.kick_account_fn(rec.email, rec.soul_id)
         if prev_rec is not None and prev_rec.soul_id and prev_rec.soul_id != rec.soul_id:
             ctx.kick_account_fn(rec.email, prev_rec.soul_id)
-    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
-    if not _record_audit(
-        ctx.persistence,
-        "account_upsert",
-        {"actor": actor, "email": rec.email, "role": str(rec.role), "status": rec.status},
-    ):
-        return 503, {"error": "persistence_backpressure"}
-    return 200, {"ok": True, "account": _account_dict(rec)}
+    detail: dict[str, object] = {
+        "actor": _actor(data),
+        "email": rec.email,
+        "role": str(rec.role),
+        "status": rec.status,
+    }
+    return _audited_ok(ctx, "account_upsert", detail, {"ok": True, "account": _account_dict(rec)})
 
 
 def _handle_account_status(
@@ -276,13 +314,10 @@ def _handle_account_status(
     if not ctx.persistence.can_accept_event():
         return 503, {"error": "persistence_backpressure"}
 
-    raw_identifier = _get_str(data, "identifier")
-    raw_status = _get_str(data, "status")
-    if raw_identifier is None or raw_status is None:
+    f = _get_strs(data, ("identifier", ""), ("status", ""))
+    if f is None:
         return 400, {"error": "invalid_field_type"}
-
-    identifier = raw_identifier.strip()
-    status = raw_status.strip().lower()
+    identifier, status = f[0].strip(), f[1].strip().lower()
     if not identifier or status not in ("active", "banned", "pending", "disabled"):
         return 400, {"error": "invalid_identifier_or_status"}
     if _has_control_chars(identifier):
@@ -293,14 +328,13 @@ def _handle_account_status(
         return 404, {"error": "account_not_found"}
     if rec.status in ("banned", "disabled", "pending") and ctx.kick_account_fn is not None:
         ctx.kick_account_fn(rec.email, rec.soul_id)
-    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
-    if not _record_audit(
-        ctx.persistence,
+    detail: dict[str, object] = {"actor": _actor(data), "email": rec.email, "status": rec.status}
+    return _audited_ok(
+        ctx,
         "account_status",
-        {"actor": actor, "email": rec.email, "status": rec.status},
-    ):
-        return 503, {"error": "persistence_backpressure"}
-    return 200, {"ok": True, "email": rec.email, "status": rec.status}
+        detail,
+        {"ok": True, "email": rec.email, "status": rec.status, "account": _account_dict(rec)},
+    )
 
 
 def _handle_account_delete(
@@ -324,10 +358,9 @@ def _handle_account_delete(
         return 404, {"error": "account_not_found"}
     if ctx.kick_account_fn is not None:
         ctx.kick_account_fn(email, rec_before.soul_id if rec_before is not None else None)
-    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
-    if not _record_audit(ctx.persistence, "account_delete", {"actor": actor, "email": email}):
-        return 503, {"error": "persistence_backpressure"}
-    return 200, {"ok": True, "email": email}
+    return _audited_ok(
+        ctx, "account_delete", {"actor": _actor(data), "email": email}, {"ok": True, "email": email}
+    )
 
 
 def _handle_portal_modules_post(
@@ -350,19 +383,12 @@ def _handle_portal_modules_post(
         if not isinstance(raw_item, dict):
             return 400, {"error": "invalid_module_entry"}
         item = {str(k): v for k, v in cast(dict[object, object], raw_item).items()}
-        raw_id = _get_str(item, "id")
-        raw_title = _get_str(item, "title")
-        raw_badge = _get_str(item, "badge", "")
-        raw_content = _get_str(item, "content", "")
-        raw_url = _get_str(item, "url", "")
-        if (
-            raw_id is None
-            or raw_title is None
-            or raw_badge is None
-            or raw_content is None
-            or raw_url is None
-        ):
+        mfields = _get_strs(
+            item, ("id", ""), ("title", ""), ("badge", ""), ("content", ""), ("url", "")
+        )
+        if mfields is None:
             return 400, {"error": "invalid_module_field_type"}
+        raw_id, raw_title, raw_badge, raw_content, raw_url = mfields
 
         mod_id = raw_id.strip()[:64]
         title = raw_title.strip()[:120]
@@ -404,24 +430,20 @@ def _handle_portal_modules_post(
     with ctx.portal_lock:
         ctx.portal_modules[:] = normalized
         modules_snapshot = list(ctx.portal_modules)
-    actor = (_get_str(data, "actor", "internal") or "internal").strip()[:128]
-    if not _record_audit(
-        ctx.persistence, "portal_modules_update", {"actor": actor, "count": len(normalized)}
-    ):
-        return 503, {"error": "persistence_backpressure"}
-    return 200, {"ok": True, "modules": modules_snapshot}
+    detail: dict[str, object] = {"actor": _actor(data), "count": len(normalized)}
+    return _audited_ok(
+        ctx, "portal_modules_update", detail, {"ok": True, "modules": modules_snapshot}
+    )
 
 
 def _handle_auth_verify(
     data: dict[str, object],
     ctx: AdminRouteContext,
 ) -> tuple[int, dict[str, object]]:
-    raw_identifier = _get_str(data, "identifier")
-    raw_key = _get_str(data, "key")
-    if raw_identifier is None or raw_key is None:
+    f = _get_strs(data, ("identifier", ""), ("key", ""))
+    if f is None:
         return 400, {"ok": False, "error": "invalid_field_type"}
-    identifier = raw_identifier.strip()
-    key = raw_key.strip()
+    identifier, key = f[0].strip(), f[1].strip()
     if not identifier or not key:
         return 400, {"ok": False, "error": "identifier_and_key_required"}
     dec = ctx.account_store.authenticate(identifier, key)
@@ -456,27 +478,21 @@ def dispatch_internal_admin_route(
 
     if target == "/internal/accounts/get":
         raw_ident = _get_str(data, "identifier")
-        if raw_ident is None:
-            return 400, {"error": "invalid_field_type"}
-        ident = raw_ident.strip()
-        if not ident:
-            return 400, {"error": "identifier_required"}
-        rec = ctx.account_store.get_by_identifier(ident)
+        if raw_ident is None or not raw_ident.strip():
+            err = "invalid_field_type" if raw_ident is None else "identifier_required"
+            return 400, {"error": err}
+        rec = ctx.account_store.get_by_identifier(raw_ident.strip())
         if rec is None:
             return 404, {"error": "account_not_found"}
         return 200, {"ok": True, "account": _account_dict(rec)}
-    if target == "/internal/auth/verify":
-        return _handle_auth_verify(data, ctx)
-    if target == "/internal/activate":
-        return _handle_activate(data, ctx)
-    if target == "/internal/bind-soul":
-        return _handle_bind_soul(data, ctx)
-    if target == "/internal/accounts/upsert":
-        return _handle_account_upsert(data, ctx)
-    if target == "/internal/accounts/status":
-        return _handle_account_status(data, ctx)
-    if target == "/internal/accounts/delete":
-        return _handle_account_delete(data, ctx)
-    if target == "/internal/portal-modules":
-        return _handle_portal_modules_post(data, ctx)
-    return None
+    post_routes = {
+        "/internal/auth/verify": _handle_auth_verify,
+        "/internal/activate": _handle_activate,
+        "/internal/bind-soul": _handle_bind_soul,
+        "/internal/accounts/upsert": _handle_account_upsert,
+        "/internal/accounts/status": _handle_account_status,
+        "/internal/accounts/delete": _handle_account_delete,
+        "/internal/portal-modules": _handle_portal_modules_post,
+    }
+    handler = post_routes.get(target)
+    return handler(data, ctx) if handler is not None else None

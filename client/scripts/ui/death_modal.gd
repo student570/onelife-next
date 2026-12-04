@@ -117,18 +117,23 @@ func show_death(msg: Dictionary) -> void:
 		_confirm_btn.disabled = false
 	if _rejoin_btn != null:
 		_rejoin_btn.disabled = false
-	var cname: String = str(msg.get("character_name", "无名者"))
-	if cname == "":
+	var raw_cname: Variant = msg.get("character_name", "无名者")
+	var cname: String = str(raw_cname).strip_edges() if raw_cname != null else ""
+	if cname == "" or cname == "<null>":
 		cname = "无名者"
-	var age_yrs: int = int(msg.get("age_years", 0))
-	var raw_reason: String = str(msg.get("death_reason", "unknown"))
+	var age_yrs: int = HudStatsBinder.safe_int(msg, "age_years", 0)
+	var raw_reason_v: Variant = msg.get("death_reason", "")
+	var raw_reason: String = str(raw_reason_v).strip_edges() if raw_reason_v != null else ""
+	if raw_reason == "" or raw_reason == "<null>":
+		raw_reason = "unknown"
 	var reason: String = str(REASON_LABELS.get(raw_reason, raw_reason))
 	var soul_id: Variant = msg.get("soul_id", null)
-	var soul_txt: String = str(soul_id) if (soul_id != null and str(soul_id) != "") else "未觉醒"
-	var eve_id: int = int(msg.get("lineage_eve_id", 0))
+	var soul_str: String = str(soul_id).strip_edges() if soul_id != null else ""
+	var soul_txt: String = soul_str if (soul_str != "" and soul_str != "<null>") else "未觉醒"
+	var eve_id: int = HudStatsBinder.safe_int(msg, "lineage_eve_id", 0)
 	var eve_txt: String = "#%d" % eve_id if eve_id > 0 else "无（独立谱系）"
-	var yum: int = int(msg.get("yum_bonus", 0))
-	var bonds: int = int(msg.get("active_bond_count", 0))
+	var yum: int = HudStatsBinder.safe_int(msg, "yum_bonus", 0)
+	var bonds: int = HudStatsBinder.safe_int(msg, "active_bond_count", 0)
 
 	_set_field("姓名", cname, UiTheme.COLOR_GOLD)
 	_set_field("享年", "%d 岁" % age_yrs)

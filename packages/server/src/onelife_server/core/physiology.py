@@ -226,6 +226,11 @@ def evaluate_eat(
         new_yum = min(100, new_yum + craving_add)
 
     food_gain = max(1, food_obj.food_value - 1) if was_meh else food_obj.food_value
+    if food_obj.food_value > max_food:
+        overflow = max(0, current_food + food_gain - max_food)
+        if yum_bonus_cap >= 0:
+            overflow = min(overflow, max(0, yum_bonus_cap - new_yum))
+        new_yum = min(100, new_yum + overflow)
     new_food = min(max_food, current_food + food_gain)
     return EatOutcome(
         ate=True,
@@ -259,6 +264,7 @@ def step_physiology(
     bleeding: bool = False,
     bleed_lethal_at_ms: int = 0,
     last_attacker_entity_id: int = 0,
+    last_hazard_object_id: int = 0,
 ) -> PhysiologyStepOutcome:
     """Advance player age, temperature, hunger, bleeding, and check death conditions."""
     safe_dt = max(0.0, _finite_or(dt_sec, 0.0))
@@ -302,7 +308,12 @@ def step_physiology(
     if new_age >= FORCE_DEATH_AGE:
         death_reason = "old_age"
     elif bleeding and bleed_lethal_at_ms > 0 and now_ms >= bleed_lethal_at_ms:
-        death_reason = "murder" if last_attacker_entity_id > 0 else "bleeding"
+        if last_attacker_entity_id > 0:
+            death_reason = "murder"
+        elif last_hazard_object_id > 0:
+            death_reason = "animal_attack"
+        else:
+            death_reason = "bleeding"
     elif new_food <= 0 and new_yum <= 0:
         if starvation_grace_ms <= 0:
             death_reason = "starvation"

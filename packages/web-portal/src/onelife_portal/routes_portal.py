@@ -203,6 +203,15 @@ async def handle_portal_api(
 
     if method == "GET" and path == "/api/portal/modules":
         status, resp = await ctx.admin_client.request_json("GET", "/internal/portal-modules")
+        if status == 200 and isinstance(resp.get("modules"), list):
+            raw_mods = cast(list[object], resp["modules"])
+            filtered_mods: list[object] = [
+                m
+                for m in raw_mods
+                if isinstance(m, dict)
+                and cast(dict[object, object], m).get("enabled", True) is not False
+            ]
+            resp = {**resp, "modules": filtered_mods}
         await send_json(stream, conn, status, resp)
         return
 
@@ -285,7 +294,24 @@ async def handle_portal_api(
             err_code = "bind_soul_unavailable" if status >= 500 else "bind_soul_failed"
             await send_json(stream, conn, status, {"error": err_code})
             return
-        await send_json(stream, conn, 200, resp)
+        raw_bound = resp.get("account")
+        bound_acc: dict[str, object] = (
+            {str(k): v for k, v in cast(dict[object, object], raw_bound).items()}
+            if isinstance(raw_bound, dict)
+            else {}
+        )
+        safe_resp: dict[str, object] = {
+            "ok": bool(resp.get("ok", True)),
+            "email": resp.get("email", bound_acc.get("email", sess.subject)),
+            "soulId": resp.get("soulId", bound_acc.get("soulId", soul_id_str)),
+            "account": {
+                "email": bound_acc.get("email", sess.subject),
+                "soulId": bound_acc.get("soulId", resp.get("soulId", soul_id_str)),
+                "role": bound_acc.get("role", mine.get("role", "player")),
+                "status": bound_acc.get("status", "active"),
+            },
+        }
+        await send_json(stream, conn, 200, safe_resp)
         return
 
     if method == "GET" and path == "/api/portal/history":

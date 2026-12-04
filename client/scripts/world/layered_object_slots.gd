@@ -73,7 +73,7 @@ static func build_contained_items(
 			var sub_ids: Array[int] = []
 			var has_sub: bool = false
 			for sv: Variant in raw_sub:
-				var soid: int = int(sv)
+				var soid: int = HudStatsBinder.safe_int_val(sv, 0)
 				sub_ids.append(soid if soid > 0 else 0)
 				if soid > 0:
 					has_sub = true
