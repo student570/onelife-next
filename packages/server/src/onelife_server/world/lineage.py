@@ -36,6 +36,7 @@ class LineageBirthResult(msgspec.Struct, frozen=True):
     starting_max_food: int
     object_id: int = DEFAULT_PLAYER_OBJECT_ID
     ancestor_ids: tuple[int, ...] = ()
+    cursed: bool = False
 
 
 def compute_kinship_label(
@@ -99,6 +100,8 @@ class LineageManager:
         self._last_birth_ms: dict[int, int] = {}
         self._grave_object_id = self._resolve_grave_object_id(world_objects)
         self._eve_spawn_count: int = max(0, eve_spawn_count)
+        self._last_assigned_cursed: bool = False
+        self._last_eve_matched_step: int | None = None
 
         self._female_pool: list[int] = []
         self._all_pool: list[int] = []
@@ -146,6 +149,37 @@ class LineageManager:
             return self._all_pool[seed_idx % len(self._all_pool)]
         return DEFAULT_PLAYER_OBJECT_ID
 
+    def _pick_eve_spawn_coord_with_step(
+        self,
+        *,
+        cursed: bool = False,
+        curse_score: int = 0,
+        seed_idx: int = 0,
+    ) -> tuple[int, int, int | None]:
+        if cursed:
+            spread = self._eve_spawn_count + max(0, seed_idx)
+            offset_x = (spread % 8) * 16
+            offset_y = ((spread // 8) % 5 - 2) * 16
+            return (-2048 - max(1, curse_score) * 64 - offset_x, offset_y, None)
+        idx = self._eve_spawn_count
+        if idx == 0:
+            return (0, 0, 0)
+        # Expand westward along a gentle spiral, strongly preferring temperate biomes (0-3)
+        for attempt in range(32):
+            step = idx + attempt
+            cand_x = -step * EVE_SPIRAL_STEP_TILES
+            cand_y = ((step % 5) - 2) * 32
+            if self._world_bundle is None:
+                return (cand_x, cand_y, step)
+            biome = get_biome(cand_x, cand_y, self._world_seed, self._world_bundle)
+            if biome in TEMPERATE_BIOME_IDS:
+                return (cand_x, cand_y, step)
+            if self._world_bundle.ground_heat:
+                heat = normalize_ground_heat(self._world_bundle.ground_heat.get(biome, 0.0))
+                if abs(heat) <= 0.5:
+                    return (cand_x, cand_y, step)
+        return (-idx * EVE_SPIRAL_STEP_TILES, 0, idx)
+
     def _pick_eve_spawn_coord(
         self,
         *,
@@ -153,29 +187,10 @@ class LineageManager:
         curse_score: int = 0,
         seed_idx: int = 0,
     ) -> tuple[int, int]:
-        if cursed:
-            spread = self._eve_spawn_count + max(0, seed_idx)
-            offset_x = (spread % 8) * 16
-            offset_y = ((spread // 8) % 5 - 2) * 16
-            return (-2048 - max(1, curse_score) * 64 - offset_x, offset_y)
-        idx = self._eve_spawn_count
-        if idx == 0:
-            return (0, 0)
-        # Expand westward along a gentle spiral, strongly preferring temperate biomes (0-3)
-        for attempt in range(32):
-            step = idx + attempt
-            cand_x = -step * EVE_SPIRAL_STEP_TILES
-            cand_y = ((step % 5) - 2) * 32
-            if self._world_bundle is None:
-                return (cand_x, cand_y)
-            biome = get_biome(cand_x, cand_y, self._world_seed, self._world_bundle)
-            if biome in TEMPERATE_BIOME_IDS:
-                return (cand_x, cand_y)
-            if self._world_bundle.ground_heat:
-                heat = normalize_ground_heat(self._world_bundle.ground_heat.get(biome, 0.0))
-                if abs(heat) <= 0.5:
-                    return (cand_x, cand_y)
-        return (-idx * EVE_SPIRAL_STEP_TILES, 0)
+        bx, by, _ = self._pick_eve_spawn_coord_with_step(
+            cursed=cursed, curse_score=curse_score, seed_idx=seed_idx
+        )
+        return (bx, by)
 
     def assign_birth(
         self,
@@ -197,7 +212,11 @@ class LineageManager:
                     continue
                 if ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms:
                     continue
-                if ent.fever_until_ms > now_ms or ent.held_player_id > 0:
+                if (
+                    ent.fever_until_ms > now_ms
+                    or ent.held_player_id > 0
+                    or ent.mounted_object_id > 0
+                ):
                     continue
                 if ent.temperature < 0.15 or ent.temperature > 0.85:
                     continue
@@ -225,6 +244,8 @@ class LineageManager:
             baby_oid = self._pick_baby_object_id(
                 mother.object_id, next_entity_id ^ (now_ms // 1000)
             )
+            self._last_assigned_cursed = False
+            self._last_eve_matched_step = None
             ancestors = (mother.entity_id, *mother.ancestor_ids[:7])
             return LineageBirthResult(
                 is_eve=False,
@@ -241,9 +262,11 @@ class LineageManager:
             )
 
         cap = compute_food_capacity(EVE_STARTING_AGE)
-        bx, by = self._pick_eve_spawn_coord(
+        bx, by, matched_step = self._pick_eve_spawn_coord_with_step(
             cursed=cursed, curse_score=curse_score, seed_idx=next_entity_id
         )
+        self._last_assigned_cursed = cursed
+        self._last_eve_matched_step = matched_step if not cursed else None
         eve_oid = self._pick_eve_object_id(self._eve_spawn_count + next_entity_id)
         return LineageBirthResult(
             is_eve=True,
@@ -257,16 +280,29 @@ class LineageManager:
             starting_max_food=cap,
             object_id=eve_oid,
             ancestor_ids=(),
+            cursed=cursed,
         )
 
     def commit_birth(
-        self, mother_entity_id: int | None, now_ms: int, *, is_eve: bool = False
+        self,
+        mother_entity_id: int | None,
+        now_ms: int,
+        *,
+        is_eve: bool = False,
+        cursed: bool | None = None,
     ) -> None:
         """Commit mother's birth cooldown or increment Eve spawn counter after persistence."""
+        was_cursed = self._last_assigned_cursed if cursed is None else cursed
+        matched_step = self._last_eve_matched_step
+        self._last_assigned_cursed = False
+        self._last_eve_matched_step = None
         if mother_entity_id is not None:
             self._last_birth_ms[mother_entity_id] = now_ms
-        elif is_eve:
-            self._eve_spawn_count += 1
+        elif is_eve and not was_cursed:
+            if matched_step is not None:
+                self._eve_spawn_count = max(self._eve_spawn_count + 1, matched_step + 1)
+            else:
+                self._eve_spawn_count += 1
 
     def clear_entity(self, entity_id: int) -> None:
         self._last_birth_ms.pop(entity_id, None)

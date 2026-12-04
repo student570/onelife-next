@@ -1,7 +1,155 @@
 @tool
 class_name AssetTextureStore
 extends RefCounted
-## Sprite, atlas page, ground, PNG, music path, and fallback texture loading helpers for AssetBundleLoader.
+## Sprite, atlas page, ground, PNG, music path, fallback texture loading, and VRAM stats helpers for AssetBundleLoader.
+
+const DEFAULT_GROUND_TILE_SPAN: float = 4.0
+const MIN_TILED_GROUND_PX: float = 256.0
+
+static var _manifest_span_cache: Dictionary = {}
+
+
+static func clear_manifest_cache() -> void:
+	_manifest_span_cache.clear()
+
+
+static func create_mipmapped_image_texture(img: Image) -> ImageTexture:
+	if img == null or img.is_empty():
+		return null
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	if not img.is_compressed() and (w > 1 or h > 1):
+		var _mm_err: Error = img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+static func _parse_tile_span_value(raw: Variant, out_per_biome: Dictionary) -> float:
+	if raw is Dictionary:
+		var raw_dict: Dictionary = raw
+		for k: Variant in raw_dict.keys():
+			var sv: float = float(raw_dict[k])
+			if sv > 0.0:
+				out_per_biome[str(k)] = sv
+		return 0.0
+	if raw is int or raw is float:
+		var fv: float = float(raw)
+		return fv if fv > 0.0 else 0.0
+	return 0.0
+
+
+static func _get_manifest_ground_spans(assets_root: String) -> Dictionary:
+	if assets_root == "":
+		return {}
+	if _manifest_span_cache.has(assets_root):
+		return AssetCatalogParser.to_dict(_manifest_span_cache[assets_root])
+	var entry: Dictionary = {"default_span": 0.0, "per_biome": {}}
+	var manifest_path: String = UpdateManager.resolve_asset_path("manifest.json", assets_root)
+	if FileAccess.file_exists(manifest_path):
+		var raw_text: String = FileAccess.get_file_as_string(manifest_path)
+		if raw_text != "":
+			var parsed: Variant = JSON.parse_string(raw_text)
+			if parsed is Dictionary:
+				var root: Dictionary = parsed
+				var per_biome: Dictionary = {}
+				var def_span: float = 0.0
+				if root.has("tile_span"):
+					def_span = _parse_tile_span_value(root["tile_span"], per_biome)
+				elif root.has("ground_tile_span"):
+					def_span = _parse_tile_span_value(root["ground_tile_span"], per_biome)
+				if root.has("ground") and root["ground"] is Dictionary:
+					var gdict: Dictionary = root["ground"]
+					if gdict.has("tile_span"):
+						var gspan: float = _parse_tile_span_value(gdict["tile_span"], per_biome)
+						if gspan > 0.0:
+							def_span = gspan
+				entry["default_span"] = def_span
+				entry["per_biome"] = per_biome
+	_manifest_span_cache[assets_root] = entry
+	return entry
+
+
+static func get_manifest_ground_tile_span(loader: AssetBundleLoader, biome_id: int) -> float:
+	if loader == null:
+		return 0.0
+	var raw_entry: Variant = null
+	if loader.ground_textures.has(biome_id):
+		raw_entry = loader.ground_textures[biome_id]
+	else:
+		var key_str: String = str(biome_id)
+		if loader.ground_textures.has(key_str):
+			raw_entry = loader.ground_textures[key_str]
+	if raw_entry is Dictionary:
+		var entry_dict: Dictionary = raw_entry
+		var inline_span: float = float(entry_dict.get("tile_span", 0.0))
+		if inline_span > 0.0:
+			return inline_span
+	var spans: Dictionary = _get_manifest_ground_spans(loader.get_assets_root())
+	if not spans.is_empty():
+		var per_biome: Dictionary = AssetCatalogParser.to_dict(spans.get("per_biome", {}))
+		var bk: String = str(biome_id)
+		if per_biome.has(bk):
+			var bspan: float = float(per_biome[bk])
+			if bspan > 0.0:
+				return bspan
+		var def_span: float = float(spans.get("default_span", 0.0))
+		if def_span > 0.0:
+			return def_span
+	return 0.0
+
+
+static func get_ground_tile_span(loader: AssetBundleLoader, biome_id: int, tex: Texture2D = null) -> float:
+	var manifest_span: float = get_manifest_ground_tile_span(loader, biome_id)
+	if manifest_span > 0.0:
+		return manifest_span
+	if tex != null:
+		var sz: Vector2 = tex.get_size()
+		return DEFAULT_GROUND_TILE_SPAN if sz.x >= MIN_TILED_GROUND_PX else 1.0
+	return DEFAULT_GROUND_TILE_SPAN
+
+
+static func estimate_texture_vram_bytes(tex: Texture2D, include_mipmaps: bool = true) -> int:
+	if tex == null:
+		return 0
+	var sz: Vector2 = tex.get_size()
+	var w: int = int(sz.x)
+	var h: int = int(sz.y)
+	if w <= 0 or h <= 0:
+		return 0
+	var base_bytes: int = w * h * 4
+	if include_mipmaps and (w > 1 or h > 1):
+		return int((base_bytes * 4) / 3)
+	return base_bytes
+
+
+static func get_vram_stats(loader: AssetBundleLoader) -> Dictionary:
+	var atlas_loaded: int = 0
+	var atlas_bytes: int = 0
+	var ground_loaded: int = 0
+	var ground_bytes: int = 0
+	var atlas_total: int = 0
+	var sprite_cached: int = 0
+	if loader != null:
+		atlas_total = loader.atlas_pages.size()
+		sprite_cached = loader._sprite_cache.size()
+		for tv: Variant in loader._atlas_page_cache.values():
+			if tv is Texture2D:
+				var atex: Texture2D = tv
+				atlas_loaded += 1
+				atlas_bytes += estimate_texture_vram_bytes(atex, true)
+		for gv: Variant in loader._ground_cache.values():
+			if gv is Texture2D:
+				var gtex: Texture2D = gv
+				ground_loaded += 1
+				ground_bytes += estimate_texture_vram_bytes(gtex, true)
+	return {
+		"atlas_pages_total": atlas_total,
+		"atlas_pages_loaded": atlas_loaded,
+		"ground_textures_loaded": ground_loaded,
+		"sprite_entries_cached": sprite_cached,
+		"atlas_vram_bytes": atlas_bytes,
+		"ground_vram_bytes": ground_bytes,
+		"total_estimated_vram_bytes": atlas_bytes + ground_bytes,
+	}
 
 
 static func get_object_texture(loader: AssetBundleLoader, texture_cache: Dictionary, object_id: int) -> Texture2D:
@@ -33,13 +181,19 @@ static func get_ground_texture(loader: AssetBundleLoader, ground_cache: Dictiona
 		if cached is Texture2D:
 			var ctex: Texture2D = cached
 			return ctex
-	var rel: String = ""
+	var raw_rel: Variant = null
 	if loader.ground_textures.has(biome_id):
-		rel = str(loader.ground_textures[biome_id])
+		raw_rel = loader.ground_textures[biome_id]
 	else:
 		var key_str: String = str(biome_id)
 		if loader.ground_textures.has(key_str):
-			rel = str(loader.ground_textures[key_str])
+			raw_rel = loader.ground_textures[key_str]
+	var rel: String = ""
+	if raw_rel is Dictionary:
+		var rel_dict: Dictionary = raw_rel
+		rel = str(rel_dict.get("path", ""))
+	elif raw_rel != null:
+		rel = str(raw_rel)
 	if rel != "":
 		var loaded_tex: Texture2D = loader._load_png_texture(rel)
 		if loaded_tex != null:
@@ -139,7 +293,7 @@ static func load_png_texture(assets_root: String, rel_path: String) -> Texture2D
 	var img: Image = Image.new()
 	if img.load_png_from_buffer(raw) != OK or img.is_empty():
 		return null
-	return ImageTexture.create_from_image(img)
+	return create_mipmapped_image_texture(img)
 
 
 static func get_fallback_texture(

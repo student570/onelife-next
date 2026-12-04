@@ -82,7 +82,7 @@ def _make_test_world() -> ServerWorldBundle:
 
     return ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
-        data_version=441,
+        data_version=437,
         source_commit="unit",
         objects={
             31: obj(31, "Wild Gooseberry"),
@@ -305,7 +305,7 @@ def test_ws_gateway_fragment_64kib_version_and_cleanup(tmp_path: Path) -> None:
             host="127.0.0.1",
             port=0,
             expected_protocol_version=PROTOCOL_VERSION,
-            expected_data_version=441,
+            expected_data_version=437,
             max_connections=2,
             handshake_timeout_sec=2.0,
             max_ws_message_bytes=65536,
@@ -398,7 +398,7 @@ def test_ws_gateway_slow_client_eviction(tmp_path: Path) -> None:
             host="127.0.0.1",
             port=0,
             expected_protocol_version=PROTOCOL_VERSION,
-            expected_data_version=441,
+            expected_data_version=437,
             max_connections=4,
             handshake_timeout_sec=2.0,
             max_ws_message_bytes=65536,

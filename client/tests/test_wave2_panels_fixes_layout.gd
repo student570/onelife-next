@@ -145,19 +145,17 @@ func _test_wave2_multires_layout_and_social_banner() -> void:
 	root.content_scale_mode = prev_scale_mode
 	hud.update_modal.visible = false
 
-	# --- Fix 6: SocialPanel auto-closes expired/offline invite banner and advances queue ---
+	# --- Fix 6: SocialPanel single-slot overwrite and auto-close on expired/offline invite ---
 	var sp: SocialPanel = hud.social_panel
 	sp.reset()
 	for stale_msg: String in ["没有有效邀约或已过期", "邀约方已离线", "当前没有待处理的邀约"]:
 		sp.show_invite({"from_entity_id": 301, "from_label": "Alice", "bond_type": "lover", "expires_in_sec": 30.0})
 		sp.show_invite({"from_entity_id": 302, "from_label": "Bob", "bond_type": "bro", "expires_in_sec": 30.0})
-		_assert(sp.is_invite_banner_visible() and sp.get_invite_queue_size() == 1, "Fix 6 setup: active + 1 queued invite for '%s'" % stale_msg)
+		_assert(sp.is_invite_banner_visible() and sp.get_invite_queue_size() == 0 and sp._invite_lbl.text.contains("Bob"), "Fix 6 setup: single-slot overwrite to Bob for '%s'" % stale_msg)
 		sp._accept_btn.pressed.emit()
 		sp.update_social({"status_message": stale_msg, "bonds": []})
-		_assert(sp.is_invite_banner_visible() and sp._invite_lbl.text.contains("Bob"), "Fix 6: '%s' must advance queue to Bob, got '%s'" % [stale_msg, sp._invite_lbl.text])
-		_assert(sp.get_invite_queue_size() == 0, "Fix 6: queue size must drop to 0 after advancing on '%s'" % stale_msg)
-		_assert(not sp._awaiting_invite_ack and not sp._accept_btn.disabled, "Fix 6: advancing must clear ack wait on '%s'" % stale_msg)
-		sp.update_social({"status_message": stale_msg, "bonds": []})
-		_assert(not sp.is_invite_banner_visible(), "Fix 6: '%s' with empty queue must close banner" % stale_msg)
+		_assert(not sp.is_invite_banner_visible(), "Fix 6: '%s' must close banner" % stale_msg)
+		_assert(sp.get_invite_queue_size() == 0, "Fix 6: queue size must stay 0 on '%s'" % stale_msg)
+		_assert(not sp._awaiting_invite_ack and not sp._accept_btn.disabled, "Fix 6: closing must clear ack wait on '%s'" % stale_msg)
 
 	hud.free()

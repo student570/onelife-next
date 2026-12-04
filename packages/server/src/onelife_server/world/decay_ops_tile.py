@@ -111,6 +111,7 @@ def process_due_decays(
                     rng=rng,
                     changed_tiles_by_chunk=changed_tiles_by_chunk,
                     decay_events=decay_events,
+                    ensure_chunk_fn=ensure_chunk_fn,
                 )
                 continue
             if entry.slot_index >= 0:
@@ -248,6 +249,7 @@ def process_due_decays(
                         changed_tiles_by_chunk=changed_tiles_by_chunk,
                         decay_events=decay_events,
                         source_object_id=cur.object_id,
+                        property_manager=property_manager,
                     )
                     for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in overflow:
                         drop_item_to_world(
@@ -270,6 +272,7 @@ def process_due_decays(
 
             dest_x, dest_y = entry.x, entry.y
             moved = False
+            orig_oid = 0
             if new_target > 0 and rule.move > 0 and entities is not None and animal_motion is None:
                 step = compute_animal_step(
                     x=entry.x,
@@ -371,6 +374,8 @@ def process_due_decays(
                 changed_tiles_by_chunk.setdefault(orig_chunk, []).append(
                     TileDelta(x=entry.x, y=entry.y, object_id=orig_oid, floor_id=orig_floor)
                 )
+                timing_wheel.cancel_tile(dest_x, dest_y, slot_index=-1)
+                timing_wheel.cancel_all_slots(dest_x, dest_y)
 
             schedule_tile_slot_timers(
                 timing_wheel, dest_x, dest_y, kept_ids, kept_etas, kept_sub_ids, kept_sub_etas
@@ -436,10 +441,19 @@ def process_due_decays(
                 )
             )
             if property_manager is not None:
+                if moved:
+                    property_manager.on_tile_decayed(
+                        entry.x,
+                        entry.y,
+                        old_oid=cur.object_id,
+                        new_oid=orig_oid,
+                        world_objects=world_bundle.objects,
+                        now_ms=now_ms,
+                    )
                 property_manager.on_tile_decayed(
                     dest_x,
                     dest_y,
-                    old_oid=cur.object_id,
+                    old_oid=dest_existing.object_id if moved else cur.object_id,
                     new_oid=new_target,
                     world_objects=world_bundle.objects,
                     now_ms=now_ms,

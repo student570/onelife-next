@@ -243,6 +243,7 @@ def test_p1_4_player_held_subcontainer_decay_spills_level2_items() -> None:
     bundle = _bundle(objs, transitions)
     t_index = build_transition_index(transitions)
     grid = ChunkGrid()
+    grid.ensure_chunk((0, 0))
     wheel = DecayTimingWheel()
     entities = EntityTable()
     p = entities.spawn_player(1, "Carrier", x=4, y=4, age=20.0)

@@ -222,31 +222,14 @@ static func handle_left_click(main: OneLifeMain, cur_tile: Vector2i, tile: Vecto
 	var path_goal: Vector2i = MainPathfinding.find_side_access_goal(main, start_tile, tile, tdef) if (target_oid > 0 and target_side_access) else tile
 	main._build_click_path(start_tile, path_goal)
 	if other_eid > 0 and pending_entity_act != "":
-		main._pending_use = {
-			"tile": tile,
-			"oid": 0,
-			"target_eid": other_eid,
-			"action": pending_entity_act,
-			"kind": "entity_left_click",
-		}
+		main._pending_use = {"tile": tile, "oid": 0, "target_eid": other_eid, "action": pending_entity_act, "kind": "entity_left_click"}
 	elif target_oid > 0:
 		var pending_act: String = MainItemHelpers.resolve_left_click_action(main, held_id, target_oid)
 		if held_id == 0 and held_player_id == 0 and target_meta_id > 0 and pending_act == "use":
 			pending_act = "read"
-		main._pending_use = {
-			"tile": tile,
-			"oid": target_oid,
-			"action": pending_act,
-			"kind": "left_click",
-		}
+		main._pending_use = {"tile": tile, "oid": target_oid, "action": pending_act, "kind": "left_click"}
 	elif target_floor_id > 0 and held_id > 0:
-		main._pending_use = {
-			"tile": tile,
-			"oid": 0,
-			"floor_id": target_floor_id,
-			"action": "use",
-			"kind": "floor_left_click",
-		}
+		main._pending_use = {"tile": tile, "oid": 0, "floor_id": target_floor_id, "action": "use", "kind": "floor_left_click"}
 	if not main._click_path_queue.is_empty() and main._move_cooldown_sec <= 0.0 and main._in_flight_steps.size() < OneLifeMain.MAX_IN_FLIGHT_STEPS:
 		var first_tile: Vector2i = main._click_path_queue.pop_front()
 		main._dispatch_predicted_step(first_tile, first_tile - start_tile)
@@ -268,12 +251,7 @@ static func handle_right_click(main: OneLifeMain, cur_tile: Vector2i, tile: Vect
 		var start_tile: Vector2i = main._predicted_tile if main._has_predicted_tile else cur_tile
 		var path_goal: Vector2i = MainPathfinding.find_side_access_goal(main, start_tile, tile, tdef) if (target_oid > 0 and target_side_access) else tile
 		main._build_click_path(start_tile, path_goal)
-		main._pending_use = {
-			"tile": tile,
-			"oid": target_oid,
-			"action": "right_click",
-			"kind": "right_click",
-		}
+		main._pending_use = {"tile": tile, "oid": target_oid, "action": "right_click", "kind": "right_click"}
 		if not main._click_path_queue.is_empty() and main._move_cooldown_sec <= 0.0 and main._in_flight_steps.size() < OneLifeMain.MAX_IN_FLIGHT_STEPS:
 			var first_tile: Vector2i = main._click_path_queue.pop_front()
 			main._dispatch_predicted_step(first_tile, first_tile - start_tile)
@@ -322,12 +300,7 @@ static func handle_right_click(main: OneLifeMain, cur_tile: Vector2i, tile: Vect
 		else:
 			var start_r: Vector2i = main._predicted_tile if main._has_predicted_tile else cur_tile
 			main._build_click_path(start_r, tile)
-			main._pending_use = {
-				"tile": tile,
-				"oid": target_oid,
-				"action": "read",
-				"kind": "left_click",
-			}
+			main._pending_use = {"tile": tile, "oid": target_oid, "action": "read", "kind": "left_click"}
 			if not main._click_path_queue.is_empty() and main._move_cooldown_sec <= 0.0 and main._in_flight_steps.size() < OneLifeMain.MAX_IN_FLIGHT_STEPS:
 				var first_r: Vector2i = main._click_path_queue.pop_front()
 				main._dispatch_predicted_step(first_r, first_r - start_r)
@@ -343,6 +316,8 @@ static func handle_right_click(main: OneLifeMain, cur_tile: Vector2i, tile: Vect
 static func on_equipment_clothing_slot_clicked(
 	main: OneLifeMain, slot_index: int, worn_oid: int, button_index: int
 ) -> void:
+	if main._vog_active:
+		return
 	if not main._can_accept_gameplay_input() or not is_instance_valid(main.world_view) or not is_instance_valid(main.ws_client):
 		return
 	var cur: Vector2i = main._predicted_tile if main._has_predicted_tile else main.world_view.get_local_tile_pos()
@@ -351,38 +326,67 @@ static func on_equipment_clothing_slot_clicked(
 	var hdef: Dictionary = main.asset_loader.resolve_object(held_id) if (held_id > 0 and main.asset_loader != null) else {}
 	var wdef: Dictionary = main.asset_loader.resolve_object(worn_oid) if (worn_oid > 0 and main.asset_loader != null) else {}
 	var is_wearable_container: bool = worn_oid > 0 and int(wdef.get("num_slots", 0)) > 0
+	var act: String = ""
 	if is_wearable_container and button_index == MOUSE_BUTTON_RIGHT:
-		if held_id > 0:
-			var _ok: bool = main.ws_client.send_tile_action("put_worn", cur.x, cur.y, slot_index)
-		else:
-			var _ok: bool = main.ws_client.send_tile_action("take_worn", cur.x, cur.y, slot_index)
-		return
-	if is_wearable_container and button_index == MOUSE_BUTTON_LEFT and held_id > 0 and str(hdef.get("clothing", "n")) == "n":
-		var _ok: bool = main.ws_client.send_tile_action("put_worn", cur.x, cur.y, slot_index)
-		return
-	if held_id > 0 and str(hdef.get("clothing", "n")) != "n":
-		var _ok: bool = main.ws_client.send_tile_action("wear", cur.x, cur.y, slot_index)
+		act = "put_worn" if held_id > 0 else "take_worn"
+	elif is_wearable_container and button_index == MOUSE_BUTTON_LEFT and held_id > 0 and str(hdef.get("clothing", "n")) == "n":
+		act = "put_worn"
+	elif held_id > 0 and str(hdef.get("clothing", "n")) != "n":
+		act = "wear"
 	elif held_id == 0 and worn_oid > 0:
-		var _ok: bool = main.ws_client.send_tile_action("unwear", cur.x, cur.y, slot_index)
+		act = "unwear"
+	if act != "":
+		main._clear_click_path()
+		var _ok: bool = main.ws_client.send_tile_action(act, cur.x, cur.y, slot_index)
 
 
 static func on_equipment_contained_slot_clicked(
 	main: OneLifeMain, slot_index: int, _item_oid: int, _button_index: int
 ) -> void:
+	if main._vog_active:
+		return
 	if not main._can_accept_gameplay_input() or not is_instance_valid(main.world_view) or not is_instance_valid(main.ws_client):
 		return
 	var cur: Vector2i = main._predicted_tile if main._has_predicted_tile else main.world_view.get_local_tile_pos()
 	var ed: Dictionary = main.world_view.get_local_entity_data()
-	var held_id: int = int(ed.get("held_object_id", 0))
-	if held_id > 0:
-		var _ok: bool = main.ws_client.send_tile_action("take", cur.x, cur.y, slot_index)
+	if int(ed.get("held_object_id", 0)) <= 0:
+		return
+	var cands: Array[Vector2i] = [cur, cur + Vector2i(1, 0), cur + Vector2i(-1, 0), cur + Vector2i(0, 1), cur + Vector2i(0, -1)]
+	for cand: Vector2i in cands:
+		var td: Dictionary = main.world_view.get_tile_data(cand)
+		if int(td.get("object_id", 0)) == 0 and main.world_view.is_tile_walkable(cand):
+			main._clear_click_path()
+			var _ok: bool = main.ws_client.send_tile_action("take", cand.x, cand.y, slot_index)
+			return
+	main._sys_chat("周围没有空地，无法从容器中取出物品")
 
 
 static func on_equipment_mount_badge_clicked(
 	main: OneLifeMain, _mounted_oid: int, _button_index: int
 ) -> void:
+	if main._vog_active:
+		return
 	if not main._can_accept_gameplay_input() or not is_instance_valid(main.world_view) or not is_instance_valid(main.ws_client):
 		return
 	var cur: Vector2i = main._predicted_tile if main._has_predicted_tile else main.world_view.get_local_tile_pos()
 	var dismount_tile: Vector2i = MainItemHelpers.find_dismount_target_tile(main, cur)
+	main._clear_click_path()
 	var _ok: bool = main.ws_client.send_tile_action("dismount", dismount_tile.x, dismount_tile.y)
+
+
+static func on_equipment_mount_contained_slot_clicked(
+	main: OneLifeMain, slot_index: int, _item_oid: int, _button_index: int
+) -> void:
+	if main._vog_active:
+		return
+	if not main._can_accept_gameplay_input() or not is_instance_valid(main.world_view) or not is_instance_valid(main.ws_client):
+		return
+	var ed: Dictionary = main.world_view.get_local_entity_data()
+	if int(ed.get("mounted_object_id", 0)) <= 0:
+		return
+	if int(ed.get("held_object_id", 0)) > 0 or int(ed.get("held_player_id", 0)) > 0:
+		main._sys_chat("请先空出双手再从坐骑中取出物品")
+		return
+	var cur: Vector2i = main._predicted_tile if main._has_predicted_tile else main.world_view.get_local_tile_pos()
+	main._clear_click_path()
+	var _ok: bool = main.ws_client.send_tile_action("take_mounted", cur.x, cur.y, slot_index)

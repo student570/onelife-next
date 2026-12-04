@@ -77,7 +77,7 @@ def _make_world_bundle() -> ServerWorldBundle:
     )
     return ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
-        data_version=441,
+        data_version=437,
         source_commit="hardening-test",
         objects={31: obj31},
         categories={1: CategoryDef(1, False, False, (31,), (0.0,))},
@@ -101,7 +101,7 @@ def test_ws_gateway_malformed_bytes_isolated_from_server(tmp_path: Path) -> None
             host="127.0.0.1",
             port=0,
             expected_protocol_version=PROTOCOL_VERSION,
-            expected_data_version=441,
+            expected_data_version=437,
             max_connections=4,
             handshake_timeout_sec=1.0,
             max_ws_message_bytes=65536,
@@ -175,7 +175,7 @@ def test_ws_gateway_unauthenticated_absolute_deadline_not_renewed_by_pings(
             host="127.0.0.1",
             port=0,
             expected_protocol_version=PROTOCOL_VERSION,
-            expected_data_version=441,
+            expected_data_version=437,
             max_connections=4,
             handshake_timeout_sec=0.3,
             max_ws_message_bytes=65536,
@@ -253,7 +253,7 @@ def test_ws_gateway_duplicate_auth_login_rejected(tmp_path: Path) -> None:
             host="127.0.0.1",
             port=0,
             expected_protocol_version=PROTOCOL_VERSION,
-            expected_data_version=441,
+            expected_data_version=437,
             max_connections=4,
             handshake_timeout_sec=1.0,
             max_ws_message_bytes=65536,
@@ -274,7 +274,7 @@ def test_ws_gateway_duplicate_auth_login_rejected(tmp_path: Path) -> None:
                 await bot.send_msg(
                     AuthLogin(
                         protocol_version=PROTOCOL_VERSION,
-                        data_version=441,
+                        data_version=437,
                         identifier="alice",
                         key="",
                     )

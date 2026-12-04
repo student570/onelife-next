@@ -3,37 +3,118 @@ extends RefCounted
 ## Scene bootstrap, signal wiring, settings application, and lifecycle helpers for OneLifeMain.
 
 
+const MISSING_CATALOG_UI_MSG: String = "未找到本地资产包（client_catalog.msgpack），请先编译资产或使用 --assets-dir / ONELIFE_ASSETS_DIR 指定路径"
+
+
+static func _normalize_assets_dir(raw_path: String) -> String:
+	var p: String = raw_path.strip_edges()
+	if p == "":
+		return ""
+	if p == "res://" or p == "user://" or p == "/":
+		return p
+	while p.ends_with("/") and p.length() > 1 and not p.ends_with("://"):
+		p = p.substr(0, p.length() - 1)
+	return p
+
+
+static func extract_cmdline_assets_dir(cmdline_args: PackedStringArray) -> String:
+	var n: int = cmdline_args.size()
+	for i: int in range(n):
+		var arg: String = cmdline_args[i].strip_edges()
+		if arg.begins_with("--assets-dir="):
+			var val: String = _normalize_assets_dir(arg.substr("--assets-dir=".length()))
+			if val != "":
+				return val
+		elif arg == "--assets-dir" and i + 1 < n:
+			var next_val: String = _normalize_assets_dir(cmdline_args[i + 1])
+			if next_val != "" and not next_val.begins_with("--"):
+				return next_val
+	return ""
+
+
+static func resolve_assets_root_from(
+	cmdline_args: PackedStringArray,
+	env_assets_dir: String,
+	res_assets_dir: String,
+	dev_dist_assets_dir: String,
+	allow_dev_fallback: bool
+) -> String:
+	var cli_dir: String = extract_cmdline_assets_dir(cmdline_args)
+	if cli_dir != "":
+		return cli_dir
+	var env_dir: String = _normalize_assets_dir(env_assets_dir)
+	if env_dir != "":
+		return env_dir
+	var norm_res: String = _normalize_assets_dir(res_assets_dir)
+	if norm_res != "" and FileAccess.file_exists(norm_res.path_join("client_catalog.msgpack")):
+		return norm_res
+	var norm_dev: String = _normalize_assets_dir(dev_dist_assets_dir)
+	if allow_dev_fallback and norm_dev != "" and FileAccess.file_exists(norm_dev.path_join("client_catalog.msgpack")):
+		return norm_dev
+	return norm_res if norm_res != "" else "res://assets"
+
+
+static func resolve_assets_root() -> String:
+	var args: PackedStringArray = UpdateFileOps._collect_runtime_cmdline_args()
+	var env_dir: String = OS.get_environment("ONELIFE_ASSETS_DIR")
+	var proj_abs: String = _normalize_assets_dir(ProjectSettings.globalize_path("res://"))
+	var dev_dist_dir: String = proj_abs.get_base_dir().path_join("dist/assets")
+	return resolve_assets_root_from(args, env_dir, "res://assets", dev_dist_dir, UpdateFileOps.is_dev_runtime())
+
+
+static func is_local_catalog_missing(main: OneLifeMain) -> bool:
+	return main.asset_loader == null or not main.asset_loader.loaded
+
+
+static func handle_missing_catalog_on_login(main: OneLifeMain) -> void:
+	var cat_path: String = str(main.get_meta("_missing_catalog_path", ""))
+	var detail: String = MISSING_CATALOG_UI_MSG if cat_path == "" else ("%s (预期路径: %s)" % [MISSING_CATALOG_UI_MSG, cat_path])
+	push_warning("Main: " + detail)
+	if is_instance_valid(main.hud):
+		main.hud.set_login_busy(false)
+		main.hud.set_status(MISSING_CATALOG_UI_MSG)
+		main.hud.set_login_feedback(MISSING_CATALOG_UI_MSG, true)
+		if is_instance_valid(main.hud.login_screen):
+			main.hud.login_screen.refresh_asset_status(main.asset_loader, true)
+
+
 static func setup(main: OneLifeMain) -> void:
 	var _patch_loaded: bool = UpdateManager.apply_startup_patches()
 	var auto_fps: int = main._compute_auto_fps()
 	ClientSettings.apply_runtime(auto_fps)
 
+	var resolved_root: String = resolve_assets_root()
+	main.set_meta("_resolved_assets_root", resolved_root)
+
 	main.asset_loader = AssetBundleLoader.new()
+	main.asset_loader._assets_root = resolved_root
 	main.anim_loader = AnimationBundleLoader.new()
 	main.asset_loader.animation_loader = main.anim_loader
 	var _ae: int = 0
 	_ae = main.asset_loader.catalog_load_completed.connect(main._on_catalog_load_completed)
 	_ae = main.asset_loader.animations_load_completed.connect(main._on_animations_load_completed)
 
-	var cat_path: String = UpdateManager.resolve_asset_path("client_catalog.msgpack", "res://assets")
-	var anim_path: String = UpdateManager.resolve_asset_path("client_animations.msgpack", "res://assets")
+	var cat_path: String = UpdateManager.resolve_asset_path("client_catalog.msgpack", resolved_root)
+	var anim_path: String = UpdateManager.resolve_asset_path("client_animations.msgpack", resolved_root)
 	main.asset_loader.register_animations_hook(anim_path)
 	var has_cat: bool = FileAccess.file_exists(cat_path)
 	var has_anim: bool = FileAccess.file_exists(anim_path)
+	main.set_meta("_missing_local_catalog", not has_cat)
+	main.set_meta("_missing_catalog_path", cat_path)
 	if has_cat and has_anim:
-		main.asset_loader.load_bundle_async(cat_path, anim_path, "res://assets", false)
+		main.asset_loader.load_bundle_async(cat_path, anim_path, resolved_root, false)
 	else:
 		if has_cat:
-			var _cat_tid: int = main.asset_loader.load_catalog_async(cat_path, "res://assets", false)
+			var _cat_tid: int = main.asset_loader.load_catalog_async(cat_path, resolved_root, false)
 		else:
-			push_warning("Main: catalog file not found: %s" % cat_path)
+			push_warning("Main: 未找到本地资产包（client_catalog.msgpack）: %s" % cat_path)
 		if has_anim:
 			var _anim_tid: int = main.asset_loader.load_animations_async(anim_path, false)
 		else:
 			push_warning("Main: animations bundle not found: %s" % anim_path)
 	var init_assets_root: String = main.asset_loader.get_assets_root()
 	if init_assets_root == "":
-		init_assets_root = "res://assets"
+		init_assets_root = resolved_root
 	UiTheme.configure_assets_root(init_assets_root)
 
 	main.audio_manager = AudioManager.new()
@@ -54,6 +135,10 @@ static func setup(main: OneLifeMain) -> void:
 	main.hud = HudPanel.new()
 	main.hud.asset_loader = main.asset_loader
 	main.add_child(main.hud)
+	if not has_cat and is_instance_valid(main.hud):
+		if is_instance_valid(main.hud.login_screen):
+			main.hud.login_screen.refresh_asset_status(main.asset_loader, true)
+		main.hud.set_login_feedback(MISSING_CATALOG_UI_MSG, true)
 
 	_wire_signals(main)
 
@@ -125,7 +210,7 @@ static func _wire_signals(main: OneLifeMain) -> void:
 		_e = main.hud.update_modal.restart_requested.connect(main._on_update_restart_requested)
 		_e = main.hud.update_modal.retry_check_requested.connect(main._on_update_retry_check_requested)
 		_e = main.hud.update_modal.open_settings_requested.connect(main._on_update_open_settings_requested)
-	if DisplayServer.get_name() != "headless":
+	if DisplayServer.get_name() != "headless" and UpdateManager.is_overlay_updates_allowed():
 		main.update_manager.check_for_updates(false)
 
 
@@ -209,16 +294,21 @@ static func _refresh_world_after_catalog(wv: WorldView) -> void:
 static func on_catalog_load_completed(main: OneLifeMain, cat_res: Dictionary) -> void:
 	if not bool(cat_res.get("ok", false)):
 		var err_txt: String = str(cat_res.get("error", "unknown"))
+		main.set_meta("_missing_local_catalog", true)
 		push_error("Main: failed to load catalog: %s" % err_txt)
+		if is_instance_valid(main.hud) and is_instance_valid(main.hud.login_screen):
+			main.hud.login_screen.refresh_asset_status(main.asset_loader, true)
 		if main.has_meta("_pending_catalog_login"):
 			main.remove_meta("_pending_catalog_login")
 			if is_instance_valid(main.hud):
 				main.hud.set_login_busy(false)
 				main.hud.set_login_feedback("资源加载失败: " + err_txt, true)
 		return
+	main.set_meta("_missing_local_catalog", false)
+	UpdateManager.set_local_data_version(main.asset_loader.data_version)
 	var cat_root: String = main.asset_loader.get_assets_root()
 	if cat_root == "":
-		cat_root = "res://assets"
+		cat_root = str(main.get_meta("_resolved_assets_root", "res://assets"))
 	UiTheme.configure_assets_root(cat_root)
 	if is_instance_valid(main.audio_manager):
 		var music_paths_v: Variant = main.asset_loader.call("get_music_paths") if main.asset_loader.has_method("get_music_paths") else ([] as Array[String])

@@ -5,7 +5,10 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import TileAction
 
-from onelife_server.core.containers import transform_container_contents_with_subs
+from onelife_server.core.containers import (
+    compute_effective_speed_mult,
+    transform_container_contents_with_subs,
+)
 from onelife_server.core.physiology import evaluate_eat
 from onelife_server.core.step_helpers import (
     auto_decay_eta,
@@ -77,6 +80,9 @@ def handle_eat_held(ctx: StepContext, p: PlayerSnapshot) -> None:
     new_held_stretch = 1.0 if held_changed else p.held_decay_time_stretch
     new_held_meta = 0 if held_changed else p.held_metadata_id
     new_craving = 0 if eat_res.satisfied_craving else p.craving_id
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=new_held
+    )
     ctx.local_players[p.entity_id] = msgspec.structs.replace(
         p,
         held_object_id=new_held,
@@ -92,6 +98,7 @@ def handle_eat_held(ctx: StepContext, p: PlayerSnapshot) -> None:
         eaten_food_ids=eat_res.new_eaten_food_ids,
         craving_id=new_craving,
         yum_chain=eat_res.new_yum_chain,
+        speed_mult=new_speed,
     )
     if new_held != p.held_object_id or h_overflow:
         ctx.held_changes.append(
@@ -167,6 +174,8 @@ def handle_eat_ground(
     )
     if new_ground_oid == 0 and blocked_drops:
         new_ground_oid = blocked_drops[0][0]
+    if food_obj.permanent and new_ground_oid == 0:
+        return
     (
         kept_t_ids,
         kept_t_etas,
@@ -213,6 +222,7 @@ def handle_eat_ground(
             floor_id=tile.floor_id,
             contained_sub_ids=norm_t_sub_ids,
             contained_sub_etas_ms=norm_t_sub_etas,
+            actor_entity_id=p.entity_id,
         )
     )
     new_craving = 0 if eat_res.satisfied_craving else p.craving_id
@@ -250,6 +260,7 @@ def handle_feed(ctx: StepContext, p: PlayerSnapshot, msg: TileAction) -> None:
         o
         for o in ctx.local_players.values()
         if o.entity_id != p.entity_id
+        and o.disconnected_at_ms <= 0
         and o.food < o.max_food
         and (
             (p.held_player_id > 0 and o.entity_id == p.held_player_id)
@@ -316,6 +327,9 @@ def handle_feed(ctx: StepContext, p: PlayerSnapshot, msg: TileAction) -> None:
     )
     new_held_stretch = 1.0 if held_changed else p.held_decay_time_stretch
     new_held_meta = 0 if held_changed else p.held_metadata_id
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=new_held
+    )
     ctx.local_players[p.entity_id] = msgspec.structs.replace(
         p,
         held_object_id=new_held,
@@ -326,6 +340,7 @@ def handle_feed(ctx: StepContext, p: PlayerSnapshot, msg: TileAction) -> None:
         held_metadata_id=new_held_meta,
         held_contained_sub_ids=norm_h_sub_ids,
         held_contained_sub_etas_ms=norm_h_sub_etas,
+        speed_mult=new_speed,
     )
     ctx.local_players[recipient.entity_id] = msgspec.structs.replace(
         recipient,

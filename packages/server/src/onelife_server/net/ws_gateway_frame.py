@@ -279,7 +279,9 @@ async def handle_client_payload(
     # Admission Control before accepting state-mutating commands that emit append events
     is_state_mutating_say = False
     if isinstance(msg, SayChat):
-        s_txt = msg.text.strip()
+        s_txt = msg.text.replace("\u3000", " ").strip()
+        if s_txt.startswith("／"):
+            s_txt = "/" + s_txt[1:]
         s_up = s_txt.upper()
         is_state_mutating_say = bool(s_txt) and (
             s_txt.startswith("/")

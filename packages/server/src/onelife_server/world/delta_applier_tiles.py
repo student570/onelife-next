@@ -134,6 +134,8 @@ def apply_tile_changes(
         dest_x, dest_y = tc.x, tc.y
         dest_floor = tc.floor_id
         dest_meta = tc.metadata_id
+        dest_prev_oid = prev_tile.object_id
+        moved = False
         if animal_motion is not None:
             animal_motion.cancel_at(tc.x, tc.y)
         grid.set_tile(tc.x, tc.y, st)
@@ -187,6 +189,9 @@ def apply_tile_changes(
                     grid=grid,
                     world_objects=world_bundle.objects,
                     rng=step_rng,
+                    moving_oid=tc.new_object_id,
+                    source_oid=prev_tile.object_id,
+                    transition_index=transition_index,
                 )
                 if path:
                     first_step = path[0]
@@ -208,6 +213,7 @@ def apply_tile_changes(
                         epoch_seconds=epoch_seconds,
                         changed_tiles_by_chunk=changed_tiles_by_chunk,
                         decay_events=motion_events,
+                        source_object_id=prev_tile.object_id,
                     )
                     if audit_events_out is not None and motion_events:
                         audit_events_out.extend(motion_events)
@@ -260,6 +266,7 @@ def apply_tile_changes(
                 )
                 if step != (tc.x, tc.y):
                     dest_x, dest_y = step
+                    moved = True
                     moved_coords[(tc.x, tc.y)] = (dest_x, dest_y)
                     grid.set_tile(
                         tc.x,
@@ -277,6 +284,7 @@ def apply_tile_changes(
                         TileDelta(tc.x, tc.y, 0, floor_id=tc.floor_id)
                     )
                     dest_existing = grid.get_tile(dest_x, dest_y)
+                    dest_prev_oid = dest_existing.object_id
                     dest_floor = dest_existing.floor_id
                     dest_meta = tc.metadata_id if tc.metadata_id > 0 else dest_existing.metadata_id
                     st = TileState(
@@ -334,10 +342,20 @@ def apply_tile_changes(
             actor_ent = (
                 entities.get_by_entity_id(tc.actor_entity_id) if tc.actor_entity_id > 0 else None
             )
+            if moved:
+                property_manager.on_tile_changed(
+                    tc.x,
+                    tc.y,
+                    old_oid=prev_tile.object_id,
+                    new_oid=0,
+                    actor=actor_ent,
+                    world_objects=world_bundle.objects,
+                    now_ms=now_ms,
+                )
             property_manager.on_tile_changed(
                 dest_x,
                 dest_y,
-                old_oid=prev_tile.object_id,
+                old_oid=dest_prev_oid,
                 new_oid=tc.new_object_id,
                 actor=actor_ent,
                 world_objects=world_bundle.objects,

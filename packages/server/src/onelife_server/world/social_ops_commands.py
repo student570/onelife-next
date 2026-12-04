@@ -169,7 +169,7 @@ def handle_social_command(
             send_social_sys(actor, err_msg, per_session)
             _enqueue_pkt(
                 actor,
-                manager.build_social_update(actor.entity_id, entities, err_msg),
+                manager.build_social_update(actor.entity_id, entities, err_msg, clear_invite=True),
                 per_session,
             )
             return

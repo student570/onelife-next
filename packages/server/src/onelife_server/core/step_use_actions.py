@@ -10,6 +10,7 @@ from onelife_server.core.containers import (
     compute_effective_speed_mult,
     transform_container_contents_with_subs,
 )
+from onelife_server.core.movement import is_tile_blocked
 from onelife_server.core.step_combat_actions import (
     find_guarded_adjacent_empty_placement,
     try_pvp_attack,
@@ -99,9 +100,7 @@ def handle_use(
     cheb_dist: int,
 ) -> None:
     """Evaluate a `use` command (PvP, floor/object transition, mount & container migration)."""
-    if ctx.transition_index is None or ctx.world_bundle is None:
-        return
-    if p.held_player_id > 0:
+    if ctx.transition_index is None or ctx.world_bundle is None or p.held_player_id > 0:
         return
 
     cur_obj = tile.object_id
@@ -173,15 +172,12 @@ def handle_use(
     new_t_obj = ctx.world_objects.get(outcome.new_target) if outcome.new_target > 0 else None
     use_coord = coord
     use_tile = tile
-    # Guard against closing doors / walls / wide blockers onto an occupied player tile
-    if (
-        new_t_obj is not None
-        and new_t_obj.blocks_walking
-        and not new_t_obj.floor
-        and (outcome.new_target != cur_obj or used_floor_target)
-        and would_trap_player(msg.x, msg.y, new_t_obj, ctx.local_players)
-    ):
-        if cur_obj == 0 and not used_floor_target:
+    # Guard empty-tile placement (blocked or trapping) and in-place blocking builds
+    if cur_obj == 0 and not used_floor_target and new_t_obj is not None and not new_t_obj.floor:
+        traps = new_t_obj.blocks_walking and would_trap_player(
+            msg.x, msg.y, new_t_obj, ctx.local_players
+        )
+        if traps or is_tile_blocked(msg.x, msg.y, ctx.local_tiles, ctx.world_objects):
             alt_coord, deny_hint = find_guarded_adjacent_empty_placement(
                 ctx, msg.x, msg.y, p, new_t_obj, False
             )
@@ -189,30 +185,38 @@ def handle_use(
                 use_coord = alt_coord
                 use_tile = ctx.local_tiles.get(alt_coord, TileSnapshot(object_id=0))
             else:
-                ctx.system_hints.append(
-                    (
-                        p.entity_id,
-                        deny_hint or "该放置物体会阻挡你或附近玩家，请先后退一格再放置",
+                if deny_hint or traps:
+                    ctx.system_hints.append(
+                        (
+                            p.entity_id,
+                            deny_hint or "该放置物体会阻挡你或附近玩家，请先后退一格再放置",
+                        )
                     )
-                )
                 return
-        else:
-            ctx.system_hints.append(
-                (p.entity_id, "该建造物体会阻挡你或附近玩家，请先后退一格再操作")
-            )
-            return
+    elif (
+        new_t_obj is not None
+        and new_t_obj.blocks_walking
+        and not new_t_obj.floor
+        and (outcome.new_target != cur_obj or used_floor_target)
+        and would_trap_player(msg.x, msg.y, new_t_obj, ctx.local_players)
+    ):
+        ctx.system_hints.append((p.entity_id, "该建造物体会阻挡你或附近玩家，请先后退一格再操作"))
+        return
 
     if used_floor_target:
         new_floor_id = outcome.new_target if (new_t_obj and new_t_obj.floor) else 0
         new_obj_id = 0 if (new_t_obj and new_t_obj.floor) else outcome.new_target
-        old_t_src = tile.floor_id
+        old_t_src = use_tile.floor_id
         floor_decay_eta = (
             auto_decay_eta(new_floor_id, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
             if new_floor_id > 0
             else 0
         )
     elif new_t_obj is not None and new_t_obj.floor:
-        if use_tile.floor_id != 0:
+        if use_tile.floor_id != 0 or (
+            cur_obj == 0
+            and is_tile_blocked(use_coord[0], use_coord[1], ctx.local_tiles, ctx.world_objects)
+        ):
             return
         new_floor_id = outcome.new_target
         new_obj_id = 0
@@ -242,76 +246,58 @@ def handle_use(
     )
 
     # Same-side container retention (preserving 2-level nested sub-containers)
-    (
-        kept_t_ids,
-        kept_t_etas,
-        kept_t_sub_ids,
-        kept_t_sub_etas,
-        t_ov_entries,
-    ) = transform_container_contents_with_subs(
-        ctx.world_objects,
-        old_t_src,
-        new_obj_id,
-        use_tile.contained_ids,
-        use_tile.contained_decay_etas_ms,
-        use_tile.contained_sub_ids,
-        use_tile.contained_sub_etas_ms,
-        ctx.now_ms,
+    kept_t_ids, kept_t_etas, kept_t_sub_ids, kept_t_sub_etas, t_ov_entries = (
+        transform_container_contents_with_subs(
+            ctx.world_objects,
+            old_t_src,
+            new_obj_id,
+            use_tile.contained_ids,
+            use_tile.contained_decay_etas_ms,
+            use_tile.contained_sub_ids,
+            use_tile.contained_sub_etas_ms,
+            ctx.now_ms,
+        )
     )
-    (
-        kept_h_ids,
-        kept_h_etas,
-        kept_h_sub_ids,
-        kept_h_sub_etas,
-        h_ov_entries,
-    ) = transform_container_contents_with_subs(
-        ctx.world_objects,
-        src_actor_id,
-        outcome.new_actor,
-        src_actor_c_ids,
-        src_actor_c_etas,
-        src_actor_sub_ids,
-        src_actor_sub_etas,
-        ctx.now_ms,
+    kept_h_ids, kept_h_etas, kept_h_sub_ids, kept_h_sub_etas, h_ov_entries = (
+        transform_container_contents_with_subs(
+            ctx.world_objects,
+            src_actor_id,
+            outcome.new_actor,
+            src_actor_c_ids,
+            src_actor_c_etas,
+            src_actor_sub_ids,
+            src_actor_sub_etas,
+            ctx.now_ms,
+        )
     )
 
     # Cross-end container migration (actor <-> tile) before spilling to ground
     prev_t_len = len(kept_t_ids)
     prev_h_len = len(kept_h_ids)
-    (
-        kept_t_ids,
-        kept_t_etas,
-        kept_t_sub_ids,
-        kept_t_sub_etas,
-        rem_h_ov_entries,
-    ) = absorb_overflow_into_container_with_subs(
-        world_objects=ctx.world_objects,
-        dest_obj_id=new_obj_id,
-        dest_ids=kept_t_ids,
-        dest_etas=kept_t_etas,
-        dest_sub_ids=kept_t_sub_ids,
-        dest_sub_etas=kept_t_sub_etas,
-        incoming_overflow=h_ov_entries,
-        now_ms=ctx.now_ms,
+    kept_t_ids, kept_t_etas, kept_t_sub_ids, kept_t_sub_etas, h_overflow = (
+        absorb_overflow_into_container_with_subs(
+            world_objects=ctx.world_objects,
+            dest_obj_id=new_obj_id,
+            dest_ids=kept_t_ids,
+            dest_etas=kept_t_etas,
+            dest_sub_ids=kept_t_sub_ids,
+            dest_sub_etas=kept_t_sub_etas,
+            incoming_overflow=h_ov_entries,
+            now_ms=ctx.now_ms,
+        )
     )
-    (
-        kept_h_ids,
-        kept_h_etas,
-        kept_h_sub_ids,
-        kept_h_sub_etas,
-        rem_t_ov_entries,
-    ) = absorb_overflow_into_container_with_subs(
-        world_objects=ctx.world_objects,
-        dest_obj_id=outcome.new_actor,
-        dest_ids=kept_h_ids,
-        dest_etas=kept_h_etas,
-        dest_sub_ids=kept_h_sub_ids,
-        dest_sub_etas=kept_h_sub_etas,
-        incoming_overflow=t_ov_entries,
-        now_ms=ctx.now_ms,
+    kept_h_ids, kept_h_etas, kept_h_sub_ids, kept_h_sub_etas, t_overflow = (
+        absorb_overflow_into_container_with_subs(
+            world_objects=ctx.world_objects,
+            dest_obj_id=outcome.new_actor,
+            dest_ids=kept_h_ids,
+            dest_etas=kept_h_etas,
+            dest_sub_ids=kept_h_sub_ids,
+            dest_sub_etas=kept_h_sub_etas,
+            incoming_overflow=t_ov_entries,
+            now_ms=ctx.now_ms,
+        )
     )
-    t_overflow = rem_t_ov_entries
-    h_overflow = rem_h_ov_entries
     norm_t_sub_ids, norm_t_sub_etas = normalize_sub_contents(kept_t_sub_ids, kept_t_sub_etas)
     norm_h_sub_ids, norm_h_sub_etas = normalize_sub_contents(kept_h_sub_ids, kept_h_sub_etas)
     held_moved_to_tile = len(kept_t_ids) > prev_t_len
@@ -325,7 +311,7 @@ def handle_use(
         new_target=new_obj_id,
         new_floor_id=new_floor_id,
         held_meta=src_actor_meta,
-        tile_meta=tile.metadata_id,
+        tile_meta=use_tile.metadata_id,
         held_moved_to_tile=held_moved_to_tile,
         tile_moved_to_held=tile_moved_to_held,
     )
@@ -335,19 +321,19 @@ def handle_use(
 
     tile_changed = (
         used_floor_target
-        or new_obj_id != cur_obj
-        or new_floor_id != tile.floor_id
+        or new_obj_id != use_tile.object_id
+        or new_floor_id != use_tile.floor_id
         or outcome.move > 0
-        or kept_t_ids != tile.contained_ids
-        or norm_t_sub_ids != tile.contained_sub_ids
-        or new_tile_meta != tile.metadata_id
+        or kept_t_ids != use_tile.contained_ids
+        or norm_t_sub_ids != use_tile.contained_sub_ids
+        or new_tile_meta != use_tile.metadata_id
         or bool(tile_overflow)
     )
     if tile_changed:
-        new_stretch = 1.0 if new_obj_id != cur_obj else tile.decay_time_stretch
+        new_stretch = 1.0 if new_obj_id != use_tile.object_id else use_tile.decay_time_stretch
         eta_ms = (
-            tile.decay_eta_ms
-            if (new_obj_id == cur_obj and new_obj_id > 0 and tile.decay_eta_ms > 0)
+            use_tile.decay_eta_ms
+            if (new_obj_id == use_tile.object_id and new_obj_id > 0 and use_tile.decay_eta_ms > 0)
             else auto_decay_eta(new_obj_id, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
         )
         ctx.local_tiles[use_coord] = TileSnapshot(
@@ -465,6 +451,12 @@ def handle_use(
             or bool(h_overflow)
         )
         if held_changed:
+            new_held_speed = compute_effective_speed_mult(
+                ctx.world_objects,
+                dict(updated_p.clothing_slots),
+                updated_p.mounted_object_id,
+                held_object_id=outcome.new_actor,
+            )
             ctx.local_players[p.entity_id] = msgspec.structs.replace(
                 updated_p,
                 held_object_id=outcome.new_actor,
@@ -475,6 +467,7 @@ def handle_use(
                 held_metadata_id=new_actor_meta,
                 held_contained_sub_ids=norm_h_sub_ids,
                 held_contained_sub_etas_ms=norm_h_sub_etas,
+                speed_mult=new_held_speed,
             )
             ctx.held_changes.append(
                 HeldChangedDelta(
@@ -491,5 +484,7 @@ def handle_use(
                 )
             )
     ctx.audit_events.append(
-        AuditEventDelta("tile_use", ctx.now_ms, p.entity_id, msg.x, msg.y, outcome.new_target)
+        AuditEventDelta(
+            "tile_use", ctx.now_ms, p.entity_id, use_coord[0], use_coord[1], outcome.new_target
+        )
     )

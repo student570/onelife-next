@@ -51,10 +51,10 @@ def test_admin_heal_bandage_vs_empty_hand_routing(tmp_path: Path) -> None:
     admin.bleed_lethal_at_ms = 50_000
     admin.held_object_id = 1378
 
-    # Holding bandage -> /heal runs bandage logic (consumes bandage, does not restore food)
+    # Holding bandage -> /bandage runs bandage logic (consumes bandage, does not restore food)
     dirty_b, out_b = _dispatch(
         1,
-        "/heal",
+        "/bandage",
         entities=entities,
         grid=grid,
         wheel=wheel,

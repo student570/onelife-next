@@ -12,7 +12,10 @@ from onelife_server.core.transition_engine import (
     lookup_auto_decay,
     resolve_prob_set,
 )
-from onelife_server.world.decay_ops_drop import normalize_sub_tuples
+from onelife_server.world.decay_ops_drop import (
+    filter_restretch_sub_slots,
+    normalize_sub_tuples,
+)
 from onelife_server.world.timing_wheel import compute_decay_duration_ms
 
 
@@ -135,26 +138,19 @@ def decay_slot_sequence(
                 etas[i] = next_eta
                 if new_oid != cid:
                     new_slot_obj = world_bundle.objects.get(new_oid)
-                    if new_slot_obj is not None:
-                        keep_n = max(0, new_slot_obj.num_slots)
-                        if len(sub_ids[i]) > keep_n:
-                            if spilled_out is not None:
-                                for s_idx in range(keep_n, len(sub_ids[i])):
-                                    s_oid = sub_ids[i][s_idx]
-                                    if s_oid > 0:
-                                        s_eta = (
-                                            sub_etas[i][s_idx] if s_idx < len(sub_etas[i]) else 0
-                                        )
-                                        spilled_out.append(
-                                            (
-                                                s_oid,
-                                                unstretch_eta_on_remove(
-                                                    s_eta, now_ms, old_slot_stretch
-                                                ),
-                                            )
-                                        )
-                            sub_ids[i] = sub_ids[i][:keep_n]
-                            sub_etas[i] = sub_etas[i][:keep_n]
+                    if new_slot_obj is not None and sub_ids[i]:
+                        kept_s_ids, kept_s_etas, spilled_s = filter_restretch_sub_slots(
+                            world_bundle.objects,
+                            new_slot_obj,
+                            sub_ids[i],
+                            sub_etas[i],
+                            old_slot_stretch,
+                            now_ms,
+                        )
+                        sub_ids[i] = kept_s_ids
+                        sub_etas[i] = kept_s_etas
+                        if spilled_out is not None and spilled_s:
+                            spilled_out.extend(spilled_s)
             else:
                 etas[i] = 0
                 changed = True
@@ -189,8 +185,32 @@ def decay_slot_sequence(
                             s_id_list.pop(j)
                             s_eta_list.pop(j)
                             continue
-                        next_s_eta = 0
                         next_s_rule = lookup_auto_decay(transition_index, new_sid)
+                        if new_sid != sid:
+                            new_sub_obj = world_bundle.objects.get(new_sid)
+                            fits_inner = (
+                                inner_cont_obj is None
+                                or new_sub_obj is None
+                                or (
+                                    new_sub_obj.containable
+                                    and not new_sub_obj.permanent
+                                    and new_sub_obj.contain_size <= inner_cont_obj.slot_size
+                                )
+                            )
+                            if not fits_inner:
+                                if spilled_out is not None:
+                                    spill_s_eta = 0
+                                    if next_s_rule is not None:
+                                        raw_s_dur = compute_decay_duration_ms(
+                                            next_s_rule, epoch_seconds=epoch_seconds
+                                        )
+                                        if raw_s_dur > 0:
+                                            spill_s_eta = now_ms + raw_s_dur
+                                    spilled_out.append((new_sid, spill_s_eta))
+                                s_id_list.pop(j)
+                                s_eta_list.pop(j)
+                                continue
+                        next_s_eta = 0
                         if next_s_rule is not None:
                             s_dur = compute_decay_duration_ms(
                                 next_s_rule,

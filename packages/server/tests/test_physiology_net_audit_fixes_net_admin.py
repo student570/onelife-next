@@ -234,7 +234,7 @@ def test_item16_persist_and_restore_next_entity_id_and_eve_spawn_count(tmp_path:
 def test_item18_vog_mode_syncs_remote_chunk_terrain() -> None:
     grid = ChunkGrid()
     table = EntityTable()
-    admin = table.spawn_player(1, "a_admin", x=0, y=0)
+    admin = table.spawn_player(1, "a_admin", x=0, y=0, role=RoleLevel.ADMIN)
     admin.vog_enabled = True
 
     # Remote chunk (3, 0) beyond normal AOI radius 1

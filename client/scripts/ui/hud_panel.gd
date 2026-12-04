@@ -72,12 +72,14 @@ var _last_ate_lbl: Label = null
 var _tooltip_lbl: Label = null
 var _vog_banner: Label = null
 var _mute_btn: Button = null
+var _chat_btn: Button = null
 var _social_btn: Button = null
 var _recipe_btn: Button = null
 var _help_btn: Button = null
 var _admin_btn: Button = null
 
 var _game_ui_active: bool = false
+var _chat_open: bool = false
 var _reopen_login_after_settings: bool = false
 var _reopen_update_after_settings: bool = false
 var _hint_idx: int = 0
@@ -110,6 +112,8 @@ func _ready() -> void:
 	var th: Theme = UiTheme.get_theme()
 	HudCorners.build_all_corners(self, th)
 	HudCorners.build_modular_panels(self, th)
+	if chat_panel != null:
+		var _ce_empty: int = chat_panel.empty_submitted.connect(func() -> void: set_chat_panel_visible(false))
 	ClientSettings.ensure_loaded()
 	_sync_flags_from_settings()
 	refresh_debug_overlay(true)
@@ -154,10 +158,8 @@ func set_game_ui_active(active: bool) -> void:
 	login_screen.refresh_asset_status(asset_loader)
 	apply_settings_visibility()
 	_update_modal_backdrop()
-
 func is_game_ui_active() -> bool:
 	return _game_ui_active
-
 func _on_login_pressed() -> void:
 	login_screen.submit_login()
 
@@ -174,10 +176,8 @@ func _on_death_rejoin_requested() -> void:
 	_update_modal_backdrop()
 	death_rejoin_requested.emit()
 	reconnect_requested.emit()
-
 func set_login_busy(busy: bool) -> void:
 	login_screen.set_login_busy(busy)
-
 func set_login_feedback(msg: String, is_error: bool = false) -> void:
 	login_screen.set_login_feedback(msg, is_error)
 
@@ -207,16 +207,12 @@ func _on_debug_flags_changed(show_fps: bool, show_ping: bool, show_net: bool) ->
 
 func _update_modal_backdrop() -> void:
 	HudModalCoordinator.update_modal_backdrop(self)
-
 func is_blocking_modal_open() -> bool:
 	return HudModalCoordinator.is_blocking_modal_open(self)
-
 func is_modal_open() -> bool:
 	return is_blocking_modal_open()
-
 func get_summary_text() -> String:
 	return death_modal.get_summary_text() if death_modal != null else ""
-
 func close_active_secondary_modal() -> bool:
 	return HudModalCoordinator.close_active_secondary_modal(self)
 
@@ -225,7 +221,6 @@ func _release_all_text_focus() -> void:
 	var vp: Viewport = get_viewport()
 	if vp != null:
 		vp.gui_release_focus()
-
 func is_update_modal_pending_reopen() -> bool:
 	return _reopen_update_after_settings
 
@@ -258,13 +253,18 @@ func _close_non_settings_panels(except_kind: String) -> void:
 
 func toggle_exclusive_panel(panel_kind: String) -> void:
 	HudModalCoordinator.toggle_exclusive_panel(self, panel_kind)
-
+func set_chat_panel_visible(open: bool) -> void:
+	HudStatsBinder.set_chat_panel_visible(self, open)
+func toggle_chat_panel() -> void:
+	HudStatsBinder.set_chat_panel_visible(self, not _chat_open)
+func _on_chat_panel_toggled(is_open: bool) -> void:
+	HudStatsBinder.on_chat_panel_toggled(self, is_open)
+func _on_chat_unread_changed(_count: int) -> void:
+	HudStatsBinder.refresh_chat_button(self)
 func get_lineage_eve_id() -> int:
 	return _lineage_eve_id
-
 func set_auth_soul_id(sid: Variant) -> void:
 	_soul_id = str(sid) if (sid != null and str(sid) != "") else ""
-
 func set_welcome(msg: Dictionary) -> void:
 	HudStatsBinder.apply_welcome(self, msg)
 
@@ -283,7 +283,6 @@ func set_soul_awaken(msg: Dictionary) -> void:
 		return
 	_soul_id = str(msg.get("soul_id", ""))
 	HudStatsBinder.refresh_lineage(self)
-
 func set_local_entity_info(ed: Dictionary) -> void:
 	HudStatsBinder.apply_local_entity_info(self, ed)
 

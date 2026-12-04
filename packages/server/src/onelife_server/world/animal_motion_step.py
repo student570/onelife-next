@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TileDelta, TransitionRule
 
@@ -29,6 +30,9 @@ from onelife_server.world.timing_wheel import (
     compute_decay_duration_ms,
     encode_sub_slot_index,
 )
+
+if TYPE_CHECKING:
+    from onelife_server.world.property_ops import PropertyManager
 
 DOMESTIC_ANIMAL_OBJECT_IDS: frozenset[int] = frozenset({575})
 DOMESTIC_ANIMAL_KEYWORDS: tuple[str, ...] = (
@@ -134,6 +138,7 @@ def execute_one_step(
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     decay_events: list[AuditEventDelta],
     deferred_dirty_chunks: set[ChunkCoord] | None = None,
+    property_manager: PropertyManager | None = None,
 ) -> bool:
     """Advance `task` by one tile. Returns True if task should remain active."""
     cur = grid.get_tile(task.x, task.y)
@@ -320,6 +325,16 @@ def execute_one_step(
             )
         else:
             timing_wheel.cancel_tile(orig_x, orig_y, slot_index=FLOOR_DECAY_SLOT_INDEX)
+    if property_manager is not None and cur.object_id != orig_new_oid:
+        property_manager.on_tile_changed(
+            orig_x,
+            orig_y,
+            old_oid=cur.object_id,
+            new_oid=orig_new_oid,
+            actor=None,
+            world_objects=world_bundle.objects,
+            now_ms=now_ms,
+        )
     changed_tiles_by_chunk.setdefault(orig_cc, []).append(
         TileDelta(x=orig_x, y=orig_y, object_id=orig_new_oid, floor_id=orig_new_floor)
     )
@@ -416,6 +431,16 @@ def execute_one_step(
                     nx, ny, s_oid, s_eta, slot_index=encode_sub_slot_index(p_idx, s_idx)
                 )
 
+    if property_manager is not None and dest_existing.object_id != dest_new_oid:
+        property_manager.on_tile_changed(
+            nx,
+            ny,
+            old_oid=dest_existing.object_id,
+            new_oid=dest_new_oid,
+            actor=None,
+            world_objects=world_bundle.objects,
+            now_ms=now_ms,
+        )
     changed_tiles_by_chunk.setdefault(dest_cc, []).append(
         TileDelta(
             x=nx,

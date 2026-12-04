@@ -19,6 +19,8 @@ const DEFAULT_ENGINE_VERSION: String = "4.3-stable"
 const MAX_MANIFEST_BYTES: int = 8 * 1024 * 1024
 const MAX_DOWNLOAD_FILE_BYTES: int = 512 * 1024 * 1024
 
+static var _local_data_version: int = 0
+
 var _http: HTTPRequest = null
 var _busy: bool = false
 var _mode: String = ""
@@ -63,12 +65,25 @@ static func load_local_manifest() -> Dictionary:
 	return UpdateFileOps.load_local_manifest(LOCAL_MANIFEST_PATH)
 
 
+static func set_local_data_version(ver: int) -> void:
+	_local_data_version = maxi(0, ver)
+
+
+static func evaluate_updates_guard(cmdline_override: Variant = null, env_no_override: Variant = null, env_enable_override: Variant = null, is_dev_override: int = -1, base_ver_override: String = "", local_manifest_path: String = LOCAL_MANIFEST_PATH, local_data_version: int = -1) -> Dictionary:
+	var dv: int = local_data_version if local_data_version >= 0 else _local_data_version
+	return UpdateFileOps.evaluate_updates_guard(local_manifest_path, dv, cmdline_override, env_no_override, env_enable_override, is_dev_override, base_ver_override)
+
+
+static func is_overlay_updates_allowed() -> bool:
+	return bool(evaluate_updates_guard().get("allowed", false))
+
+
 static func apply_startup_patches() -> bool:
-	return UpdateFileOps.apply_startup_patches(ACTIVE_PCK_PATH)
+	return UpdateFileOps.apply_startup_patches(ACTIVE_PCK_PATH, LOCAL_MANIFEST_PATH, _local_data_version)
 
 
 static func resolve_asset_path(rel_path: String, fallback_root: String = "res://assets") -> String:
-	return UpdateFileOps.resolve_asset_path(rel_path, OVERLAY_ASSETS_DIR, fallback_root)
+	return UpdateFileOps.resolve_asset_path(rel_path, OVERLAY_ASSETS_DIR, fallback_root, LOCAL_MANIFEST_PATH, _local_data_version)
 
 
 static func get_configured_manifest_url() -> String:
@@ -119,26 +134,8 @@ static func _resolve_local_pck_sha256(local_pck_path: String, cur_ver: String) -
 	return UpdateDeltaPlanner.resolve_local_pck_sha256(local_pck_path, ACTIVE_PCK_PATH, cur_ver)
 
 
-static func compute_delta_plan(
-	manifest: Dictionary,
-	local_version: String = "",
-	local_engine: String = "",
-	platform_key: String = "",
-	base_assets_root: String = "res://assets",
-	overlay_assets_root: String = OVERLAY_ASSETS_DIR,
-	local_pck_path: String = ACTIVE_PCK_PATH
-) -> Dictionary:
-	return UpdateDeltaPlanner.compute_delta_plan(
-		manifest,
-		local_version,
-		local_engine,
-		platform_key,
-		base_assets_root,
-		overlay_assets_root,
-		local_pck_path,
-		ACTIVE_PCK_PATH,
-		LOCAL_MANIFEST_PATH
-	)
+static func compute_delta_plan(manifest: Dictionary, local_version: String = "", local_engine: String = "", platform_key: String = "", base_assets_root: String = "res://assets", overlay_assets_root: String = OVERLAY_ASSETS_DIR, local_pck_path: String = ACTIVE_PCK_PATH) -> Dictionary:
+	return UpdateDeltaPlanner.compute_delta_plan(manifest, local_version, local_engine, platform_key, base_assets_root, overlay_assets_root, local_pck_path, ACTIVE_PCK_PATH, LOCAL_MANIFEST_PATH)
 
 
 func _disconnect_http_callback() -> void:

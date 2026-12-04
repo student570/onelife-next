@@ -43,6 +43,7 @@ func _has_descendant_of_type(node: Node, target_class: String) -> bool:
 	return false
 
 func _test_social_admin_death_and_hud_helpers() -> void:
+	ClientSettings.set_value("showNet", 0, false)
 	var hud: HudPanel = HudPanel.new()
 	root.add_child(hud)
 	hud.set_welcome({"player_entity_id": 5, "role": "admin", "lineage_eve_id": 3})
@@ -103,9 +104,9 @@ func _test_social_admin_death_and_hud_helpers() -> void:
 	_assert(hud.social_panel.get_invite_queue_size() == 0, "duplicate (from_entity_id, bond_type) must deduplicate")
 	_assert(hud.social_panel._invite_lbl.text.contains("恋人"), "invite banner must show Chinese bond label")
 	hud.social_panel.show_invite({"from_entity_id": 11, "from_label": "Bob", "bond_type": "bro", "expires_in_sec": 20.0})
-	_assert(hud.social_panel.get_invite_queue_size() == 1, "second distinct invite must enqueue")
+	_assert(hud.social_panel.get_invite_queue_size() == 0 and hud.social_panel._invite_lbl.text.contains("兄弟"), "new invite must overwrite active banner to match server single-slot model")
 	hud.social_panel.update_social({"clear_invite": true, "bonds": []})
-	_assert(hud.social_panel.is_invite_banner_visible() and hud.social_panel._invite_lbl.text.contains("兄弟"), "clearing active invite must advance queue to Bob [兄弟]")
+	_assert(not hud.social_panel.is_invite_banner_visible() and hud.social_panel.get_invite_queue_size() == 0, "clear_invite must close banner and keep queue empty")
 
 	# SocialPanel unrel double-confirmation
 	var unrel_cmds: Array[String] = []

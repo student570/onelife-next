@@ -6,10 +6,13 @@ import math
 import shutil
 import struct
 import subprocess
+import sys
 import wave
 from pathlib import Path
 
 from onelife_schema.assets import SoundAsset
+
+from onelife_asset_compiler._overlay_helpers import collect_music_sources
 
 _VALID_ENCODERS: frozenset[str] = frozenset({"auto", "oggenc", "ffmpeg", "wav"})
 _TRANSCODE_TIMEOUT_SEC = 60
@@ -198,6 +201,7 @@ def transcode_audio_assets(
     *,
     skip_transcode: bool = False,
     audio_encoder: str = "auto",
+    art_overlay_dir: Path | None = None,
 ) -> tuple[dict[int, SoundAsset], set[int], dict[str, str]]:
     """Inventory and transcode sounds/* and copy music/*.ogg for Godot 4 runtime loading."""
     sources = _scan_sound_sources(data_dir)
@@ -278,16 +282,27 @@ def transcode_audio_assets(
             )
 
     music_assets: dict[str, str] = {}
-    music_src = data_dir / "music"
+    music_sources, has_music_dir = collect_music_sources(data_dir, art_overlay_dir=art_overlay_dir)
     music_dst = out_dir / "audio" / "music"
-    if music_src.is_dir():
-        ogg_files = [p for p in sorted(music_src.glob("*.ogg")) if p.is_file()]
-        if ogg_files and not skip_transcode:
-            music_dst.mkdir(parents=True, exist_ok=True)
-        for p in ogg_files:
-            rel = f"audio/music/{p.name}"
-            if not skip_transcode:
-                shutil.copyfile(p, music_dst / p.name)
-            music_assets[p.stem] = rel
+    if music_sources and not skip_transcode:
+        music_dst.mkdir(parents=True, exist_ok=True)
+    for stem, src_path in music_sources.items():
+        rel = f"audio/music/{src_path.name}"
+        if not skip_transcode:
+            shutil.copyfile(src_path, music_dst / src_path.name)
+        music_assets[stem] = rel
+
+    if not has_music_dir:
+        print(
+            f"[WARN] Music directory not found ({data_dir / 'music'}); "
+            "compiled bundle will have 0 music tracks.",
+            file=sys.stderr,
+        )
+    elif not music_assets:
+        print(
+            f"[WARN] No *.ogg music tracks found in {data_dir / 'music'}; "
+            "compiled bundle will have 0 music tracks.",
+            file=sys.stderr,
+        )
 
     return sound_assets, sound_ids_present, music_assets

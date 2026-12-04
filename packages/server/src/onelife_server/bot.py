@@ -27,6 +27,7 @@ from onelife_schema import (
     decode_server_msg,
     encode_msg,
 )
+from onelife_schema.version import DEFAULT_DATA_VERSION
 from wsproto.connection import ConnectionState
 from wsproto.utilities import LocalProtocolError
 
@@ -192,7 +193,7 @@ class HeadlessBot:
         key: str = "dev_key",
         *,
         protocol_version: int = PROTOCOL_VERSION,
-        data_version: int = 441,
+        data_version: int = DEFAULT_DATA_VERSION,
         timeout_sec: float = 5.0,
     ) -> tuple[AuthResult, WelcomeSnapshot | None]:
         await self.send_msg(

@@ -55,12 +55,37 @@ def handle_owner_death_claims(
         heir = candidates[0][2]
         heir_acc = resolve_player_account_id(heir)
         heir_name = player_display_name(heir)
+        heir_existing = [
+            rec for rec in claims.values() if is_owner_fn(rec, heir) and not rec.is_expired(now_ms)
+        ]
+        unified_trusted_accounts: set[str] = set()
+        unified_trusted_entities: set[int] = set()
+        for rec in heir_existing:
+            unified_trusted_accounts.update(rec.trusted_account_ids)
+            unified_trusted_entities.update(rec.trusted_entity_ids)
+        for rec in owned:
+            unified_trusted_accounts.update(rec.trusted_account_ids)
+            unified_trusted_entities.update(rec.trusted_entity_ids)
+
+        owned_coords = {(rec.x, rec.y) for rec in owned}
         for rec in owned:
             rec.owner_account_id = heir_acc
             rec.owner_entity_id = heir.entity_id
             rec.owner_lineage_id = heir.lineage_eve_id
             rec.owner_name = heir_name
+            rec.trusted_account_ids = set(unified_trusted_accounts)
+            rec.trusted_entity_ids = set(unified_trusted_entities)
             persist_upsert_fn(rec)
+        for rec in heir_existing:
+            if (rec.x, rec.y) in owned_coords:
+                continue
+            if (
+                rec.trusted_account_ids != unified_trusted_accounts
+                or rec.trusted_entity_ids != unified_trusted_entities
+            ):
+                rec.trusted_account_ids = set(unified_trusted_accounts)
+                rec.trusted_entity_ids = set(unified_trusted_entities)
+                persist_upsert_fn(rec)
         invalidate_cache_fn()
         if per_session is not None and heir.session_id > 0:
             notice = ChatEvent(
@@ -171,8 +196,11 @@ def release_nearby_property_claims(
         return 0
 
     target_owner_key = claims[seed_coords[0]].owner_key()
-    to_release: set[tuple[int, int]] = set(seed_coords)
-    queue: deque[tuple[int, int]] = deque(seed_coords)
+    filtered_seeds = [
+        coord for coord in seed_coords if claims[coord].owner_key() == target_owner_key
+    ]
+    to_release: set[tuple[int, int]] = set(filtered_seeds)
+    queue: deque[tuple[int, int]] = deque(filtered_seeds)
     while queue and len(to_release) < MAX_ENCLOSURE_TILES:
         qx, qy = queue.popleft()
         for dy in (-1, 0, 1):

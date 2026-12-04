@@ -35,10 +35,14 @@ from onelife_server.world.admin_ops_commands import (
 from onelife_server.world.biome_gen import generate_chunk_if_absent
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
-from onelife_server.world.timing_wheel import DecayTimingWheel
+from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS, DecayTimingWheel
 
 ADMIN_COMMAND_HELP = (
-    "/help /who /pos /tp /summon /spawn /give /age /heal /say /kick /ban /unban /vog"
+    "管理指令列表:\n"
+    "  查看: /help /who /pos\n"
+    "  传送与视角: /tp <x> <y> | /tp <玩家> | /summon <玩家> | /vog\n"
+    "  物品与角色: /spawn <物品> | /give <玩家> <物品> | /age <年龄> | /heal [玩家]\n"
+    "  广播与封禁: /say <公告> | /kick <玩家> | /ban <玩家> | /unban <玩家>"
 )
 
 _ = _compute_auto_decay_eta_ms
@@ -93,6 +97,7 @@ def handle_admin_command(
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
     kicked_eids_out: list[int] | None = None,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[bool, tuple[int, ...]]:
     """Execute in-game admin command; returns `(entity_dirty, disconnect_session_ids)`."""
     audit_payload = msgspec.msgpack.encode(
@@ -105,12 +110,17 @@ def handle_admin_command(
             per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(resp))
         return False, ()
 
-    parts = raw_command.strip().split()
+    cleaned = raw_command.replace("\u3000", " ").strip()
+    if cleaned.startswith("／"):
+        cleaned = "/" + cleaned[1:]
+    parts = cleaned.split()
     if not parts:
         send_admin_reply(actor, False, "Empty admin command", per_session)
         return False, ()
     append_events.append(AppendEvent("admin_audit", now_ms, audit_payload))
     cmd = parts[0].lower()
+    if not cmd.startswith("/"):
+        cmd = "/" + cmd
     args = parts[1:]
     dirty = False
     kicked_sids: list[int] = []
@@ -126,14 +136,26 @@ def handle_admin_command(
     elif cmd == "/pos":
         send_admin_reply(actor, True, f"({actor.x}, {actor.y})", per_session)
     elif cmd == "/tp":
-        if len(args) < 2:
-            send_admin_reply(actor, False, "Usage: /tp <x> <y>", per_session)
+        if not args:
+            send_admin_reply(actor, False, "Usage: /tp <x> <y> or /tp <name|id>", per_session)
             return False, ()
-        try:
-            nx, ny = int(args[0]), int(args[1])
-        except ValueError:
-            send_admin_reply(actor, False, "Invalid coordinates for /tp", per_session)
-            return False, ()
+        tp_target_label = ""
+        nx = 0
+        ny = 0
+        coords_ok = False
+        if len(args) == 2:
+            try:
+                nx, ny = int(args[0]), int(args[1])
+                coords_ok = True
+            except ValueError:
+                coords_ok = False
+        if not coords_ok:
+            target = _find_player(entities, " ".join(args))
+            if target is None:
+                send_admin_reply(actor, False, "Target not found", per_session)
+                return False, ()
+            nx, ny = target.x, target.y
+            tp_target_label = f"{target.character_name or target.identifier} "
         if abs(nx) > 10_000_000 or abs(ny) > 10_000_000:
             send_admin_reply(actor, False, "Coordinates out of bounds", per_session)
             return False, ()
@@ -146,7 +168,9 @@ def handle_admin_command(
             _populate_aoi(grid, ux, uy, world_bundle, world_seed, ensure_chunk_fn=ensure_chunk_fn)
         sync_vog_after_move(actor, per_session)
         dirty = True
-        send_admin_reply(actor, True, f"Teleported to ({actor.x}, {actor.y})", per_session)
+        send_admin_reply(
+            actor, True, f"Teleported to {tp_target_label}({actor.x}, {actor.y})", per_session
+        )
     elif cmd == "/summon":
         if len(args) < 1:
             send_admin_reply(actor, False, "Usage: /summon <name|id>", per_session)
@@ -181,6 +205,7 @@ def handle_admin_command(
             actor,
             cmd,
             args,
+            entities=entities,
             grid=grid,
             timing_wheel=timing_wheel,
             world_bundle=world_bundle,
@@ -189,6 +214,7 @@ def handle_admin_command(
             per_session=per_session,
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             ensure_chunk_fn=ensure_chunk_fn,
+            epoch_seconds=epoch_seconds,
         )
     elif cmd == "/age":
         dirty = handle_age_command(
@@ -213,6 +239,7 @@ def handle_admin_command(
         target.starving_since_ms = 0
         target.bleeding_until_ms = 0
         target.bleed_lethal_at_ms = 0
+        target.last_attacker_entity_id = 0
         target.fever_until_ms = 0
         target.fever_object_id = 0
         if target.emote == "ill":

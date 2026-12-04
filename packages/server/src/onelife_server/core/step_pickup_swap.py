@@ -5,7 +5,12 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import TileAction
 
-from onelife_server.core.step_helpers import auto_decay_eta, would_trap_player
+from onelife_server.core.containers import compute_effective_speed_mult
+from onelife_server.core.step_helpers import (
+    auto_decay_eta,
+    lookup_generic_drop_rule,
+    would_trap_player,
+)
 from onelife_server.core.step_types import (
     AuditEventDelta,
     CarryChangedDelta,
@@ -40,6 +45,7 @@ def handle_pickup(
                 and o.y == msg.y
                 and o.age < DEFAULT_ACTION_AGE
                 and o.carried_by_entity_id == 0
+                and o.disconnected_at_ms <= 0
             ),
             None,
         )
@@ -73,6 +79,9 @@ def handle_pickup(
         if tile.decay_eta_ms > 0
         else auto_decay_eta(cur_obj, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
     )
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=cur_obj
+    )
     ctx.local_tiles[coord] = TileSnapshot(object_id=0, metadata_id=0, floor_id=tile.floor_id)
     ctx.local_players[p.entity_id] = msgspec.structs.replace(
         p,
@@ -84,6 +93,7 @@ def handle_pickup(
         held_metadata_id=tile.metadata_id,
         held_contained_sub_ids=tile.contained_sub_ids,
         held_contained_sub_etas_ms=tile.contained_sub_etas_ms,
+        speed_mult=new_speed,
     )
     ctx.tile_changes.append(
         TileChangedDelta(
@@ -130,8 +140,12 @@ def handle_swap(
     ):
         return
     if ctx.transition_index is not None:
-        drop_rule = ctx.transition_index.by_key.get((old_held, -1, False, False))
-        if drop_rule is not None and (drop_rule.new_actor != 0 or drop_rule.new_target != old_held):
+        drop_rule, _ = lookup_generic_drop_rule(ctx.transition_index, old_held, old_held_obj)
+        if (
+            drop_rule is not None
+            and drop_rule.new_target > 0
+            and not (drop_rule.new_actor == 0 and drop_rule.new_target == old_held)
+        ):
             return
     if would_trap_player(msg.x, msg.y, old_held_obj, ctx.local_players):
         ctx.system_hints.append((p.entity_id, "物体过大或会阻挡附近玩家，请先后退一格再放置"))
@@ -145,6 +159,9 @@ def handle_swap(
         tile.decay_eta_ms
         if tile.decay_eta_ms > 0
         else auto_decay_eta(cur_obj, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
+    )
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=cur_obj
     )
     ctx.local_tiles[coord] = TileSnapshot(
         object_id=old_held,
@@ -167,6 +184,7 @@ def handle_swap(
         held_metadata_id=tile.metadata_id,
         held_contained_sub_ids=tile.contained_sub_ids,
         held_contained_sub_etas_ms=tile.contained_sub_etas_ms,
+        speed_mult=new_speed,
     )
     ctx.tile_changes.append(
         TileChangedDelta(

@@ -101,6 +101,9 @@ func select_object(oid: int) -> void:
 	var norm_oid: int = _normalize_oid(oid)
 	if norm_oid <= 0:
 		return
+	if _selected_oid > 0 and _selected_oid != norm_oid:
+		_history_stack.append(_selected_oid)
+		_update_back_button()
 	if _search_edit != null:
 		_search_edit.text = str(norm_oid)
 		if _search_edit.is_inside_tree():

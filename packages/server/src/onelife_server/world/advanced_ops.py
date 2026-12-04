@@ -5,88 +5,36 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING
 
+import msgspec
 from onelife_schema import ServerObjectDef, TileDelta
 
+from onelife_server.world import advanced_ops_chat as _chat
+from onelife_server.world import advanced_ops_hazards as _hazards
 from onelife_server.world.advanced_ops_chat import (
-    CURSE_SHORT_RE as _CURSE_SHORT_RE,
-)
-from onelife_server.world.advanced_ops_chat import (
-    CURSE_YOU_RE as _CURSE_YOU_RE,
-)
-from onelife_server.world.advanced_ops_chat import (
-    EMOTE_ALIASES as EMOTE_ALIASES,
-)
-from onelife_server.world.advanced_ops_chat import (
-    EMOTE_DURATION_MS as EMOTE_DURATION_MS,
-)
-from onelife_server.world.advanced_ops_chat import (
-    FORGIVE_RE as _FORGIVE_RE,
-)
-from onelife_server.world.advanced_ops_chat import (
-    ORDER_BROADCAST_RADIUS as ORDER_BROADCAST_RADIUS,
-)
-from onelife_server.world.advanced_ops_chat import (
-    SUPPORTED_EMOTES as SUPPORTED_EMOTES,
-)
-from onelife_server.world.advanced_ops_chat import (
-    handle_advanced_chat as handle_advanced_chat,
+    EMOTE_ALIASES,
+    EMOTE_DURATION_MS,
+    ORDER_BROADCAST_RADIUS,
+    SUPPORTED_EMOTES,
+    handle_advanced_chat,
 )
 from onelife_server.world.advanced_ops_hazards import (
-    ANIMAL_SENSE_RADIUS as ANIMAL_SENSE_RADIUS,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    BLEED_DURATION_MS as BLEED_DURATION_MS,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    FEVER_DURATION_MS as FEVER_DURATION_MS,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    HEAL_KEYWORDS as _HEAL_KEYWORDS,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    HEAL_OBJECT_IDS as _HEAL_OBJECT_IDS,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    WRITABLE_KEYWORDS as _WRITABLE_KEYWORDS,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    YELLOW_FEVER_OBJECT_ID as YELLOW_FEVER_OBJECT_ID,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    GridTileView as GridTileView,
-)
-from onelife_server.world.advanced_ops_hazards import (
+    ANIMAL_SENSE_RADIUS,
+    BLEED_DURATION_MS,
+    FEVER_DURATION_MS,
+    YELLOW_FEVER_OBJECT_ID,
+    GridTileView,
     check_deadly_hazards_impl,
+    compute_animal_step,
     heal_bleeding_impl,
+    is_environmental_hazard,
+    is_healing_item,
     is_wall_at,
+    is_writable_object,
     try_heal_tile_action_impl,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    compute_animal_step as compute_animal_step,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    format_healed_notice as _format_healed_notice,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    is_environmental_hazard as _is_environmental_hazard,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    is_environmental_hazard as is_environmental_hazard,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    is_healing_item as is_healing_item,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    is_mosquito_swarm as _is_mosquito_swarm,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    is_writable_object as is_writable_object,
-)
-from onelife_server.world.advanced_ops_hazards import (
-    public_label as _public_label,
 )
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
+from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS
 
 if TYPE_CHECKING:
     from onelife_server.core.transition_engine import TransitionIndex
@@ -95,16 +43,35 @@ if TYPE_CHECKING:
 CURSE_MAX_DISTANCE: int = 16
 MAX_CURSE_TOKENS: int = 1
 
-_ = (
-    _CURSE_YOU_RE,
-    _CURSE_SHORT_RE,
-    _FORGIVE_RE,
-    _HEAL_OBJECT_IDS,
-    _HEAL_KEYWORDS,
-    _WRITABLE_KEYWORDS,
-    _is_mosquito_swarm,
-    _format_healed_notice,
-)
+_CURSE_YOU_RE = _chat.CURSE_YOU_RE
+_CURSE_SHORT_RE = _chat.CURSE_SHORT_RE
+_FORGIVE_RE = _chat.FORGIVE_RE
+_HEAL_OBJECT_IDS = _hazards.HEAL_OBJECT_IDS
+_HEAL_KEYWORDS = _hazards.HEAL_KEYWORDS
+_WRITABLE_KEYWORDS = _hazards.WRITABLE_KEYWORDS
+_is_mosquito_swarm = _hazards.is_mosquito_swarm
+_format_healed_notice = _hazards.format_healed_notice
+_public_label = _hazards.public_label
+
+__all__ = [
+    "ANIMAL_SENSE_RADIUS",
+    "BLEED_DURATION_MS",
+    "CURSE_MAX_DISTANCE",
+    "EMOTE_ALIASES",
+    "EMOTE_DURATION_MS",
+    "FEVER_DURATION_MS",
+    "MAX_CURSE_TOKENS",
+    "ORDER_BROADCAST_RADIUS",
+    "SUPPORTED_EMOTES",
+    "YELLOW_FEVER_OBJECT_ID",
+    "AdvancedWorldState",
+    "GridTileView",
+    "compute_animal_step",
+    "handle_advanced_chat",
+    "is_environmental_hazard",
+    "is_healing_item",
+    "is_writable_object",
+]
 
 
 class AdvancedWorldState:
@@ -118,6 +85,7 @@ class AdvancedWorldState:
         self.exiled_by_leader: dict[int, set[int]] = {}
         self.monument_calls: int = 0
         self.monument_steps: int = 0
+        self.monument_tiles: dict[tuple[int, int], int] = {}
         self.apocalypse_triggered: bool = False
         self.apocalypse_count: int = 0
         self.apocalypse_triggered_at_ms: int = 0
@@ -164,34 +132,46 @@ class AdvancedWorldState:
 
     def load_world_meta(self, world_meta: Mapping[str, str]) -> None:
         """Restore monument & apocalypse counters from persisted world_meta."""
-        try:
-            self.monument_calls = max(0, int(world_meta.get("monument_calls", "0")))
-        except ValueError:
-            self.monument_calls = 0
-        try:
-            self.monument_steps = max(0, int(world_meta.get("monument_steps", "0")))
-        except ValueError:
-            self.monument_steps = 0
+
+        def _nonneg(key: str) -> int:
+            try:
+                return max(0, int(world_meta.get(key, "0")))
+            except ValueError:
+                return 0
+
+        self.monument_calls = _nonneg("monument_calls")
+        self.monument_steps = _nonneg("monument_steps")
         self.apocalypse_triggered = world_meta.get("apocalypse_triggered", "0") in (
             "1",
             "true",
             "True",
         )
+        self.apocalypse_count = _nonneg("apocalypse_count")
+        self.apocalypse_triggered_at_ms = _nonneg("apocalypse_triggered_at_ms")
+        self.monument_tiles.clear()
         try:
-            self.apocalypse_count = max(0, int(world_meta.get("apocalypse_count", "0")))
-        except ValueError:
-            self.apocalypse_count = 0
-        try:
-            self.apocalypse_triggered_at_ms = max(
-                0, int(world_meta.get("apocalypse_triggered_at_ms", "0"))
+            entries = msgspec.json.decode(
+                world_meta.get("monument_tiles", "") or "[]", type=list[tuple[int, int, int]]
             )
-        except ValueError:
-            self.apocalypse_triggered_at_ms = 0
+        except (msgspec.DecodeError, ValueError):
+            entries = []
+        for mx, my, moid in entries:
+            if moid > 0:
+                self.monument_tiles[(mx, my)] = moid
+
+    def _encode_monument_tiles(self) -> str:
+        items = [(x, y, oid) for (x, y), oid in sorted(self.monument_tiles.items())]
+        return msgspec.json.encode(items).decode("ascii")
+
+    def clear_monument_tile(self, pos: tuple[int, int]) -> None:
+        if self.monument_tiles.pop(pos, None) is not None and self._persist_world_meta_fn:
+            self._persist_world_meta_fn("monument_tiles", self._encode_monument_tiles())
 
     def export_world_meta(self) -> dict[str, str]:
         return {
             "monument_calls": str(self.monument_calls),
             "monument_steps": str(self.monument_steps),
+            "monument_tiles": self._encode_monument_tiles(),
             "apocalypse_triggered": "1" if self.apocalypse_triggered else "0",
             "apocalypse_count": str(self.apocalypse_count),
             "apocalypse_triggered_at_ms": str(self.apocalypse_triggered_at_ms),
@@ -258,17 +238,16 @@ class AdvancedWorldState:
         )
         if changed_tiles_by_chunk is not None:
             cc, _ = world_to_chunk(x, y)
-            changed_tiles_by_chunk.setdefault(cc, []).append(
-                TileDelta(
-                    x=x,
-                    y=y,
-                    object_id=tile.object_id,
-                    contained_ids=tile.contained_ids,
-                    metadata_id=mid,
-                    floor_id=tile.floor_id,
-                    contained_sub_ids=tile.contained_sub_ids,
-                )
+            td = TileDelta(
+                x=x,
+                y=y,
+                object_id=tile.object_id,
+                contained_ids=tile.contained_ids,
+                metadata_id=mid,
+                floor_id=tile.floor_id,
+                contained_sub_ids=tile.contained_sub_ids,
             )
+            changed_tiles_by_chunk.setdefault(cc, []).append(td)
         return mid
 
     def read_metadata(self, grid: ChunkGrid, x: int, y: int) -> str:
@@ -291,12 +270,12 @@ class AdvancedWorldState:
                 return False, "游客账号无法使用诅咒功能，请先登录绑定灵魂账号"
             if max(abs(giver.x - target.x), abs(giver.y - target.y)) > CURSE_MAX_DISTANCE:
                 return False, f"距离过远（超过 {CURSE_MAX_DISTANCE} 格），无法诅咒该玩家"
-            givers = self.curse_givers_by_target.setdefault(target_key, {})
-            if givers.get(giver_key, 0) >= 1:
+            if self.curse_givers_by_target.get(target_key, {}).get(giver_key, 0) >= 1:
                 return False, "你已经诅咒过该玩家"
             if giver.curse_tokens <= 0:
                 return False, "没有可用的诅咒代币"
             giver.curse_tokens -= 1
+            givers = self.curse_givers_by_target.setdefault(target_key, {})
             givers[giver_key] = 1
             if self._persist_curse_fn is not None and giver.soul_id and target.soul_id:
                 self._persist_curse_fn(target_key, giver_key, True)
@@ -381,8 +360,22 @@ class AdvancedWorldState:
                 return True
         return False
 
-    def record_monument_or_apocalypse(self, obj: ServerObjectDef, *, now_ms: int = 0) -> str | None:
+    def record_monument_or_apocalypse(
+        self, obj: ServerObjectDef, *, now_ms: int = 0, pos: tuple[int, int] | None = None
+    ) -> str | None:
         """Track monument calls/steps/completion and apocalypse triggers."""
+        is_monument_or_apoc = bool(
+            obj.apocalypse_trigger or obj.monument_call or obj.monument_step or obj.monument_done
+        )
+        if pos is not None:
+            if not is_monument_or_apoc:
+                self.clear_monument_tile(pos)
+                return None
+            if self.monument_tiles.get(pos) == obj.id:
+                return None
+            self.monument_tiles[pos] = obj.id
+            if self._persist_world_meta_fn is not None:
+                self._persist_world_meta_fn("monument_tiles", self._encode_monument_tiles())
         if obj.apocalypse_trigger and not self.apocalypse_triggered:
             self.apocalypse_triggered = True
             self.apocalypse_count += 1
@@ -414,7 +407,7 @@ class AdvancedWorldState:
             return self._cached_hazard_max_rad
         max_rad = 0
         for obj in world_objects.values():
-            if _is_environmental_hazard(obj) and obj.deadly_distance > max_rad:
+            if is_environmental_hazard(obj) and obj.deadly_distance > max_rad:
                 max_rad = min(4, obj.deadly_distance)
                 if max_rad == 4:
                     break
@@ -462,10 +455,17 @@ class AdvancedWorldState:
         *,
         grid: ChunkGrid | None = None,
         transition_index: TransitionIndex | None = None,
+        epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
     ) -> tuple[bool, str]:
         """Bandage/treat bleeding on self or adjacent player, consuming the medical item."""
         return heal_bleeding_impl(
-            healer, target, world_objects, now_ms, grid=grid, transition_index=transition_index
+            healer,
+            target,
+            world_objects,
+            now_ms,
+            grid=grid,
+            transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
         )
 
     def try_heal_tile_action(
@@ -481,6 +481,7 @@ class AdvancedWorldState:
         *,
         grid: ChunkGrid | None = None,
         transition_index: TransitionIndex | None = None,
+        epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
     ) -> tuple[bool, bool]:
         """Handle clicking self or adjacent bleeding teammate while holding a healing item."""
         return try_heal_tile_action_impl(
@@ -494,4 +495,5 @@ class AdvancedWorldState:
             per_session,
             grid=grid,
             transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
         )

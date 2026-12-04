@@ -15,6 +15,7 @@ from onelife_schema import (
     AuthResult,
     ClientMsg,
     EntityDeltaBatch,
+    RoleLevel,
     VogStateUpdate,
     WelcomeSnapshot,
     encode_msg,
@@ -347,7 +348,12 @@ async def handle_unauthenticated_login(
                 send_stream,
                 tick_engine.social.build_social_update(ent.entity_id, tick_engine.entities),
             )
-        if ent.vog_enabled:
+        pending_invite_pkt = tick_engine.social.build_pending_invite_event(
+            ent.entity_id, tick_engine.entities, now_ms
+        )
+        if pending_invite_pkt is not None:
+            await _enqueue_with_timeout(send_stream, pending_invite_pkt)
+        if ent.vog_enabled and ent.role == RoleLevel.ADMIN:
             await _enqueue_with_timeout(
                 send_stream,
                 encode_msg(

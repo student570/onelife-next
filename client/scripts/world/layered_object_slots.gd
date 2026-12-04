@@ -136,6 +136,7 @@ static func apply_fallback_sprite(
 	if sp == null:
 		sp = Sprite2D.new()
 		sp.name = "Fallback"
+		sp.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		owner.add_child(sp)
 	sp.texture = fb_tex
 	sp.position = Vector2.ZERO

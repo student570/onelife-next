@@ -6,7 +6,7 @@ import math
 import random
 from collections.abc import Mapping
 
-from onelife_schema import ServerObjectDef, ServerWorldBundle
+from onelife_schema import ServerObjectDef, ServerWorldBundle, TransitionRule
 
 from onelife_server.core.containers import stretch_eta_on_put
 from onelife_server.core.movement import is_tile_blocked, iter_line_steps
@@ -61,7 +61,13 @@ def has_wall_between(
     tiles: Mapping[tuple[int, int], TileSnapshot],
     world_objects: Mapping[int, ServerObjectDef],
 ) -> bool:
-    if max(abs(x1 - x0), abs(y1 - y0)) <= 1:
+    dx = abs(x1 - x0)
+    dy = abs(y1 - y0)
+    if dx == 1 and dy == 1:
+        return is_wall_tile(x1, y0, tiles, world_objects) and is_wall_tile(
+            x0, y1, tiles, world_objects
+        )
+    if max(dx, dy) <= 1:
         return False
     steps = iter_line_steps(x0, y0, x1, y1)
     if not steps or steps[-1] != (x1, y1):
@@ -113,7 +119,7 @@ def find_adjacent_empty_placement(
             cand_dist = max(abs(cand[0] - player.x), abs(cand[1] - player.y))
             if cand_dist > 2:
                 continue
-            if cand_dist > 1 and has_wall_between(
+            if cand_dist >= 1 and has_wall_between(
                 player.x, player.y, cand[0], cand[1], local_tiles, world_objects
             ):
                 continue
@@ -134,6 +140,19 @@ def is_single_or_last_use(obj: ServerObjectDef | None) -> bool:
     if obj.is_use_dummy:
         return obj.use_dummy_index == 0
     return obj.num_uses <= 1
+
+
+def lookup_generic_drop_rule(
+    transition_index: TransitionIndex,
+    obj_id: int,
+    obj: ServerObjectDef | None,
+) -> tuple[TransitionRule | None, bool]:
+    """Lookup `(obj_id, -1)` drop rule, using `last_use=True` only when `new_target > 0`."""
+    if is_single_or_last_use(obj):
+        last_rule = transition_index.by_key.get((obj_id, -1, True, False))
+        if last_rule is not None and last_rule.new_target > 0:
+            return last_rule, True
+    return transition_index.by_key.get((obj_id, -1, False, False)), False
 
 
 def normalize_sub_contents(
@@ -166,8 +185,9 @@ def absorb_overflow_into_container_with_subs(
     if not incoming_overflow or dest_obj_id <= 0:
         return dest_ids, dest_etas, dest_sub_ids, dest_sub_etas, incoming_overflow
     dest_obj = world_objects.get(dest_obj_id)
-    if dest_obj is None or dest_obj.num_slots <= 0:
+    if dest_obj is None or dest_obj.num_slots <= 0 or dest_obj.slots_locked:
         return dest_ids, dest_etas, dest_sub_ids, dest_sub_etas, incoming_overflow
+    dest_base = dest_obj.use_dummy_parent if dest_obj.use_dummy_parent > 0 else dest_obj_id
     out_ids = list(dest_ids)
     out_etas = list(dest_etas[: len(out_ids)])
     while len(out_etas) < len(out_ids):
@@ -181,6 +201,12 @@ def absorb_overflow_into_container_with_subs(
     remaining: list[OverflowDropEntry] = []
     for ov_oid, ov_eta, ov_sub_ids, ov_sub_etas in incoming_overflow:
         c_obj = world_objects.get(ov_oid)
+        item_base = (
+            c_obj.use_dummy_parent if c_obj is not None and c_obj.use_dummy_parent > 0 else ov_oid
+        )
+        if ov_oid == dest_obj_id or (dest_base > 0 and item_base == dest_base):
+            remaining.append((ov_oid, ov_eta, ov_sub_ids, ov_sub_etas))
+            continue
         fits_size = c_obj is None or (
             c_obj.containable and c_obj.contain_size <= dest_obj.slot_size
         )

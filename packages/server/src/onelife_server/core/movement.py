@@ -111,20 +111,20 @@ def is_tile_blocked(
     gate_passable_fn: Callable[[int, int], bool | None] | None = None,
 ) -> bool:
     """Check if `(x, y)` is blocked directly or by neighbor `left/right_blocking_radius`."""
+    gate_ok: bool | None = None
     if gate_passable_fn is not None:
         gate_ok = gate_passable_fn(x, y)
-        if gate_ok is True:
-            return False
         if gate_ok is False:
             return True
-    cur = tiles.get((x, y))
-    if (
-        cur is not None
-        and cur.object_id > 0
-        and (obj := world_objects.get(cur.object_id)) is not None
-        and obj.blocks_walking
-    ):
-        return True
+    if gate_ok is not True:
+        cur = tiles.get((x, y))
+        if (
+            cur is not None
+            and cur.object_id > 0
+            and (obj := world_objects.get(cur.object_id)) is not None
+            and obj.blocks_walking
+        ):
+            return True
     for r in range(1, max(0, max_wide_radius) + 1):
         left_tile = tiles.get((x - r, y))
         if (

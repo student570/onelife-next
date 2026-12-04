@@ -5,7 +5,10 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import ServerObjectDef, TileAction
 
-from onelife_server.core.containers import transform_container_contents_with_subs
+from onelife_server.core.containers import (
+    compute_effective_speed_mult,
+    transform_container_contents_with_subs,
+)
 from onelife_server.core.movement import is_tile_blocked
 from onelife_server.core.step_helpers import (
     auto_decay_eta,
@@ -62,7 +65,7 @@ def find_guarded_adjacent_empty_placement(
             cand_dist = max(abs(cand[0] - player.x), abs(cand[1] - player.y))
             if cand_dist > 2:
                 continue
-            if cand_dist > 1 and has_wall_between(
+            if cand_dist >= 1 and has_wall_between(
                 player.x, player.y, cand[0], cand[1], ctx.local_tiles, ctx.world_objects
             ):
                 continue
@@ -116,9 +119,31 @@ def _place_pvp_projectile_drop(
         if deny_hint is None:
             drop_coord = coord
     if drop_coord is None:
-        drop_coord, _ = find_guarded_adjacent_empty_placement(
-            ctx, target_x, target_y, p, drop_obj, False
-        )
+        for dy in (0, 1, -1):
+            for dx in (0, 1, -1):
+                if dx == 0 and dy == 0:
+                    continue
+                cand = (target_x + dx, target_y + dy)
+                cand_tile = ctx.local_tiles.get(cand, TileSnapshot(object_id=0))
+                if (
+                    cand_tile.object_id != 0
+                    or is_tile_blocked(cand[0], cand[1], ctx.local_tiles, ctx.world_objects)
+                    or would_trap_player(cand[0], cand[1], drop_obj, ctx.local_players)
+                    or has_wall_between(
+                        target_x, target_y, cand[0], cand[1], ctx.local_tiles, ctx.world_objects
+                    )
+                ):
+                    continue
+                if ctx.property_guard is not None:
+                    deny_hint = ctx.property_guard.check_tile_action(
+                        p.entity_id, "drop", cand[0], cand[1], ctx.local_tiles
+                    )
+                    if deny_hint is not None:
+                        continue
+                drop_coord = cand
+                break
+            if drop_coord is not None:
+                break
     if drop_coord is None:
         return
     drop_tile = ctx.local_tiles.get(drop_coord, TileSnapshot(object_id=0))
@@ -228,6 +253,9 @@ def try_pvp_attack(
     )
     new_actor_stretch = 1.0 if new_actor != p.held_object_id else p.held_decay_time_stretch
     new_held_meta = p.held_metadata_id if new_actor > 0 else 0
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=new_actor
+    )
     ctx.local_players[p.entity_id] = msgspec.structs.replace(
         p,
         held_object_id=new_actor,
@@ -238,6 +266,7 @@ def try_pvp_attack(
         held_metadata_id=new_held_meta,
         held_contained_sub_ids=norm_h_sub_ids,
         held_contained_sub_etas_ms=norm_h_sub_etas,
+        speed_mult=new_speed,
     )
     if new_actor != p.held_object_id or kept_h_ids != p.held_contained_ids or bool(h_ov_pvp):
         ctx.held_changes.append(

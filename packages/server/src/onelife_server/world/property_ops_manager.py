@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable, Mapping
+from typing import Protocol
 
 from onelife_schema import RoleLevel, ServerObjectDef
 
 from onelife_server.persistence.sqlite_writer import PropertyClaimRow
-from onelife_server.world.chunk_grid import ChunkGrid
+from onelife_server.world.chunk_grid import ChunkGrid, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.property_ops_chat import TickPropertyGuard
 from onelife_server.world.property_ops_lifecycle import (
@@ -32,6 +33,21 @@ from onelife_server.world.property_ops_models import (
     player_display_name,
     resolve_player_account_id,
 )
+
+
+class PropertyTileOverlay(Protocol):
+    """Minimal read-only tile lookup overlay for same-tick local_tiles views."""
+
+    def get_loaded_object_id(self, x: int, y: int) -> int | None: ...
+
+
+def _read_loaded_object_id(grid: ChunkGrid | PropertyTileOverlay, x: int, y: int) -> int | None:
+    if isinstance(grid, ChunkGrid):
+        cc, _ = world_to_chunk(x, y)
+        if not grid.has_chunk(cc):
+            return None
+        return grid.get_tile(x, y).object_id
+    return grid.get_loaded_object_id(x, y)
 
 
 class PropertyManager:
@@ -87,7 +103,7 @@ class PropertyManager:
         y: int,
         *,
         now_ms: int = 0,
-        grid: ChunkGrid | None = None,
+        grid: ChunkGrid | PropertyTileOverlay | None = None,
         world_objects: Mapping[int, ServerObjectDef] | None = None,
     ) -> PropertyRecord | None:
         """Return active, non-expired, non-degraded PropertyRecord at `(x, y)` or None."""
@@ -97,7 +113,9 @@ class PropertyManager:
         if now_ms > 0 and rec.is_expired(now_ms):
             return None
         if grid is not None:
-            oid = grid.get_tile(x, y).object_id
+            oid = _read_loaded_object_id(grid, x, y)
+            if oid is None:
+                return rec
             obj = world_objects.get(oid) if world_objects is not None else None
             if not is_active_property_object(oid, obj):
                 return None
@@ -110,6 +128,7 @@ class PropertyManager:
         owner: PlayerEntity,
         *,
         object_id: int,
+        old_oid: int | None = None,
         world_objects: Mapping[int, ServerObjectDef] | None = None,
         now_ms: int = 0,
         expires_ms: int | None = None,
@@ -131,12 +150,15 @@ class PropertyManager:
             if is_renewed_property_object(object_id, obj):
                 existing.expires_ms = resolved_expires
             elif is_temporary_property_object(object_id, obj):
-                if existing.expires_ms <= 0:
-                    existing.expires_ms = resolved_expires
+                shaky_exp = now_ms + DEFAULT_SHAKY_TTL_MS
+                if existing.expires_ms <= 0 or existing.expires_ms > shaky_exp:
+                    existing.expires_ms = shaky_exp
             elif expires_ms is not None:
                 existing.expires_ms = resolved_expires
-            else:
-                existing.expires_ms = 0
+            elif old_oid is not None:
+                old_obj = world_objects.get(old_oid) if world_objects is not None else None
+                if is_temporary_property_object(old_oid, old_obj):
+                    existing.expires_ms = 0
             self.invalidate_cache()
             self._persist_upsert(existing)
             return existing
@@ -189,7 +211,13 @@ class PropertyManager:
         if is_active_property_object(new_oid, new_obj):
             if actor is not None:
                 self.claim_tile(
-                    x, y, actor, object_id=new_oid, world_objects=world_objects, now_ms=now_ms
+                    x,
+                    y,
+                    actor,
+                    object_id=new_oid,
+                    old_oid=old_oid,
+                    world_objects=world_objects,
+                    now_ms=now_ms,
                 )
             elif (x, y) in self._claims:
                 self.invalidate_cache()
@@ -223,8 +251,9 @@ class PropertyManager:
                     self.invalidate_cache()
             return
         if rec is not None and is_temporary_property_object(new_oid, new_obj):
-            if rec.expires_ms <= 0:
-                rec.expires_ms = now_ms + DEFAULT_SHAKY_TTL_MS
+            shaky_exp = now_ms + DEFAULT_SHAKY_TTL_MS
+            if rec.expires_ms <= 0 or rec.expires_ms > shaky_exp:
+                rec.expires_ms = shaky_exp
                 self._persist_upsert(rec)
             self.invalidate_cache()
 
@@ -267,10 +296,11 @@ class PropertyManager:
         self,
         x: int,
         y: int,
-        grid: ChunkGrid,
+        grid: ChunkGrid | PropertyTileOverlay,
         world_objects: Mapping[int, ServerObjectDef],
         *,
         now_ms: int = 0,
+        use_cache: bool = True,
     ) -> PropertyRecord | None:
         """Bounded BFS checking if `(x, y)` lies inside one owner's closed property ring."""
         if not self._claims:
@@ -279,20 +309,21 @@ class PropertyManager:
         if self.get_active_record(x, y, now_ms=now_ms, grid=grid, world_objects=world_objects):
             return None
 
-        cached = self._enclosure_cache.get((x, y))
-        if cached is not None:
-            c_gen, c_ms, rep_coord = cached
-            ttl_ok = now_ms <= 0 or c_ms <= 0 or (0 <= (now_ms - c_ms) < ENCLOSURE_CACHE_TTL_MS)
-            if c_gen == self._cache_generation and ttl_ok:
-                if rep_coord is None:
-                    return None
-                return self.get_active_record(
-                    rep_coord[0],
-                    rep_coord[1],
-                    now_ms=now_ms,
-                    grid=grid,
-                    world_objects=world_objects,
-                )
+        if use_cache:
+            cached = self._enclosure_cache.get((x, y))
+            if cached is not None:
+                c_gen, c_ms, rep_coord = cached
+                ttl_ok = now_ms <= 0 or c_ms <= 0 or (0 <= (now_ms - c_ms) < ENCLOSURE_CACHE_TTL_MS)
+                if c_gen == self._cache_generation and ttl_ok:
+                    if rep_coord is None:
+                        return None
+                    return self.get_active_record(
+                        rep_coord[0],
+                        rep_coord[1],
+                        now_ms=now_ms,
+                        grid=grid,
+                        world_objects=world_objects,
+                    )
 
         min_x, max_x = x - MAX_ENCLOSURE_RADIUS, x + MAX_ENCLOSURE_RADIUS
         min_y, max_y = y - MAX_ENCLOSURE_RADIUS, y + MAX_ENCLOSURE_RADIUS
@@ -301,6 +332,7 @@ class PropertyManager:
         enclosing_owner_key: str | None = None
         rep_boundary: tuple[int, int] | None = None
         escaped = False
+        saw_unloaded_chunk = _read_loaded_object_id(grid, x, y) is None
 
         while queue:
             cx, cy = queue.popleft()
@@ -311,6 +343,8 @@ class PropertyManager:
                     break
                 if (nx, ny) in visited:
                     continue
+                if _read_loaded_object_id(grid, nx, ny) is None:
+                    saw_unloaded_chunk = True
                 brec = self.get_active_record(
                     nx, ny, now_ms=now_ms, grid=grid, world_objects=world_objects
                 )
@@ -331,15 +365,17 @@ class PropertyManager:
             if escaped:
                 break
 
-        if len(self._enclosure_cache) >= MAX_ENCLOSURE_CACHE_ENTRIES:
+        if use_cache and len(self._enclosure_cache) >= MAX_ENCLOSURE_CACHE_ENTRIES:
             self._enclosure_cache.clear()
 
         if escaped or rep_boundary is None:
-            self._enclosure_cache[(x, y)] = (self._cache_generation, now_ms, None)
+            if use_cache and not saw_unloaded_chunk:
+                self._enclosure_cache[(x, y)] = (self._cache_generation, now_ms, None)
             return None
 
-        for vx, vy in visited:
-            self._enclosure_cache[(vx, vy)] = (self._cache_generation, now_ms, rep_boundary)
+        if use_cache and not saw_unloaded_chunk:
+            for vx, vy in visited:
+                self._enclosure_cache[(vx, vy)] = (self._cache_generation, now_ms, rep_boundary)
         return self._claims.get(rep_boundary)
 
     def get_effective_protection(

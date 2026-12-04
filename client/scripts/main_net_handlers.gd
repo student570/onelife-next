@@ -97,10 +97,13 @@ static func on_login_requested(main: OneLifeMain, url: String, identifier: Strin
 		return
 	if main.has_meta("_pending_catalog_login"):
 		main.remove_meta("_pending_catalog_login")
+	if MainBootstrap.is_local_catalog_missing(main):
+		MainBootstrap.handle_missing_catalog_on_login(main)
+		return
 	if is_instance_valid(main.hud):
 		main.hud.set_status("正在连接 " + url + " ...")
 		main.hud.set_net_status("connecting")
-	var dv: int = main.asset_loader.data_version if (main.asset_loader != null and main.asset_loader.loaded and main.asset_loader.data_version > 0) else GeneratedProtocol.DEFAULT_DATA_VERSION
+	var dv: int = main.asset_loader.data_version if main.asset_loader.data_version > 0 else GeneratedProtocol.DEFAULT_DATA_VERSION
 	if is_instance_valid(main.ws_client):
 		var err: int = main.ws_client.connect_to_server(url, identifier, key, dv)
 		if err != OK and is_instance_valid(main.hud):
@@ -133,9 +136,12 @@ static func on_auth_received(main: OneLifeMain, msg: Dictionary) -> void:
 			main._reconnect_attempting = false
 			main.hud.reconnect_modal.set_reconnecting(false)
 		if err_code == "version_mismatch" or err_code == "client_outdated":
-			main.hud.show_outdated_fallback(auth_err)
-			if is_instance_valid(main.update_manager):
-				main.update_manager.check_for_updates(true)
+			if MainBootstrap.is_local_catalog_missing(main):
+				MainBootstrap.handle_missing_catalog_on_login(main)
+			else:
+				main.hud.show_outdated_fallback(auth_err)
+				if is_instance_valid(main.update_manager):
+					main.update_manager.check_for_updates(true)
 
 
 static func on_welcome_received(main: OneLifeMain, msg: Dictionary) -> void:
@@ -143,7 +149,7 @@ static func on_welcome_received(main: OneLifeMain, msg: Dictionary) -> void:
 	var should_reset_hud: bool = main._session_needs_hud_reset or (main._last_welcome_entity_id > 0 and eid != main._last_welcome_entity_id)
 	main._session_needs_hud_reset = false
 	main._last_welcome_entity_id = eid
-	main._is_admin = str(msg.get("role", "player")) == "admin"
+	main._is_admin = str(msg.get("role", "player")).strip_edges().to_lower() == "admin"
 	main._was_in_game = true
 	main._manual_disconnect = false
 	main._rejoining_from_death = false
@@ -179,7 +185,7 @@ static func _is_same_non_pos_state(cur_ed: Dictionary, prev_ed: Dictionary) -> b
 		and bool(cur_ed.get("bleeding", false)) == bool(prev_ed.get("bleeding", false))
 		and bool(cur_ed.get("fever", false)) == bool(prev_ed.get("fever", false))
 		and bool(cur_ed.get("cursed", false)) == bool(prev_ed.get("cursed", false))
-		and float(cur_ed.get("age", 0.0)) == float(prev_ed.get("age", 0.0))
+		and int(floor(float(cur_ed.get("age", 0.0)))) == int(floor(float(prev_ed.get("age", 0.0))))
 		and str(cur_ed.get("emote", "")) == str(prev_ed.get("emote", ""))
 		and str(cur_ed.get("name", "")) == str(prev_ed.get("name", ""))
 		and cur_ed.get("clothing_ids", []) == prev_ed.get("clothing_ids", [])
@@ -242,6 +248,7 @@ static func on_entity_delta(main: OneLifeMain, msg: Dictionary) -> void:
 
 static func on_death_received(main: OneLifeMain, msg: Dictionary) -> void:
 	main._reset_movement_prediction()
+	MainInputController.clear_hover_state(main)
 	main._vog_active = false
 	if is_instance_valid(main.world_view):
 		main.world_view.set_vog_state({"enabled": false})

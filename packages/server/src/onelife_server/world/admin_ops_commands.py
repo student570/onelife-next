@@ -151,15 +151,35 @@ def handle_spawn_or_give(
     per_session: dict[int, list[bytes]],
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None,
+    entities: EntityTable | None = None,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> bool:
     if len(args) < 1:
-        send_admin_reply(actor, False, f"Usage: {cmd} <object_id>", per_session)
+        usage = (
+            "Usage: /give [player] <object_id>" if cmd == "/give" else f"Usage: {cmd} <object_id>"
+        )
+        send_admin_reply(actor, False, usage, per_session)
         return False
-    try:
-        oid = int(args[0])
-    except ValueError:
-        send_admin_reply(actor, False, f"Invalid object_id for {cmd}", per_session)
-        return False
+    target = actor
+    if cmd == "/give" and len(args) >= 2:
+        oid_token = args[-1]
+        target_query = " ".join(args[:-1])
+        try:
+            oid = int(oid_token)
+        except ValueError:
+            send_admin_reply(actor, False, f"Invalid object_id for {cmd}", per_session)
+            return False
+        found = find_player(entities, target_query) if entities is not None else None
+        if found is None:
+            send_admin_reply(actor, False, "Target not found", per_session)
+            return False
+        target = found
+    else:
+        try:
+            oid = int(args[0])
+        except ValueError:
+            send_admin_reply(actor, False, f"Invalid object_id for {cmd}", per_session)
+            return False
     spawn_obj = world_bundle.objects.get(oid)
     if spawn_obj is None:
         send_admin_reply(actor, False, f"Unknown object_id: {oid}", per_session)
@@ -177,24 +197,31 @@ def handle_spawn_or_give(
             per_session,
         )
         return False
-    if cmd == "/give" and actor.held_object_id == 0 and actor.held_player_id == 0:
-        actor.held_object_id = oid
-        actor.held_contained_ids = ()
-        actor.held_contained_etas_ms = ()
-        actor.held_contained_sub_ids = ()
-        actor.held_contained_sub_etas_ms = ()
-        actor.held_decay_eta_ms = compute_auto_decay_eta_ms(world_bundle, oid, now_ms)
-        actor.held_decay_time_stretch = 1.0
-        actor.held_metadata_id = 0
-        actor.speed_mult = compute_effective_speed_mult(
-            world_bundle.objects,
-            actor.clothing_slots,
-            actor.mounted_object_id,
-            actor.held_object_id,
+    if cmd == "/give" and target.held_object_id == 0 and target.held_player_id == 0:
+        target.held_object_id = oid
+        target.held_contained_ids = ()
+        target.held_contained_etas_ms = ()
+        target.held_contained_sub_ids = ()
+        target.held_contained_sub_etas_ms = ()
+        target.held_decay_eta_ms = compute_auto_decay_eta_ms(
+            world_bundle, oid, now_ms, epoch_seconds=epoch_seconds
         )
-        send_admin_reply(actor, True, f"Gave {oid} into hand", per_session)
+        target.held_decay_time_stretch = 1.0
+        target.held_metadata_id = 0
+        target.speed_mult = compute_effective_speed_mult(
+            world_bundle.objects,
+            target.clothing_slots,
+            target.mounted_object_id,
+            target.held_object_id,
+        )
+        if target.entity_id == actor.entity_id:
+            send_admin_reply(actor, True, f"Gave {oid} into hand", per_session)
+        else:
+            tname = target.character_name or target.identifier
+            send_admin_reply(actor, True, f"Gave {oid} into {tname}'s hand", per_session)
         return True
-    tx, ty = actor.x + 1, actor.y
+    origin = target
+    tx, ty = origin.x + 1, origin.y
     cc, _ = world_to_chunk(tx, ty)
     if ensure_chunk_fn is not None:
         ensure_chunk_fn(cc)
@@ -209,7 +236,9 @@ def handle_spawn_or_give(
             )
             return False
         timing_wheel.cancel_tile(tx, ty, slot_index=FLOOR_DECAY_SLOT_INDEX)
-        floor_eta = compute_auto_decay_eta_ms(world_bundle, oid, now_ms)
+        floor_eta = compute_auto_decay_eta_ms(
+            world_bundle, oid, now_ms, epoch_seconds=epoch_seconds
+        )
         if floor_eta > 0:
             timing_wheel.schedule_tile(tx, ty, oid, floor_eta, slot_index=FLOOR_DECAY_SLOT_INDEX)
         updated_tile = msgspec.structs.replace(
@@ -233,7 +262,7 @@ def handle_spawn_or_give(
         return False
     if grid.get_tile(tx, ty).object_id > 0:
         alt = find_nearest_empty_tile(
-            grid, actor.x, actor.y, max_radius=2, ensure_chunk_fn=ensure_chunk_fn
+            grid, origin.x, origin.y, max_radius=2, ensure_chunk_fn=ensure_chunk_fn
         )
         if alt is None:
             send_admin_reply(
@@ -245,9 +274,25 @@ def handle_spawn_or_give(
             return False
         tx, ty = alt
         cc, _ = world_to_chunk(tx, ty)
+    existing_before = grid.get_tile(tx, ty)
     timing_wheel.cancel_all_slots(tx, ty)
     schedule_tile_fn(tx, ty, oid, now_ms)
     tile = grid.get_tile(tx, ty)
+    if existing_before.floor_id > 0 and existing_before.floor_decay_eta_ms > 0:
+        if tile.floor_id == 0 or tile.floor_decay_eta_ms != existing_before.floor_decay_eta_ms:
+            tile = msgspec.structs.replace(
+                tile,
+                floor_id=existing_before.floor_id,
+                floor_decay_eta_ms=existing_before.floor_decay_eta_ms,
+            )
+            grid.set_tile(tx, ty, tile)
+        timing_wheel.schedule_tile(
+            tx,
+            ty,
+            existing_before.floor_id,
+            existing_before.floor_decay_eta_ms,
+            slot_index=FLOOR_DECAY_SLOT_INDEX,
+        )
     changed_tiles_by_chunk.setdefault(cc, []).append(
         TileDelta(
             x=tx,
@@ -256,6 +301,7 @@ def handle_spawn_or_give(
             contained_ids=tile.contained_ids,
             metadata_id=tile.metadata_id,
             floor_id=tile.floor_id,
+            contained_sub_ids=tile.contained_sub_ids,
         )
     )
     send_admin_reply(actor, True, f"Spawned {oid} at ({tx}, {ty})", per_session)

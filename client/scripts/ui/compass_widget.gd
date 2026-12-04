@@ -150,6 +150,7 @@ func _init() -> void:
 	mtitle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mhdr.add_child(mtitle)
 	var mclose: Button = UiTheme.make_button("X")
+	mclose.focus_mode = Control.FOCUS_NONE
 	_ce = mclose.pressed.connect(close_minimap)
 	mhdr.add_child(mclose)
 

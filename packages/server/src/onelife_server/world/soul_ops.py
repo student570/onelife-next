@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 import msgspec
-from onelife_schema import ChatEvent, SoulAwaken
+from onelife_schema import ChatEvent, RoleLevel, SoulAwaken
 
 from onelife_server.core.social import can_reveal_soul, can_self_name
 from onelife_server.world.entities import EntityTable, PlayerEntity
@@ -16,6 +16,11 @@ _YOU_ARE_RE = re.compile(r"^YOU\s+ARE(?:\s+(.*))?$")
 RESERVED_NAMES: frozenset[str] = frozenset(
     {"SYSTEM", "ADMIN", "MODERATOR", "MOD", "SERVER", "UNNAMED", "GM", "OWNER", "ROOT"}
 )
+_NAME_TOKEN_RE = re.compile(r"[A-Z]+")
+
+
+def _contains_reserved_name(name: str) -> bool:
+    return any(tok in RESERVED_NAMES for tok in _NAME_TOKEN_RE.findall(name.upper()))
 
 
 class LifeHistoryRecord(msgspec.Struct, frozen=True):
@@ -62,7 +67,12 @@ def check_soul_awakening(
     newly: list[tuple[PlayerEntity, bytes]] = []
     all_ents = entities.all_entities()
     for ent in all_ents:
-        if not ent.soul_awakened and ent.soul_id is not None and can_reveal_soul(ent.age):
+        if (
+            not ent.soul_awakened
+            and ent.session_id > 0
+            and ent.soul_id is not None
+            and can_reveal_soul(ent.age)
+        ):
             ent.soul_awakened = True
             awakened_any = True
             raw = msgspec.msgpack.encode(SoulAwaken(entity_id=ent.entity_id, soul_id=ent.soul_id))
@@ -75,7 +85,7 @@ def check_soul_awakening(
                 continue
             if (
                 observer.entity_id == ent.entity_id
-                or observer.vog_enabled
+                or (observer.vog_enabled and observer.role == RoleLevel.ADMIN)
                 or ent.entity_id in observer.visible_entity_ids
             ):
                 _enqueue_pkt(per_session, observer.session_id, raw)
@@ -139,7 +149,7 @@ def try_self_name(
         )
         _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
         return False
-    if new_name.upper() in RESERVED_NAMES:
+    if _contains_reserved_name(new_name):
         res_warn = ChatEvent(
             speaker_entity_id=0,
             speaker_name="SYSTEM",
@@ -211,7 +221,7 @@ def handle_say_or_self_name(
             )
             _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(hint))
             return False
-        if given_name.upper() in RESERVED_NAMES:
+        if _contains_reserved_name(given_name):
             res_warn = ChatEvent(
                 speaker_entity_id=0,
                 speaker_name="SYSTEM",
@@ -243,7 +253,7 @@ def handle_say_or_self_name(
             continue
         if (
             listener.entity_id == speaker.entity_id
-            or listener.vog_enabled
+            or (listener.vog_enabled and listener.role == RoleLevel.ADMIN)
             or max(abs(listener.x - speaker.x), abs(listener.y - speaker.y)) <= CHAT_HEARING_RADIUS
         ):
             _enqueue_pkt(per_session, listener.session_id, raw)
@@ -257,7 +267,7 @@ def encode_life_history(ent: PlayerEntity, cause: str, ts_ms: int) -> bytes:
         soul_id=ent.soul_id,
         character_name=ent.character_name.upper()[:32],
         is_eve=ent.is_eve,
-        age_years=round(ent.age),
+        age_years=int(ent.age),
         cause=cause,
         death_x=ent.x,
         death_y=ent.y,

@@ -15,7 +15,7 @@ from onelife_schema.assets import I18nBundle
 
 from onelife_asset_compiler.expanders.object_expander import expand_objects
 from onelife_asset_compiler.expanders.transition_expander import expand_transitions
-from onelife_asset_compiler.packers.atlas_packer import pack_texture_atlases
+from onelife_asset_compiler.packers.atlas_packer import PADDING, pack_texture_atlases
 from onelife_asset_compiler.packers.audio_transcoder import (
     inventory_sound_ids,
     transcode_audio_assets,
@@ -130,10 +130,7 @@ def _print_truncated(prefix: str, items: list[str] | tuple[str, ...], limit: int
     total = len(items)
     if total > limit:
         omitted = total - limit
-        print(
-            f"[{prefix}] ... ({omitted} more omitted, {total} total)",
-            file=sys.stderr,
-        )
+        print(f"[{prefix}] ... ({omitted} more omitted, {total} total)", file=sys.stderr)
 
 
 def _atomic_swap_dir(staging_dir: Path, out_dir: Path) -> None:
@@ -159,6 +156,46 @@ def _atomic_swap_dir(staging_dir: Path, out_dir: Path) -> None:
             backup_dir.unlink(missing_ok=True)
 
 
+def _validate_provenance_file(
+    provenance_path: Path, data_version: int, source_commit: str
+) -> str | None:
+    if not provenance_path.is_file():
+        return f"Provenance file not found: {provenance_path}"
+    try:
+        prov_data: Any = json.loads(provenance_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError, UnicodeDecodeError) as exc:
+        return f"Failed to parse provenance file {provenance_path}: {exc}"
+    if not isinstance(prov_data, dict):
+        return f"Provenance file {provenance_path} must be a JSON object"
+    prov_obj = cast(dict[str, Any], prov_data)
+    prov_ver = prov_obj.get("data_version_number")
+    if prov_ver is not None:
+        if isinstance(prov_ver, bool) or not isinstance(prov_ver, int):
+            return f"Provenance data_version_number={prov_ver!r} must be an integer"
+        if prov_ver != data_version:
+            return f"Provenance data_version_number={prov_ver} != version {data_version}"
+    legacy_repos = prov_obj.get("legacy_repositories")
+    if legacy_repos is not None:
+        if not isinstance(legacy_repos, dict):
+            return "Provenance legacy_repositories must be a JSON object"
+        data7_meta = cast(dict[str, Any], legacy_repos).get("OneLifeData7")
+        if data7_meta is not None:
+            if not isinstance(data7_meta, dict):
+                return "Provenance legacy_repositories.OneLifeData7 must be a JSON object"
+            prov_commit = cast(dict[str, Any], data7_meta).get("commit")
+            if prov_commit is not None:
+                if not isinstance(prov_commit, str) or not prov_commit.strip():
+                    return (
+                        f"Provenance OneLifeData7 commit={prov_commit!r} must be a non-empty string"
+                    )
+                if source_commit != "unknown" and prov_commit.strip() != source_commit:
+                    return (
+                        f"Provenance OneLifeData7 commit={prov_commit.strip()} "
+                        f"!= data_dir commit {source_commit}"
+                    )
+    return None
+
+
 def compile_assets(
     *,
     data_dir: Path,
@@ -172,6 +209,13 @@ def compile_assets(
     audio_encoder: str = "auto",
     no_allowlist: bool = False,
     allow_missing_i18n: bool = False,
+    art_overlay_dir: Path | None = None,
+    sprites_hd_dir: Path | None = None,
+    atlas_size: int | None = None,
+    atlas_padding: int = PADDING,
+    optimize_png: bool = False,
+    ignore_allowlist_metadata: bool = False,
+    require_full_redraw_manifest: bool = False,
 ) -> int:
     try:
         if no_allowlist:
@@ -191,74 +235,15 @@ def compile_assets(
         return 2
 
     source_commit = _read_git_commit(data_dir)
-
     if provenance_path is not None:
-        if not provenance_path.is_file():
-            print(f"[FATAL] Provenance file not found: {provenance_path}", file=sys.stderr)
+        prov_err = _validate_provenance_file(provenance_path, data_version, source_commit)
+        if prov_err is not None:
+            print(f"[FATAL] {prov_err}", file=sys.stderr)
             return 2
-        try:
-            prov_data: Any = json.loads(provenance_path.read_text(encoding="utf-8"))
-        except (ValueError, OSError, UnicodeDecodeError) as exc:
-            print(
-                f"[FATAL] Failed to parse provenance file {provenance_path}: {exc}",
-                file=sys.stderr,
-            )
-            return 2
-        if not isinstance(prov_data, dict):
-            print(
-                f"[FATAL] Provenance file {provenance_path} must be a JSON object",
-                file=sys.stderr,
-            )
-            return 2
-        prov_obj = cast(dict[str, Any], prov_data)
-        prov_ver = prov_obj.get("data_version_number")
-        if prov_ver is not None:
-            if isinstance(prov_ver, bool) or not isinstance(prov_ver, int):
-                print(
-                    f"[FATAL] Provenance data_version_number={prov_ver!r} must be an integer",
-                    file=sys.stderr,
-                )
-                return 2
-            if prov_ver != data_version:
-                print(
-                    f"[FATAL] Provenance data_version_number={prov_ver} != version {data_version}",
-                    file=sys.stderr,
-                )
-                return 2
-        legacy_repos = prov_obj.get("legacy_repositories")
-        if legacy_repos is not None:
-            if not isinstance(legacy_repos, dict):
-                print(
-                    "[FATAL] Provenance legacy_repositories must be a JSON object",
-                    file=sys.stderr,
-                )
-                return 2
-            data7_meta = cast(dict[str, Any], legacy_repos).get("OneLifeData7")
-            if data7_meta is not None:
-                if not isinstance(data7_meta, dict):
-                    print(
-                        "[FATAL] Provenance legacy_repositories.OneLifeData7 must be a JSON object",
-                        file=sys.stderr,
-                    )
-                    return 2
-                prov_commit = cast(dict[str, Any], data7_meta).get("commit")
-                if prov_commit is not None:
-                    if not isinstance(prov_commit, str) or not prov_commit.strip():
-                        print(
-                            f"[FATAL] Provenance OneLifeData7 commit={prov_commit!r} "
-                            "must be a non-empty string",
-                            file=sys.stderr,
-                        )
-                        return 2
-                    if source_commit != "unknown" and prov_commit.strip() != source_commit:
-                        print(
-                            f"[FATAL] Provenance OneLifeData7 commit={prov_commit.strip()} "
-                            f"!= data_dir commit {source_commit}",
-                            file=sys.stderr,
-                        )
-                        return 2
 
-    sprites, spr_err = load_all_sprites(data_dir)
+    sprites, spr_err = load_all_sprites(
+        data_dir, art_overlay_dir=art_overlay_dir, sprites_hd_dir=sprites_hd_dir
+    )
     obj_result = load_all_objects(data_dir)
     authored_objs, ground_heat, obj_err = obj_result
     categories, rev_cats, cat_err = load_all_categories(data_dir)
@@ -304,6 +289,10 @@ def compile_assets(
         data_version=data_version,
         source_commit=source_commit,
         allow_missing_i18n=allow_missing_i18n,
+        art_overlay_dir=art_overlay_dir,
+        sprites_hd_dir=sprites_hd_dir,
+        ignore_allowlist_metadata=ignore_allowlist_metadata,
+        require_full_redraw_manifest=require_full_redraw_manifest,
     )
 
     if report.fatal_errors:
@@ -346,6 +335,7 @@ def compile_assets(
             staging_dir,
             skip_transcode=skip_media,
             audio_encoder=audio_encoder,
+            art_overlay_dir=art_overlay_dir,
         )
         if skip_media:
             atlas_entries = {}
@@ -353,7 +343,15 @@ def compile_assets(
             ground_textures: dict[str, str] = {}
         else:
             atlas_entries, atlas_pages, ground_textures = pack_texture_atlases(
-                data_dir, sprites, staging_dir, ui_dir=ui_dir
+                data_dir,
+                sprites,
+                staging_dir,
+                ui_dir=ui_dir,
+                art_overlay_dir=art_overlay_dir,
+                sprites_hd_dir=sprites_hd_dir,
+                atlas_size=atlas_size,
+                padding=atlas_padding,
+                optimize_png=optimize_png,
             )
 
         manifest = write_compiled_bundle(
@@ -418,7 +416,8 @@ def compile_assets(
         f"{manifest.counts['expanded_transitions']} trans, "
         f"{manifest.counts['atlas_pages']} atlases, "
         f"{manifest.counts['ground_textures']} ground PNGs, "
-        f"{manifest.counts['sounds']} sounds, {manifest.quirks_applied} allowlisted quirks."
+        f"{manifest.counts['sounds']} sounds, {manifest.counts['music']} music, "
+        f"{manifest.quirks_applied} allowlisted quirks."
     )
     return 0
 
@@ -426,11 +425,15 @@ def compile_assets(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OneLifeData7 offline asset compiler")
     parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument("--art-overlay-dir", type=Path, default=None)
+    parser.add_argument("--sprites-hd-dir", type=Path, default=None)
     parser.add_argument("--lang-dir", type=Path, default=None)
     parser.add_argument("--ui-dir", type=Path, default=None)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--allowlist", type=Path, default=None)
     parser.add_argument("--no-allowlist", action="store_true")
+    parser.add_argument("--ignore-allowlist-metadata", action="store_true")
+    parser.add_argument("--require-full-redraw-manifest", action="store_true")
     parser.add_argument("--allow-missing-i18n", action="store_true")
     parser.add_argument("--provenance", type=Path, default=None)
     parser.add_argument(
@@ -438,6 +441,9 @@ def main(argv: list[str] | None = None) -> int:
         choices=("auto", "oggenc", "ffmpeg", "wav"),
         default="auto",
     )
+    parser.add_argument("--atlas-size", type=int, default=None)
+    parser.add_argument("--atlas-padding", type=int, default=PADDING)
+    parser.add_argument("--optimize-png", action="store_true")
     parser.add_argument("--strict", action="store_true")
     parser.add_argument("--skip-media", action="store_true")
     args = parser.parse_args(argv)
@@ -455,6 +461,13 @@ def main(argv: list[str] | None = None) -> int:
         audio_encoder=args.audio_encoder,
         no_allowlist=args.no_allowlist,
         allow_missing_i18n=args.allow_missing_i18n,
+        art_overlay_dir=args.art_overlay_dir,
+        sprites_hd_dir=args.sprites_hd_dir,
+        atlas_size=args.atlas_size,
+        atlas_padding=args.atlas_padding,
+        optimize_png=args.optimize_png,
+        ignore_allowlist_metadata=args.ignore_allowlist_metadata,
+        require_full_redraw_manifest=args.require_full_redraw_manifest,
     )
 
 

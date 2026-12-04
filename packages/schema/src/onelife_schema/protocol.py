@@ -217,6 +217,7 @@ class SocialInviteEvent(msgspec.Struct, tag_field="t", tag="social_invite", froz
 class SocialUpdate(msgspec.Struct, tag_field="t", tag="social_update", frozen=True):
     bonds: tuple[SocialBondInfo, ...]
     status_message: str = ""
+    clear_invite: bool = False
 
 
 class ChatEvent(msgspec.Struct, tag_field="t", tag="chat_event", frozen=True):

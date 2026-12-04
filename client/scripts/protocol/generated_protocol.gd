@@ -6,7 +6,7 @@ extends RefCounted
 
 const ASSET_SCHEMA_VERSION: int = 1
 const PROTOCOL_VERSION: int = 442
-const DEFAULT_DATA_VERSION: int = 441
+const DEFAULT_DATA_VERSION: int = 437
 const TAG_FIELD: String = "t"
 
 # Client message validation bounds
@@ -110,7 +110,7 @@ const SERVER_TAGS: Dictionary = {
 	"stats_update": ["age", "food", "max_food", "temperature", "yum_bonus", "last_ate_id", "craving_id", "home_x", "home_y", "has_home", "bleeding", "dying", "fever"],
 	"soul_awaken": ["entity_id", "soul_id"],
 	"social_invite": ["from_entity_id", "from_label", "bond_type", "expires_in_sec"],
-	"social_update": ["bonds", "status_message"],
+	"social_update": ["bonds", "status_message", "clear_invite"],
 	"chat_event": ["speaker_entity_id", "speaker_name", "text", "is_system", "is_curse"],
 	"admin_resp": ["ok", "text"],
 	"vog_state": ["enabled", "center_x", "center_y"],

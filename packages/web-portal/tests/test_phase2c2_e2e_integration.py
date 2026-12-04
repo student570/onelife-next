@@ -85,7 +85,7 @@ def _write_bundle(tmp_path: Path) -> Path:
     )
     bundle = ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
-        data_version=441,
+        data_version=437,
         source_commit="e2e-2c2",
         objects={33: stone},
         categories={},

@@ -238,6 +238,7 @@ func _upload_chunk_halo_texture(chunk_key: Vector2i, loader: AssetBundleLoader) 
 	var sp: Sprite2D = _ensure_chunk_sprite(chunk_key)
 	if _shader_ready and _shader != null and _ground_textures.size() == BIOME_COUNT:
 		sp.texture = idx_tex
+		sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		sp.region_enabled = false
 		var halo_scale: float = TILE_SIZE * float(CHUNK_SIZE) / float(HALO_SIZE)
 		sp.scale = Vector2(halo_scale, halo_scale)
@@ -356,10 +357,7 @@ func _ensure_ground_textures(loader: AssetBundleLoader) -> void:
 	for bi: int in range(BIOME_COUNT):
 		var tex: Texture2D = loader.get_ground_texture(bi)
 		_ground_textures.append(tex)
-		var rep: float = 4.0
-		if tex != null:
-			var sz: Vector2 = tex.get_size()
-			rep = maxf(1.0, sz.x / 128.0) if sz.x >= 256.0 else 1.0
+		var rep: float = AssetTextureStore.get_ground_tile_span(loader, bi, tex)
 		reps.append(rep)
 	_repeat_a = Vector4(reps[0], reps[1], reps[2], reps[3])
 	_repeat_b = Vector4(reps[4], reps[5], reps[6], 4.0)

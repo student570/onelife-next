@@ -87,9 +87,11 @@ static func build_ui(panel: SocialPanel) -> void:
 	panel._invite_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bh.add_child(panel._invite_lbl)
 	panel._accept_btn = UiTheme.make_button("接受")
+	panel._accept_btn.focus_mode = Control.FOCUS_NONE
 	_ce = panel._accept_btn.pressed.connect(panel._on_accept_pressed)
 	bh.add_child(panel._accept_btn)
 	panel._decline_btn = UiTheme.make_button("拒绝")
+	panel._decline_btn.focus_mode = Control.FOCUS_NONE
 	_ce = panel._decline_btn.pressed.connect(panel._on_decline_pressed)
 	bh.add_child(panel._decline_btn)
 

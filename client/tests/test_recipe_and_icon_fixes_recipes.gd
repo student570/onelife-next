@@ -185,7 +185,7 @@ func _test_equipment_bar_icons_tooltip_and_overflow() -> void:
 
 	# P2-8: Mount sub-slots must use MOUSE_FILTER_PASS so tooltips work
 	var first_msub: Control = bar._mount_contained_box.get_child(0) as Control
-	_assert(first_msub.mouse_filter == Control.MOUSE_FILTER_PASS, "Mount sub-slot must use MOUSE_FILTER_PASS for tooltip")
+	_assert(first_msub.mouse_filter == Control.MOUSE_FILTER_STOP, "Mount sub-slot must use MOUSE_FILTER_STOP to block dismount bubbling while showing tooltip")
 	_assert(first_msub.tooltip_text.contains("Item501"), "Mount sub-slot must have item tooltip")
 
 	bar.free()

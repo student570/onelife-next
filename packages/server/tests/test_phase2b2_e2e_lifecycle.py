@@ -97,7 +97,7 @@ def _obj(
 def _write_lifecycle_world(tmp_path: Path) -> Path:
     bundle = ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
-        data_version=441,
+        data_version=437,
         source_commit="phase2b2-e2e",
         objects={
             31: _obj(31, "Wild Gooseberry", food_value=2),

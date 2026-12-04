@@ -88,7 +88,7 @@ def _obj(oid: int, name: str, **kw: object) -> ServerObjectDef:
 def _write_bundle(tmp_path: Path) -> Path:
     bundle = ServerWorldBundle(
         schema_version=SERVER_WORLD_SCHEMA_VERSION,
-        data_version=441,
+        data_version=437,
         source_commit="e2e-2b3",
         objects={
             10: _obj(10, "Basket", num_slots=2, slot_size=1.0, slot_time_stretch=0.5),

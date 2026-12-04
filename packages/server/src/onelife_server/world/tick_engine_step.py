@@ -18,6 +18,7 @@ from onelife_server.world.broadcaster import (
 from onelife_server.world.chunk_grid import ChunkCoord
 from onelife_server.world.decay_ops import process_due_decays, process_player_item_decays
 from onelife_server.world.delta_applier import apply_step_deltas, build_step_snapshots
+from onelife_server.world.delta_applier_snapshots import filter_unloaded_chunk_commands
 from onelife_server.world.entities import PlayerEntity
 from onelife_server.world.lifecycle_ops import settle_player_death, step_all_physiology
 from onelife_server.world.social_ops import dispatch_chat_social_admin
@@ -61,7 +62,12 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
 
     raw_commands = tuple(engine._pending_commands)  # pyright: ignore[reportPrivateUsage]
     engine._pending_commands.clear()  # pyright: ignore[reportPrivateUsage]
-    commands, heal_action_dirty = filter_tick_commands(engine, raw_commands, now_ms)
+    commands, heal_action_dirty = filter_tick_commands(
+        engine,
+        raw_commands,
+        now_ms,
+        epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
+    )
 
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]] = engine._pending_tile_changes  # pyright: ignore[reportPrivateUsage]
     engine._pending_tile_changes = {}  # pyright: ignore[reportPrivateUsage]
@@ -91,6 +97,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
         changed_tiles_by_chunk=changed_tiles_by_chunk,
         decay_events=extra_events,
+        property_manager=engine.property_manager,
     )
     held_decay_dirty = process_player_item_decays(
         entities=engine.entities,
@@ -106,11 +113,18 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         ensure_chunk_fn=_ensure_chunk,
     )
 
+    def _ensure_chunk_budgeted(cc: ChunkCoord) -> None:
+        engine._ensure_chunk_loaded(cc, now_ms, respect_fresh_budget=True)  # pyright: ignore[reportPrivateUsage]
+
     players_snap, tiles_snap = build_step_snapshots(
         engine.entities,
         engine.grid,
         commands,
         social_speed_bonuses=engine.social.compute_speed_bonuses(engine.entities),
+        ensure_chunk_fn=_ensure_chunk_budgeted,
+    )
+    safe_commands, unloaded_rejected_eids = filter_unloaded_chunk_commands(
+        engine.entities, engine.grid, commands
     )
     property_guard = engine.property_manager.build_step_guard(
         entities=engine.entities,
@@ -119,7 +133,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         now_ms=now_ms,
     )
     deltas = evaluate_tick_commands(
-        commands=commands,
+        commands=safe_commands,
         players=players_snap,
         tiles=tiles_snap,
         world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
@@ -216,6 +230,8 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         kicked_eids_out=kicked_offline_eids,
         suicide_eids_out=suicide_eids,
         property_manager=engine.property_manager,
+        transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
+        epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
     )
     if process_kicked_players(
         engine,
@@ -381,5 +397,9 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
             MAX_FRESH_CHUNK_GENS_PER_TICK - engine._fresh_chunks_generated_this_tick,  # pyright: ignore[reportPrivateUsage]
         ),
         dirty_entity_ids=dirty_entity_ids,
-        rejected_move_eids=deltas.rejected_move_eids,
+        rejected_move_eids=(
+            set(deltas.rejected_move_eids) | unloaded_rejected_eids
+            if unloaded_rejected_eids
+            else deltas.rejected_move_eids
+        ),
     )

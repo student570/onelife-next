@@ -83,15 +83,47 @@ def process_player_item_decays(
                             dur = compute_decay_duration_ms(next_rule, epoch_seconds=epoch_seconds)
                             if dur > 0:
                                 next_eta = now_ms + dur
-                    ent.held_object_id = new_held
-                    ent.held_contained_ids = kept_ids
-                    ent.held_contained_etas_ms = kept_etas
-                    ent.held_contained_sub_ids = kept_h_sub_ids
-                    ent.held_contained_sub_etas_ms = kept_h_sub_etas
-                    ent.held_decay_eta_ms = next_eta
-                    ent.held_decay_time_stretch = 1.0
-                    if new_held == 0:
-                        ent.held_metadata_id = 0
+                    new_held_obj = world_bundle.objects.get(new_held) if new_held > 0 else None
+                    unholdable = new_held_obj is not None and (
+                        new_held_obj.permanent or new_held_obj.floor or new_held_obj.blocks_walking
+                    )
+                    if unholdable:
+                        drop_item_to_world(
+                            grid=grid,
+                            timing_wheel=timing_wheel,
+                            transition_index=transition_index,
+                            epoch_seconds=epoch_seconds,
+                            cx=ent.x,
+                            cy=ent.y,
+                            oid=new_held,
+                            eta_ms=next_eta,
+                            contained_ids=kept_ids,
+                            contained_etas_ms=kept_etas,
+                            contained_sub_ids=kept_h_sub_ids,
+                            contained_sub_etas_ms=kept_h_sub_etas,
+                            metadata_id=ent.held_metadata_id,
+                            decay_time_stretch=1.0,
+                            ensure_chunk_fn=ensure_chunk_fn,
+                            world_objects=world_bundle.objects,
+                            now_ms=now_ms,
+                            changed_tiles_by_chunk=changed_tiles_by_chunk,
+                            fallback_to_center=True,
+                        )
+                        ent.held_object_id = 0
+                        ent.held_contained_ids = ent.held_contained_etas_ms = ()
+                        ent.held_contained_sub_ids = ent.held_contained_sub_etas_ms = ()
+                        ent.held_decay_eta_ms = ent.held_metadata_id = 0
+                        ent.held_decay_time_stretch = 1.0
+                    else:
+                        ent.held_object_id = new_held
+                        ent.held_contained_ids = kept_ids
+                        ent.held_contained_etas_ms = kept_etas
+                        ent.held_contained_sub_ids = kept_h_sub_ids
+                        ent.held_contained_sub_etas_ms = kept_h_sub_etas
+                        ent.held_decay_eta_ms = next_eta
+                        ent.held_decay_time_stretch = 1.0
+                        if new_held == 0:
+                            ent.held_metadata_id = 0
                     ent.speed_mult = compute_effective_speed_mult(
                         world_bundle.objects,
                         ent.clothing_slots,

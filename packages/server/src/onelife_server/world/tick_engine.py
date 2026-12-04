@@ -37,15 +37,17 @@ from onelife_server.persistence.sqlite_writer import (
 from onelife_server.world.advanced_ops import AdvancedWorldState
 from onelife_server.world.animal_motion import AnimalMotionManager, is_cyclic_natural_decay
 from onelife_server.world.biome_gen import generate_chunk_if_absent
+from onelife_server.world.broadcaster import (
+    MAX_FRESH_CHUNK_GENS_PER_TICK,
+)
 from onelife_server.world.broadcaster import TickBroadcast as TickBroadcast
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
 from onelife_server.world.entities import EntityTable, PlayerEntity
+from onelife_server.world.lifecycle_ops_death import find_unblocked_release_tile
 from onelife_server.world.lineage import LineageManager
 from onelife_server.world.property_ops import PropertyManager
 from onelife_server.world.social_ops import SocialManager
-from onelife_server.world.tick_engine_chunks import (
-    CHUNK_EVICT_BASE_MAX as CHUNK_EVICT_BASE_MAX,
-)
+from onelife_server.world.tick_engine_chunks import CHUNK_EVICT_BASE_MAX as CHUNK_EVICT_BASE_MAX
 from onelife_server.world.tick_engine_chunks import (
     CHUNK_EVICT_PRESSURE_MAX as CHUNK_EVICT_PRESSURE_MAX,
 )
@@ -74,19 +76,11 @@ from onelife_server.world.tick_engine_sessions import (
     shutdown_drop_all_players_impl,
     spawn_player_session_impl,
 )
-from onelife_server.world.tick_engine_step import (
-    MAX_TICK_DT_SEC as MAX_TICK_DT_SEC,
-)
-from onelife_server.world.tick_engine_step import (
-    step_once_impl,
-)
+from onelife_server.world.tick_engine_step import MAX_TICK_DT_SEC as MAX_TICK_DT_SEC
+from onelife_server.world.tick_engine_step import step_once_impl
 from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS, DecayTimingWheel
 
-DEFAULT_STARTER_ITEMS: tuple[tuple[int, int, int], ...] = (
-    (2, 0, 31),  # Wild Gooseberry
-    (3, 0, 33),  # Stone
-    (4, 0, 34),  # Sharp Stone
-)
+DEFAULT_STARTER_ITEMS: tuple[tuple[int, int, int], ...] = ((2, 0, 31), (3, 0, 33), (4, 0, 34))
 
 
 class BirthContext(msgspec.Struct, frozen=True):
@@ -129,14 +123,10 @@ class TickEngine:
         self._chunk_idle_unload_ms = max(0, chunk_idle_unload_ms)
         self._log = get_logger("tick_engine")
         world_meta = persistence.load_world_meta()
-        try:
-            saved_next_eid = max(1, int(world_meta.get("next_entity_id", "1")))
-        except ValueError:
-            saved_next_eid = 1
-        try:
-            saved_eve_count = max(0, int(world_meta.get("eve_spawn_count", "0")))
-        except ValueError:
-            saved_eve_count = 0
+        raw_eid = world_meta.get("next_entity_id", "1")
+        saved_next_eid = max(1, int(raw_eid)) if raw_eid.lstrip("-").isdigit() else 1
+        raw_eve = world_meta.get("eve_spawn_count", "0")
+        saved_eve_count = max(0, int(raw_eve)) if raw_eve.lstrip("-").isdigit() else 0
         self._grid = ChunkGrid()
         self._entities = EntityTable(next_entity_id=saved_next_eid)
         self._transition_index = build_transition_index(world_bundle.transitions)
@@ -367,8 +357,18 @@ class TickEngine:
             load_persisted_fn=self._load_persisted_chunk_if_present,
         )
 
-    def _ensure_chunk_loaded(self, coord: ChunkCoord, now_ms: int) -> None:
+    def _ensure_chunk_loaded(
+        self, coord: ChunkCoord, now_ms: int, *, respect_fresh_budget: bool = False
+    ) -> None:
+        if self._grid.has_chunk(coord):
+            self._grid.touch_chunk(coord, now_ms)
+            return
         if self._load_persisted_chunk_if_present(coord, now_ms):
+            return
+        if (
+            respect_fresh_budget
+            and self._fresh_chunks_generated_this_tick >= MAX_FRESH_CHUNK_GENS_PER_TICK
+        ):
             return
         created = generate_chunk_if_absent(self._grid, coord, self._world_bundle, self._rng_seed)
         self._grid.touch_chunk(coord, now_ms)
@@ -376,9 +376,21 @@ class TickEngine:
             self._fresh_chunks_generated_this_tick += 1
             self._seed_chunk_auto_decays(coord, now_ms)
 
-    def _release_carry_links(self, ent: PlayerEntity) -> None:
+    def _release_carry_links(self, ent: PlayerEntity, now_ms: int | None = None) -> None:
         if ent.held_player_id > 0:
             if (carried := self._entities.get_by_entity_id(ent.held_player_id)) is not None:
+                fallback_ms = self._last_tick_ms
+                if fallback_ms is None:
+                    fallback_ms = int(self._clock_fn() * 1000.0)
+                eff_now_ms = fallback_ms if now_ms is None else now_ms
+                rx, ry = find_unblocked_release_tile(
+                    self._grid,
+                    self._world_bundle.objects,
+                    ent.x,
+                    ent.y,
+                    ensure_chunk_fn=lambda cc: self._ensure_chunk_loaded(cc, eff_now_ms),
+                )
+                carried.x, carried.y = rx, ry
                 carried.carried_by_entity_id = 0
                 self._pending_dirty_eids.add(carried.entity_id)
             ent.held_player_id = 0

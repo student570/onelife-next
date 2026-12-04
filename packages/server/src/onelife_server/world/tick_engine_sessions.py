@@ -111,6 +111,8 @@ def spawn_player_session_impl(
                 old_sid = existing.session_id
                 engine.entities.reattach_session(existing.entity_id, session_id)
                 existing.role = role
+                if role != RoleLevel.ADMIN:
+                    existing.vog_enabled = False
                 engine._pending_replaced_sids.append(old_sid)  # pyright: ignore[reportPrivateUsage]
                 ready_aoi = engine._prepare_login_aoi(existing.x, existing.y, now_ms)  # pyright: ignore[reportPrivateUsage]
                 existing.aoi_chunks = ready_aoi
@@ -125,6 +127,8 @@ def spawn_player_session_impl(
             if now_ms - detached.disconnected_at_ms < engine._reconnect_grace_ms:  # pyright: ignore[reportPrivateUsage]
                 engine.entities.reattach_session(detached.entity_id, session_id)
                 detached.role = role
+                if role != RoleLevel.ADMIN:
+                    detached.vog_enabled = False
                 ready_aoi = engine._prepare_login_aoi(detached.x, detached.y, now_ms)  # pyright: ignore[reportPrivateUsage]
                 detached.aoi_chunks = ready_aoi
                 engine._pending_dirty_eids.add(detached.entity_id)  # pyright: ignore[reportPrivateUsage]

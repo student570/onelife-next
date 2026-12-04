@@ -9,7 +9,7 @@ import msgspec
 from onelife_schema import ChatEvent, ServerObjectDef
 
 from onelife_server.core.social import can_reveal_soul
-from onelife_server.world.chunk_grid import ChunkGrid
+from onelife_server.world.chunk_grid import ChunkGrid, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.property_ops_models import (
     PROTECTED_TILE_ACTIONS,
@@ -22,6 +22,29 @@ from onelife_server.world.property_ops_models import (
 if TYPE_CHECKING:
     from onelife_server.core.step_kernel import TileSnapshot
     from onelife_server.world.property_ops_manager import PropertyManager
+
+
+class _LocalTilesGridView:
+    """Lightweight read-only overlay applying same-tick `local_tiles` over `ChunkGrid`."""
+
+    __slots__ = ("_grid", "_local_tiles")
+
+    def __init__(
+        self,
+        grid: ChunkGrid,
+        local_tiles: Mapping[tuple[int, int], TileSnapshot],
+    ) -> None:
+        self._grid = grid
+        self._local_tiles = local_tiles
+
+    def get_loaded_object_id(self, x: int, y: int) -> int | None:
+        cc, _ = world_to_chunk(x, y)
+        if not self._grid.has_chunk(cc):
+            return None
+        snap = self._local_tiles.get((x, y))
+        if snap is not None:
+            return snap.object_id
+        return self._grid.get_tile(x, y).object_id
 
 
 class TickPropertyGuard:
@@ -44,6 +67,23 @@ class TickPropertyGuard:
         self._world_objects = world_objects
         self._now_ms = now_ms
 
+    def _resolve_grid_and_cache(
+        self,
+        local_tiles: Mapping[tuple[int, int], TileSnapshot] | None,
+    ) -> tuple[ChunkGrid | _LocalTilesGridView, bool]:
+        if not local_tiles:
+            return self._grid, True
+        has_changes = False
+        for (lx, ly), snap in local_tiles.items():
+            cc, _ = world_to_chunk(lx, ly)
+            if (
+                not self._grid.has_chunk(cc)
+                or self._grid.get_tile(lx, ly).object_id != snap.object_id
+            ):
+                has_changes = True
+                break
+        return _LocalTilesGridView(self._grid, local_tiles), not has_changes
+
     def can_pass_gate(
         self,
         entity_id: int,
@@ -59,8 +99,9 @@ class TickPropertyGuard:
         obj = self._world_objects.get(oid) if oid > 0 else None
         if not is_property_gate(oid, obj):
             return None
+        tile_grid, _ = self._resolve_grid_and_cache(local_tiles)
         rec = self._manager.get_active_record(
-            x, y, now_ms=self._now_ms, grid=self._grid, world_objects=self._world_objects
+            x, y, now_ms=self._now_ms, grid=tile_grid, world_objects=self._world_objects
         )
         if rec is None:
             return None
@@ -91,10 +132,11 @@ class TickPropertyGuard:
         else:
             oid = self._grid.get_tile(x, y).object_id
         obj = self._world_objects.get(oid) if oid > 0 else None
+        tile_grid, use_cache = self._resolve_grid_and_cache(local_tiles)
 
         # 1. Direct property fence/gate/box protection
         direct = self._manager.get_active_record(
-            x, y, now_ms=self._now_ms, grid=self._grid, world_objects=self._world_objects
+            x, y, now_ms=self._now_ms, grid=tile_grid, world_objects=self._world_objects
         )
         if direct is not None:
             if self._manager.is_authorized(direct, actor, now_ms=self._now_ms):
@@ -105,7 +147,7 @@ class TickPropertyGuard:
 
         # 2. Enclosed interior protection
         enclosed = self._manager.find_enclosing_record(
-            x, y, self._grid, self._world_objects, now_ms=self._now_ms
+            x, y, tile_grid, self._world_objects, now_ms=self._now_ms, use_cache=use_cache
         )
         if enclosed is not None:
             if self._manager.is_authorized(enclosed, actor, now_ms=self._now_ms):

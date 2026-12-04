@@ -8,7 +8,12 @@ import msgspec
 from onelife_schema import ChatEvent, TileAction, TileDelta
 
 from onelife_server.core.step_kernel import SimInputCommand
+from onelife_server.world.advanced_ops_hazards import (
+    pop_last_hazard_kind,
+    try_heal_tile_action_impl,
+)
 from onelife_server.world.chunk_grid import ChunkCoord
+from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS
 
 if TYPE_CHECKING:
     from onelife_server.world.tick_engine import TickEngine
@@ -20,6 +25,7 @@ def filter_tick_commands(
     engine: TickEngine,
     raw_commands: tuple[SimInputCommand, ...],
     now_ms: int,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[tuple[SimInputCommand, ...], bool]:
     filtered_cmds: list[SimInputCommand] = []
     heal_action_dirty = False
@@ -44,7 +50,7 @@ def filter_tick_commands(
                     )
                 continue
             if act is not None:
-                handled_heal, heal_ok = engine._advanced.try_heal_tile_action(  # pyright: ignore[reportPrivateUsage]
+                handled_heal, heal_ok = try_heal_tile_action_impl(
                     act,
                     c.msg.action,
                     c.msg.x,
@@ -55,6 +61,7 @@ def filter_tick_commands(
                     engine._pending_social_packets,  # pyright: ignore[reportPrivateUsage]
                     grid=engine.grid,
                     transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
+                    epoch_seconds=epoch_seconds,
                 )
                 if handled_heal:
                     act.last_seq = max(act.last_seq, c.msg.seq)
@@ -76,28 +83,29 @@ def check_monuments_and_hazards(
 ) -> tuple[int, int, int] | None:
     monument_candidates: list[tuple[int, int, int]] = []
     seen_monument_keys: set[tuple[int, int, int]] = set()
-    for tc in tile_changes:
-        new_oid = getattr(tc, "new_object_id", 0)
-        if new_oid > 0:
-            key = (int(getattr(tc, "x", 0)), int(getattr(tc, "y", 0)), int(new_oid))
+    for td_list in changed_tiles_by_chunk.values():
+        for td in td_list:
+            key = (td.x, td.y, td.object_id)
             if key not in seen_monument_keys:
                 seen_monument_keys.add(key)
                 monument_candidates.append(key)
-    for td_list in changed_tiles_by_chunk.values():
-        for td in td_list:
-            if td.object_id > 0:
-                key = (td.x, td.y, td.object_id)
-                if key not in seen_monument_keys:
-                    seen_monument_keys.add(key)
-                    monument_candidates.append(key)
+    for tc in tile_changes:
+        new_oid = int(getattr(tc, "new_object_id", 0))
+        key = (int(getattr(tc, "x", 0)), int(getattr(tc, "y", 0)), new_oid)
+        if key not in seen_monument_keys:
+            seen_monument_keys.add(key)
+            monument_candidates.append(key)
     apocalypse_trigger_pos: tuple[int, int, int] | None = None
     world_objects = engine._world_bundle.objects  # pyright: ignore[reportPrivateUsage]
     for mx, my, m_oid in monument_candidates:
-        m_obj = world_objects.get(m_oid)
+        m_obj = world_objects.get(m_oid) if m_oid > 0 else None
         if m_obj is None:
+            engine._advanced.clear_monument_tile((mx, my))  # pyright: ignore[reportPrivateUsage]
             continue
         was_apoc = engine._advanced.apocalypse_triggered  # pyright: ignore[reportPrivateUsage]
-        announce = engine._advanced.record_monument_or_apocalypse(m_obj, now_ms=now_ms)  # pyright: ignore[reportPrivateUsage]
+        announce = engine._advanced.record_monument_or_apocalypse(  # pyright: ignore[reportPrivateUsage]
+            m_obj, now_ms=now_ms, pos=(mx, my)
+        )
         if announce:
             ann_pkt = msgspec.msgpack.encode(ChatEvent(0, "SYSTEM", announce, is_system=True))
             for sid in engine.entities.session_ids():
@@ -123,16 +131,19 @@ def check_monuments_and_hazards(
         for inj in injured:
             dirty_entity_ids.add(inj.entity_id)
         for inj in injured:
+            kind = pop_last_hazard_kind(inj.entity_id)
             if inj.session_id > 0:
-                if inj.bleed_lethal_at_ms > 0 or inj.bleeding_until_ms > now_ms:
-                    warn_text = (
-                        "你被危险生物咬伤流血！请在 30 秒内手持绷带/无菌羊毛垫"
-                        "点击自己或输入 /bandage 止血！"
-                    )
-                else:
+                if kind == "fever" or (
+                    not kind and not (inj.bleed_lethal_at_ms > 0 or inj.bleeding_until_ms > now_ms)
+                ):
                     warn_text = (
                         "你被蚊虫叮咬感染了黄热病 (Yellow Fever)！"
                         "体温升高且饥饿加快，注意进食，稍后会自然恢复。"
+                    )
+                else:
+                    warn_text = (
+                        "你被危险生物咬伤流血！请在 30 秒内手持绷带/无菌羊毛垫"
+                        "点击自己或输入 /bandage 止血！"
                     )
                 warn_pkt = msgspec.msgpack.encode(ChatEvent(0, "SYSTEM", warn_text, is_system=True))
                 per_session.setdefault(inj.session_id, []).append(warn_pkt)

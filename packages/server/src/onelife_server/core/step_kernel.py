@@ -48,7 +48,7 @@ from onelife_server.core.step_use_actions import handle_use
 from onelife_server.core.transition_engine import DEFAULT_ACTION_AGE, TransitionIndex
 
 _CONTAINER_ACTIONS = frozenset(
-    ("put", "take", "put_worn", "take_worn", "wear", "unwear", "mount", "dismount")
+    ("put", "take", "put_worn", "take_worn", "take_mounted", "wear", "unwear", "mount", "dismount")
 )
 _SELF_ONLY_ACTIONS = frozenset(("eat", "wear", "unwear", "put_worn", "take_worn"))
 _SIDE_ACCESS_ACTIONS = frozenset(("pickup", "swap", "put", "take", "mount", "use"))
@@ -127,7 +127,7 @@ def evaluate_tick_commands(
                 continue
             if is_side_access and msg.action in _SIDE_ACCESS_ACTIONS and p.y != msg.y:
                 continue
-            if cheb_dist > 1 and has_wall_between(
+            if cheb_dist >= 1 and has_wall_between(
                 p.x, p.y, msg.x, msg.y, ctx.local_tiles, world_objects
             ):
                 continue
@@ -187,6 +187,10 @@ def evaluate_tick_commands(
             and cur_obj > 0
             and cheb_dist <= 1
         ):
+            if cheb_dist >= 1 and has_wall_between(
+                p.x, p.y, msg.x, msg.y, ctx.local_tiles, world_objects
+            ):
+                continue
             handle_eat_ground(ctx, p, msg, coord, tile, is_side_access)
         elif msg.action == "feed" and p.held_object_id > 0 and p.age >= DEFAULT_ACTION_AGE:
             handle_feed(ctx, p, msg)

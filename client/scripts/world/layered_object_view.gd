@@ -378,6 +378,7 @@ func _acquire_layer_sprite(index: int) -> Sprite2D:
 	while _layer_pool.size() <= index:
 		var sp: Sprite2D = Sprite2D.new()
 		sp.name = "Layer_%d" % _layer_pool.size()
+		sp.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		add_child(sp)
 		_layer_pool.append(sp)
 	return _layer_pool[index]

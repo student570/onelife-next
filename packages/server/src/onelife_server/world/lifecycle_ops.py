@@ -17,6 +17,7 @@ from onelife_server.core.physiology import (
     STARVATION_GRACE_MS,
     canonical_yum_food_id,
     compute_clothing_r,
+    normalize_ground_heat,
     step_physiology,
 )
 from onelife_server.core.social import SocialModifiers
@@ -284,7 +285,7 @@ def step_all_physiology(
         if is_carried_baby and carrier is not None:
             # Maternal thermostatic buffer: dampen extreme cold/heat toward neutral 0.5
             # so neither naked tundra mothers nor fur-clad desert mothers harm carried infants.
-            eff_ground_heat = ground_heat * 0.25
+            eff_ground_heat = normalize_ground_heat(ground_heat) * 0.25
             eff_nearby_heat = nearby_heat * 0.25
             if ground_heat <= 0.2:
                 carrier_r_map = {
@@ -319,13 +320,10 @@ def step_all_physiology(
             bleed_lethal_at_ms=ent.bleed_lethal_at_ms,
             last_attacker_entity_id=ent.last_attacker_entity_id,
         )
-        new_temp = (
-            0.5 + (res.new_temperature - 0.5) * 0.25 if is_carried_baby else res.new_temperature
-        )
         ent.age, ent.food, ent.max_food = res.new_age, res.new_food, res.new_max_food
         ent.yum_bonus, ent.temperature, ent.hunger_acc_sec = (
             res.new_yum_bonus,
-            new_temp,
+            res.new_temperature,
             res.new_hunger_acc_sec,
         )
         ent.starving_since_ms = res.new_starving_since_ms

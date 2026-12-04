@@ -11,6 +11,7 @@ signal held_slot_clicked(object_id: int)
 signal clothing_slot_clicked(slot_index: int, worn_object_id: int, button_index: int)
 signal contained_slot_clicked(slot_index: int, item_object_id: int, button_index: int)
 signal mount_badge_clicked(mounted_object_id: int, button_index: int)
+signal mount_contained_slot_clicked(slot_index: int, item_object_id: int, button_index: int)
 
 var asset_loader: AssetBundleLoader = null
 var world_view: WorldView = null
@@ -46,12 +47,18 @@ var _clothing_count: int = 0
 var _clothing_ids: Array[int] = [0, 0, 0, 0, 0, 0]
 var _clothing_contained: Array = [[], [], [], [], [], []]
 var _contained_ids: Array[int] = []
+var _contained_raw_indices: Array[int] = []
 var _mounted_contained_ids: Array[int] = []
+var _mounted_contained_raw_indices: Array[int] = []
 var _viewport_width: float = 0.0
 var _compact_mode: bool = false
 var _narrow_mode: bool = false
 var _last_entity_data: Dictionary = {}
 var _has_entity_data: bool = false
+var _contained_page_offset: int = 0
+var _mount_contained_page_offset: int = 0
+var _prev_held_oid_for_page: int = 0
+var _prev_mounted_oid_for_page: int = 0
 
 
 func _init() -> void:
@@ -95,14 +102,91 @@ func _on_mount_gui_input(event: InputEvent) -> void:
 			accept_event()
 
 
+func _on_mount_contained_slot_gui_input(event: InputEvent, slot_idx: int, item_oid: int) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT):
+			mount_contained_slot_clicked.emit(slot_idx, item_oid, mb.button_index)
+			accept_event()
+
+
+func _on_contained_more_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT):
+			cycle_contained_page(1 if mb.button_index == MOUSE_BUTTON_LEFT else -1)
+			accept_event()
+
+
+func _on_mount_contained_more_gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event as InputEventMouseButton
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT):
+			cycle_mount_contained_page(1 if mb.button_index == MOUSE_BUTTON_LEFT else -1)
+			accept_event()
+
+
+func cycle_contained_page(step_dir: int = 1) -> void:
+	var total: int = _contained_ids.size()
+	var slot_caps: Vector2i = _get_visible_slot_caps(total > 0, _mounted_object_id > 0)
+	var page_size: int = maxi(1, mini(MAX_CONTAINED_SLOTS, slot_caps.x))
+	if total <= page_size:
+		_contained_page_offset = 0
+		return
+	if step_dir >= 0:
+		_contained_page_offset += page_size
+		if _contained_page_offset >= total:
+			_contained_page_offset = 0
+	else:
+		_contained_page_offset -= page_size
+		if _contained_page_offset < 0:
+			_contained_page_offset = ((total - 1) / page_size) * page_size
+	if _has_entity_data:
+		_rebuild_contained_slots(_last_entity_data.get("held_contained_ids", []), slot_caps.x, _last_entity_data.get("held_contained_sub_ids", []))
+
+
+func cycle_mount_contained_page(step_dir: int = 1) -> void:
+	var total: int = _mounted_contained_ids.size()
+	var slot_caps: Vector2i = _get_visible_slot_caps(_contained_count > 0, _mounted_object_id > 0)
+	var page_size: int = maxi(1, mini(MAX_CONTAINED_SLOTS, slot_caps.y))
+	if total <= page_size:
+		_mount_contained_page_offset = 0
+		return
+	if step_dir >= 0:
+		_mount_contained_page_offset += page_size
+		if _mount_contained_page_offset >= total:
+			_mount_contained_page_offset = 0
+	else:
+		_mount_contained_page_offset -= page_size
+		if _mount_contained_page_offset < 0:
+			_mount_contained_page_offset = ((total - 1) / page_size) * page_size
+	if _has_entity_data:
+		EquipmentBarRenderer.update_mount_panel(self, _last_entity_data, slot_caps.y)
+
+
+func get_contained_page_offset() -> int:
+	return _contained_page_offset
+
+
+func get_mount_contained_page_offset() -> int:
+	return _mount_contained_page_offset
+
+
 func click_clothing_slot(slot_idx: int, button_index: int = MOUSE_BUTTON_LEFT) -> void:
 	var worn_oid: int = _clothing_ids[slot_idx] if (slot_idx >= 0 and slot_idx < _clothing_ids.size()) else 0
 	clothing_slot_clicked.emit(slot_idx, worn_oid, button_index)
 
 
 func click_contained_slot(slot_idx: int, button_index: int = MOUSE_BUTTON_LEFT) -> void:
+	var raw_idx: int = _contained_raw_indices[slot_idx] if (slot_idx >= 0 and slot_idx < _contained_raw_indices.size()) else slot_idx
 	var item_oid: int = _contained_ids[slot_idx] if (slot_idx >= 0 and slot_idx < _contained_ids.size()) else 0
-	contained_slot_clicked.emit(slot_idx, item_oid, button_index)
+	contained_slot_clicked.emit(raw_idx, item_oid, button_index)
+
+
+func click_mount_contained_slot(slot_idx: int, button_index: int = MOUSE_BUTTON_LEFT) -> void:
+	var raw_idx: int = _mounted_contained_raw_indices[slot_idx] if (slot_idx >= 0 and slot_idx < _mounted_contained_raw_indices.size()) else slot_idx
+	var item_oid: int = _mounted_contained_ids[slot_idx] if (slot_idx >= 0 and slot_idx < _mounted_contained_ids.size()) else 0
+	mount_contained_slot_clicked.emit(raw_idx, item_oid, button_index)
 
 
 func resolve_held_player_name(ed: Dictionary, held_pid: int) -> String:
@@ -173,6 +257,13 @@ func update_from_entity(ed: Dictionary) -> void:
 
 	_held_player_id = int(ed.get("held_player_id", 0))
 	_held_object_id = int(ed.get("held_object_id", 0))
+	if _held_object_id != _prev_held_oid_for_page or _held_object_id <= 0:
+		_contained_page_offset = 0
+		_prev_held_oid_for_page = _held_object_id
+	var next_mount_oid: int = int(ed.get("mounted_object_id", 0))
+	if next_mount_oid != _prev_mounted_oid_for_page or next_mount_oid <= 0:
+		_mount_contained_page_offset = 0
+		_prev_mounted_oid_for_page = next_mount_oid
 	var has_held: bool = _held_player_id > 0 or _held_object_id > 0
 	if _held_panel != null:
 		_held_panel.add_theme_stylebox_override(
@@ -290,4 +381,8 @@ func adapt_to_viewport(vp_size: Vector2) -> void:
 func reset() -> void:
 	_has_state_sig = false
 	_last_state_sig = ""
+	_contained_page_offset = 0
+	_mount_contained_page_offset = 0
+	_prev_held_oid_for_page = 0
+	_prev_mounted_oid_for_page = 0
 	update_from_entity({})

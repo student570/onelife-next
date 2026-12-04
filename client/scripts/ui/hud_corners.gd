@@ -55,6 +55,7 @@ static func make_bar(width: float, mod_col: Color) -> ProgressBar:
 static func add_tr_btn(parent: HBoxContainer, label_txt: String, cb: Callable) -> Button:
 	var btn: Button = UiTheme.make_button(label_txt)
 	btn.visible = false
+	btn.focus_mode = Control.FOCUS_NONE
 	var _ce: int = btn.pressed.connect(cb)
 	parent.add_child(btn)
 	return btn
@@ -85,7 +86,7 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._tr_v.theme = th
 	hud._tr_v.set_anchors_preset(Control.PRESET_TOP_RIGHT)
 	hud._tr_v.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	hud._tr_v.offset_left = -520.0
+	hud._tr_v.offset_left = -620.0
 	hud._tr_v.offset_right = -12.0
 	hud._tr_v.offset_top = 12.0
 	hud._tr_v.offset_bottom = 72.0
@@ -102,13 +103,16 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._net_dot.tooltip_text = "网络状态: WS-OK"
 	tr_row.add_child(hud._net_dot)
 	hud._mute_btn = UiTheme.make_button("静音")
+	hud._mute_btn.focus_mode = Control.FOCUS_NONE
 	var _ce: int = hud._mute_btn.pressed.connect(hud._on_mute_pressed)
 	tr_row.add_child(hud._mute_btn)
+	hud._chat_btn = add_tr_btn(tr_row, "聊天 [Enter]", func() -> void: hud.toggle_chat_panel())
 	hud._social_btn = add_tr_btn(tr_row, "社交 [R]", func() -> void: hud.toggle_exclusive_panel("social"))
 	hud._recipe_btn = add_tr_btn(tr_row, "配方 [T]", func() -> void: hud.toggle_exclusive_panel("recipe"))
 	hud._help_btn = add_tr_btn(tr_row, "帮助 [H]", func() -> void: hud.toggle_exclusive_panel("keybinds"))
 	hud._admin_btn = add_tr_btn(tr_row, "管理 [F1]", func() -> void: hud.toggle_exclusive_panel("admin"))
 	var set_btn: Button = UiTheme.make_button("菜单 [ESC]")
+	set_btn.focus_mode = Control.FOCUS_NONE
 	_ce = set_btn.pressed.connect(hud.open_settings_modal)
 	tr_row.add_child(set_btn)
 	hud._vog_banner = make_right_label(UiTheme.COLOR_GOLD, 13)
@@ -215,6 +219,8 @@ static func build_modular_panels(hud: HudPanel, th: Theme) -> void:
 	hud.chat_panel = ChatPanel.new()
 	hud.chat_panel.theme = th
 	hud.chat_panel.visible = false
+	var _ce_chat: int = hud.chat_panel.panel_toggled.connect(hud._on_chat_panel_toggled)
+	_ce_chat = hud.chat_panel.unread_count_changed.connect(hud._on_chat_unread_changed)
 	hud.add_child(hud.chat_panel)
 
 	hud.login_backdrop = LoginBackdrop.new()

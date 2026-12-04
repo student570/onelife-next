@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from onelife_schema import ServerWorldBundle, TileDelta
 
 from onelife_server.core.step_kernel import AuditEventDelta
@@ -42,6 +44,9 @@ from onelife_server.world.animal_motion_step import (
 )
 from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord, ChunkGrid
 from onelife_server.world.timing_wheel import DecayTimingWheel
+
+if TYPE_CHECKING:
+    from onelife_server.world.property_ops import PropertyManager
 
 
 class AnimalMotionManager:
@@ -116,6 +121,7 @@ class AnimalMotionManager:
         epoch_seconds: int,
         changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
         decay_events: list[AuditEventDelta],
+        property_manager: PropertyManager | None = None,
     ) -> bool:
         """Advance `task` by one tile. Returns True if task should remain active."""
         return execute_one_step(
@@ -129,6 +135,7 @@ class AnimalMotionManager:
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             decay_events=decay_events,
             deferred_dirty_chunks=self._deferred_dirty_chunks,
+            property_manager=property_manager,
         )
 
     def start_motion(
@@ -149,6 +156,7 @@ class AnimalMotionManager:
         changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
         decay_events: list[AuditEventDelta],
         source_object_id: int = 0,
+        property_manager: PropertyManager | None = None,
     ) -> None:
         """Start a new multi-step animal motion task and execute its first step immediately."""
         self._tasks.pop((x, y), None)
@@ -164,6 +172,7 @@ class AnimalMotionManager:
             ephemeral=ephemeral,
             source_object_id=source_object_id,
         )
+        orig_x, orig_y = task.x, task.y
         keep = self._execute_one_step(
             task,
             now_ms=now_ms,
@@ -174,7 +183,10 @@ class AnimalMotionManager:
             epoch_seconds=epoch_seconds,
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             decay_events=decay_events,
+            property_manager=property_manager,
         )
+        if (task.x, task.y) != (orig_x, orig_y):
+            self._tasks.pop((task.x, task.y), None)
         if keep:
             self._tasks[(task.x, task.y)] = task
 
@@ -189,15 +201,18 @@ class AnimalMotionManager:
         epoch_seconds: int,
         changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
         decay_events: list[AuditEventDelta],
+        property_manager: PropertyManager | None = None,
     ) -> None:
         """Advance all due animal motion tasks by at most one tile per 20Hz tick."""
         if not self._tasks:
             return
         due_keys = [pos for pos, t in self._tasks.items() if now_ms >= t.next_step_at_ms]
         for pos in due_keys:
-            task = self._tasks.pop(pos, None)
-            if task is None:
+            task = self._tasks.get(pos)
+            if task is None or now_ms < task.next_step_at_ms:
                 continue
+            self._tasks.pop(pos, None)
+            orig_x, orig_y = task.x, task.y
             keep = self._execute_one_step(
                 task,
                 now_ms=now_ms,
@@ -208,7 +223,10 @@ class AnimalMotionManager:
                 epoch_seconds=epoch_seconds,
                 changed_tiles_by_chunk=changed_tiles_by_chunk,
                 decay_events=decay_events,
+                property_manager=property_manager,
             )
+            if (task.x, task.y) != (orig_x, orig_y):
+                self._tasks.pop((task.x, task.y), None)
             if keep:
                 self._tasks[(task.x, task.y)] = task
 

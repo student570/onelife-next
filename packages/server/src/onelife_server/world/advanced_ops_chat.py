@@ -11,15 +11,17 @@ from onelife_schema import ChatEvent, RoleLevel, ServerObjectDef, TileDelta
 
 from onelife_server.world.advanced_ops_hazards import (
     format_healed_notice,
-    is_healing_item,
+    is_antivenom_item,
     is_writable_object,
     public_label,
 )
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid
 from onelife_server.world.entities import EntityTable, PlayerEntity
 from onelife_server.world.lineage import compute_kinship_label
+from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS
 
 if TYPE_CHECKING:
+    from onelife_server.core.transition_engine import TransitionIndex
     from onelife_server.world.advanced_ops import AdvancedWorldState
     from onelife_server.world.property_ops import PropertyManager
 
@@ -60,6 +62,8 @@ def handle_advanced_chat(
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]] | None = None,
     per_session: dict[int, list[bytes]] | None = None,
     property_manager: PropertyManager | None = None,
+    transition_index: TransitionIndex | None = None,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[bool, bool, str | None]:
     """Handle Phase D chat/slash ops: CURSE/FORGIVE, /write, /read, /lead, /exile, /bandage, emotes.
 
@@ -155,13 +159,13 @@ def handle_advanced_chat(
         return True, False, ("附近亲属: " + "、".join(kins) if kins else "附近 12 格内暂无亲属")
     is_bandage = head == "/bandage"
     is_heal_cmd = head == "/heal"
+    if is_heal_cmd and actor.role == RoleLevel.ADMIN:
+        return False, False, None
     held_heal_obj = (
         world_objects.get(actor.held_object_id)
         if (world_objects is not None and actor.held_object_id > 0)
         else None
     )
-    if is_heal_cmd and actor.role == RoleLevel.ADMIN and not is_healing_item(held_heal_obj):
-        return False, False, None
     if (is_bandage or is_heal_cmd) and world_objects is not None:
         target = actor
         if arg:
@@ -171,14 +175,26 @@ def handle_advanced_chat(
             target = found
         was_bleeding = target.bleeding_until_ms > now_ms or target.bleed_lethal_at_ms > 0
         had_fever = target.fever_until_ms > now_ms
-        ok, msg = state.heal_bleeding(actor, target, world_objects, now_ms, grid=grid)
+        used_antivenom = is_antivenom_item(held_heal_obj)
+        ok, msg = state.heal_bleeding(
+            actor,
+            target,
+            world_objects,
+            now_ms,
+            grid=grid,
+            transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
+        )
         if ok and per_session is not None and target.entity_id != actor.entity_id:
             if target.session_id > 0:
                 notice = ChatEvent(
                     speaker_entity_id=0,
                     speaker_name="SYSTEM",
                     text=format_healed_notice(
-                        actor, was_bleeding=was_bleeding, had_fever=had_fever
+                        actor,
+                        was_bleeding=was_bleeding,
+                        had_fever=had_fever,
+                        used_antivenom=used_antivenom,
                     ),
                     is_system=True,
                 )

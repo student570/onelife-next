@@ -283,7 +283,7 @@ def test_godot_phase3b2_anim_clothing_audio(tmp_path: Path) -> None:
         "--assets-root",
         str(assets_dir),
     ]
-    real_dir = REPO_ROOT / "dist" / "assets" / "v441"
+    real_dir = REPO_ROOT / "dist" / "assets" / "v437"
     if (real_dir / "client_animations.msgpack").is_file():
         cmd.extend(["--real-root", str(real_dir)])
 

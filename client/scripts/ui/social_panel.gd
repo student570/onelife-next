@@ -65,7 +65,7 @@ func _process(delta: float) -> void:
 	if _invite_active:
 		_invite_remaining -= delta
 		if _invite_remaining <= 0.0:
-			_advance_invite_queue()
+			_clear_invite()
 		else:
 			var sec: int = ceili(_invite_remaining)
 			if sec != _invite_last_sec or queue_changed:
@@ -164,14 +164,7 @@ func _activate_invite(entry: Dictionary) -> void:
 	if _invite_active:
 		_update_invite_text()
 
-func _advance_invite_queue() -> void:
-	while not _invite_queue.is_empty():
-		var next_v: Variant = _invite_queue.pop_front()
-		if next_v is Dictionary:
-			var next_entry: Dictionary = next_v
-			if float(next_entry.get("expires_in_sec", 0.0)) > 0.0:
-				_activate_invite(next_entry)
-				return
+func _clear_invite() -> void:
 	_awaiting_invite_ack = false
 	_invite_ack_elapsed = 0.0
 	_set_invite_buttons_disabled(false)
@@ -181,6 +174,7 @@ func _advance_invite_queue() -> void:
 	_invite_from = ""
 	_invite_type = ""
 	_invite_last_sec = -1
+	_invite_queue.clear()
 	if _invite_banner != null:
 		_invite_banner.visible = false
 
@@ -197,28 +191,7 @@ func show_invite(msg: Dictionary) -> void:
 		"bond_type": btype,
 		"expires_in_sec": expires,
 	}
-	var same_active: bool = (
-		_invite_active
-		and _invite_type == btype
-		and ((from_id > 0 and _invite_from_id == from_id) or (from_id <= 0 and _invite_from_id <= 0 and _invite_from == from_label))
-	)
-	if same_active:
-		_activate_invite(entry)
-		return
-	for i: int in range(_invite_queue.size()):
-		var q_item: Dictionary = _invite_queue[i]
-		var q_id: int = int(q_item.get("from_entity_id", 0))
-		var q_same_sender: bool = (
-			(from_id > 0 and q_id == from_id)
-			or (from_id <= 0 and q_id <= 0 and str(q_item.get("from_label", "")) == from_label)
-		)
-		if q_same_sender and str(q_item.get("bond_type", "")) == btype:
-			_invite_queue[i] = entry
-			return
-	if _invite_active:
-		_invite_queue.append(entry)
-		_update_invite_text()
-		return
+	_clear_invite()
 	_activate_invite(entry)
 
 func _update_invite_text() -> void:
@@ -261,13 +234,10 @@ func update_social(msg: Dictionary) -> void:
 		or status_msg.contains("没有有效邀约或已过期")
 		or status_msg.contains("邀约方已离线")
 		or status_msg.contains("当前没有待处理的邀约")
+		or status_msg.contains("无法结缘")
 	)
 	if should_close_invite:
-		_awaiting_invite_ack = false
-		if _invite_active:
-			_advance_invite_queue()
-		else:
-			_set_invite_buttons_disabled(false)
+		_clear_invite()
 	elif _awaiting_invite_ack and status_msg != "":
 		_awaiting_invite_ack = false
 		_set_invite_buttons_disabled(false)

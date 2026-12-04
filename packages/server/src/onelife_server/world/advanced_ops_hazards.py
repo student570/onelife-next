@@ -9,9 +9,12 @@ from typing import TYPE_CHECKING
 import msgspec
 from onelife_schema import ChatEvent, ServerObjectDef, TileDelta, TransitionRule
 
+from onelife_server.core.containers import compute_effective_speed_mult
 from onelife_server.core.movement import is_tile_blocked, iter_line_steps
+from onelife_server.core.transition_engine import lookup_auto_decay
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
+from onelife_server.world.timing_wheel import DEFAULT_EPOCH_SECONDS, compute_decay_duration_ms
 
 if TYPE_CHECKING:
     from onelife_server.core.transition_engine import TransitionIndex
@@ -22,32 +25,21 @@ FEVER_DURATION_MS: int = 35_000
 YELLOW_FEVER_OBJECT_ID: int = 2155
 ANIMAL_SENSE_RADIUS: int = 16
 ANTIVENOM_OBJECT_IDS: frozenset[int] = frozenset({1373, 1374, 3605})
-HEAL_OBJECT_IDS: frozenset[int] = frozenset(
-    {192, 1126, 1373, 1374, 1386, 3068, 3605, 5860, 5861, 5862, 5863}
-)
-HEAL_EMPTY_CONTAINER_MAP: dict[int, int] = {
-    192: 191,
-    1126: 192,
-    1373: 235,
-    1386: 235,
-    3068: 1376,
-    3605: 3617,
-    3632: 3351,
-    3647: 3351,
-    3662: 3617,
-    3677: 3617,
-}
-HEAL_KEYWORDS: tuple[str, ...] = tuple(
-    "bandage|sterile wool pad|sterile pad|salve|poultice|sanitary pad|gauze pad|antivenom".split(
-        "|"
-    )
-)
-WRITABLE_KEYWORDS: tuple[str, ...] = tuple(
-    "sign|grave|tombstone|burial|origgrave|notice|plaque|monument|memorial|epitaph|written".split(
-        "|"
-    )
-)
+HEAL_OBJECT_IDS = frozenset({192, 1126, 1373, 1374, 1386, 3068, 3605, 5860, 5861, 5862, 5863})
+_HSRC = (192, 1126, 1373, 1386, 3068, 3605, 3632, 3647, 3662, 3677)
+_HDST = (191, 192, 235, 235, 1376, 3617, 3351, 3351, 3617, 3617)
+HEAL_EMPTY_CONTAINER_MAP: dict[int, int] = dict(zip(_HSRC, _HDST, strict=True))
+_HK = "bandage|sterile wool pad|sterile pad|salve|poultice|sanitary pad|gauze pad|antivenom"
+HEAL_KEYWORDS: tuple[str, ...] = tuple(_HK.split("|"))
+_WK = "sign|grave|tombstone|burial|origgrave|notice|plaque|monument|memorial|epitaph|written"
+WRITABLE_KEYWORDS: tuple[str, ...] = tuple(_WK.split("|"))
 _CARDINAL_MOVE_DIRS: dict[int, tuple[int, int]] = {4: (0, 1), 5: (0, -1), 6: (1, 0), 7: (-1, 0)}
+_LAST_HAZARD_KINDS: dict[int, str] = {}
+
+
+def pop_last_hazard_kind(entity_id: int) -> str:
+    """Return and clear the hazard kind (`fever`/`bleeding`) last triggered for `entity_id`."""
+    return _LAST_HAZARD_KINDS.pop(entity_id, "")
 
 
 class GridTileView(Mapping[tuple[int, int], TileState]):
@@ -82,11 +74,7 @@ def compute_animal_step(
     source_oid: int = 0,
     transition_index: TransitionIndex | None = None,
 ) -> tuple[int, int]:
-    """Compute next `(nx, ny)` for `TransitionRule.move` (1=chase, 2=flee, 3=rand, 4-7=NSEW).
-
-    Walks tile-by-tile up to `desired_move_dist`, stopping before unloaded chunks or
-    blocking/occupied tiles, and falling back to the secondary axis when chasing/fleeing.
-    """
+    """Compute next `(nx, ny)` for `TransitionRule.move` (1=chase, 2=flee, 3=rand, 4-7=NSEW)."""
     _ = ensure_chunk_fn  # Animals never generate uninhabited new chunks
     mode = rule.move
     step_dist = max(1, rule.desired_move_dist)
@@ -131,18 +119,17 @@ def compute_animal_step(
                 break
             dest = grid.get_tile(nx, ny)
             if dest.object_id != 0:
-                if transition_index is not None:
-                    has_collision = any(
-                        oid > 0
-                        and (
-                            (oid, dest.object_id, False, False) in transition_index.by_key
-                            or (oid, dest.object_id, False, True) in transition_index.by_key
-                        )
-                        for oid in (source_oid, moving_oid)
+                by_k = transition_index.by_key if transition_index is not None else None
+                if by_k and any(
+                    oid > 0
+                    and (
+                        (oid, dest.object_id, False, False) in by_k
+                        or (oid, dest.object_id, False, True) in by_k
                     )
-                    if has_collision:
-                        cx, cy = nx, ny
-                        break
+                    for oid in (source_oid, moving_oid)
+                ):
+                    cx, cy = nx, ny
+                    break
                 dest_obj = world_objects.get(dest.object_id)
                 if dest_obj is not None and dest_obj.wall_layer and not dest_obj.blocks_walking:
                     bx, by = nx + dx, ny + dy
@@ -167,38 +154,41 @@ def is_writable_object(obj: ServerObjectDef | None) -> bool:
     """Return True for writable signs, notices, plaques, and fresh/aged graves."""
     if obj is None or obj.floor:
         return False
-    if obj.writable or obj.written or obj.may_have_metadata or obj.death_marker:
-        return True
-    low = f"{obj.base_name} {obj.raw_description}".lower()
-    return any(kw in low for kw in WRITABLE_KEYWORDS)
+    return (
+        obj.writable
+        or obj.written
+        or obj.may_have_metadata
+        or obj.death_marker
+        or any(kw in f"{obj.base_name} {obj.raw_description}".lower() for kw in WRITABLE_KEYWORDS)
+    )
+
+
+def _in_ids(obj: ServerObjectDef, ids: frozenset[int]) -> bool:
+    return obj.id in ids or (obj.is_use_dummy and obj.use_dummy_parent in ids)
 
 
 def is_antivenom_item(obj: ServerObjectDef | None) -> bool:
     """Return True for v437 antivenom items used to treat venomous snakebites."""
     if obj is None:
         return False
-    if obj.id in ANTIVENOM_OBJECT_IDS or (
-        obj.is_use_dummy and obj.use_dummy_parent in ANTIVENOM_OBJECT_IDS
-    ):
+    if _in_ids(obj, ANTIVENOM_OBJECT_IDS):
         return True
-    if obj.wall_layer or obj.floor:
-        return False
-    low = f"{obj.base_name} {obj.raw_description}".lower()
-    return "antivenom" in low
+    return (
+        not (obj.wall_layer or obj.floor)
+        and "antivenom" in f"{obj.base_name} {obj.raw_description}".lower()
+    )
 
 
 def is_healing_item(obj: ServerObjectDef | None) -> bool:
     """Return True only for real medical bandages/sterile wool pads/salves/antivenom."""
     if obj is None:
         return False
-    if obj.id in HEAL_OBJECT_IDS or (obj.is_use_dummy and obj.use_dummy_parent in HEAL_OBJECT_IDS):
+    if _in_ids(obj, HEAL_OBJECT_IDS):
         return True
     if obj.wall_layer or obj.floor:
         return False
     low = f"{obj.base_name} {obj.raw_description}".lower()
-    if "dirty" in low or "bloody" in low:
-        return False
-    return any(kw in low for kw in HEAL_KEYWORDS)
+    return "dirty" not in low and "bloody" not in low and any(kw in low for kw in HEAL_KEYWORDS)
 
 
 def is_environmental_hazard(obj: ServerObjectDef | None) -> bool:
@@ -206,7 +196,7 @@ def is_environmental_hazard(obj: ServerObjectDef | None) -> bool:
     if obj is None or obj.deadly_distance <= 0 or not obj.permanent:
         return False
     low = f"{obj.base_name} {obj.raw_description}".lower()
-    return "tattoo needle" not in low and "+tool" not in obj.raw_description.lower()
+    return "tattoo needle" not in low and "+tool" not in low
 
 
 def is_mosquito_swarm(obj: ServerObjectDef) -> bool:
@@ -233,11 +223,8 @@ def format_healed_notice(
 def is_wall_at(
     grid: ChunkGrid, world_objects: Mapping[int, ServerObjectDef], x: int, y: int
 ) -> bool:
-    wt = grid.get_tile(x, y)
-    if wt.object_id <= 0:
-        return False
-    wobj = world_objects.get(wt.object_id)
-    return wobj is not None and wobj.blocks_walking
+    oid = grid.get_tile(x, y).object_id
+    return oid > 0 and (w := world_objects.get(oid)) is not None and w.blocks_walking
 
 
 def has_wall_between(
@@ -287,9 +274,9 @@ def _next_healing_item_id(
                 return dummies[idx - 1]
     if transition_index is not None:
         for t_id in (0, -1):
-            rule = transition_index.by_key.get((held_obj.id, t_id, False, False))
-            if rule is not None and rule.new_actor > 0 and rule.new_actor in world_objects:
-                return rule.new_actor
+            r = transition_index.by_key.get((held_obj.id, t_id, False, False))
+            if r is not None and r.new_actor > 0 and r.new_actor in world_objects:
+                return r.new_actor
     empty_id = HEAL_EMPTY_CONTAINER_MAP.get(parent_id, 0)
     return empty_id if empty_id in world_objects else 0
 
@@ -307,6 +294,7 @@ def check_deadly_hazards_impl(
     animal_motion: AnimalMotionManager | None = None,
 ) -> list[PlayerEntity]:
     """Trigger lethal bleeding on players within `deadly_distance` of hazardous creatures."""
+    _LAST_HAZARD_KINDS.clear()
     injured: list[PlayerEntity] = []
     if max_rad <= 0:
         return injured
@@ -326,36 +314,35 @@ def check_deadly_hazards_impl(
                 if t.object_id <= 0:
                     continue
                 obj = world_objects.get(t.object_id)
-                if obj is None or not is_environmental_hazard(obj):
-                    continue
-                if dx * dx + dy * dy > obj.deadly_distance * obj.deadly_distance:
-                    continue
-                is_mosquito = is_mosquito_swarm(obj)
-                if is_mosquito:
-                    if already_fever:
-                        continue
-                elif already_bleeding:
-                    continue
-                if (dx != 0 or dy != 0) and has_wall_between(
-                    grid, world_objects, ent.x, ent.y, hx, hy
+                if (
+                    obj is None
+                    or not is_environmental_hazard(obj)
+                    or dx * dx + dy * dy > obj.deadly_distance * obj.deadly_distance
                 ):
                     continue
+                is_mosquito = is_mosquito_swarm(obj)
+                if (is_mosquito and already_fever) or (not is_mosquito and already_bleeding):
+                    continue
+                if (dx or dy) and has_wall_between(grid, world_objects, ent.x, ent.y, hx, hy):
+                    continue
                 if is_mosquito:
-                    ent.fever_until_ms = now_ms + FEVER_DURATION_MS
-                    ent.fever_object_id = YELLOW_FEVER_OBJECT_ID
-                    ent.emote = "ill"
-                    ent.emote_until_ms = now_ms + FEVER_DURATION_MS
+                    ent.fever_until_ms = ent.emote_until_ms = now_ms + FEVER_DURATION_MS
+                    ent.fever_object_id, ent.emote = YELLOW_FEVER_OBJECT_ID, "ill"
+                    _LAST_HAZARD_KINDS[ent.entity_id] = "fever"
                 else:
-                    ent.bleeding_until_ms = now_ms + BLEED_DURATION_MS
-                    ent.bleed_lethal_at_ms = now_ms + BLEED_DURATION_MS
+                    ent.bleeding_until_ms = ent.bleed_lethal_at_ms = now_ms + BLEED_DURATION_MS
+                    _LAST_HAZARD_KINDS[ent.entity_id] = "bleeding"
                 injured.append(ent)
                 if transition_index is not None and schedule_tile_fn is not None:
                     cooldown_id = 0
-                    attack_rule = transition_index.by_key.get((obj.id, 0, False, False))
-                    if attack_rule is not None:
-                        cand_id = attack_rule.new_actor
-                        if cand_id > 0 and cand_id != obj.id and cand_id in world_objects:
-                            cooldown_id = cand_id
+                    ar = transition_index.by_key.get((obj.id, 0, False, False))
+                    if (
+                        ar
+                        and ar.new_actor > 0
+                        and ar.new_actor != obj.id
+                        and ar.new_actor in world_objects
+                    ):
+                        cooldown_id = ar.new_actor
                     elif obj.id == 418 and 427 in world_objects:
                         cooldown_id = 427
                     if cooldown_id > 0:
@@ -363,16 +350,16 @@ def check_deadly_hazards_impl(
                             animal_motion.cancel_at(hx, hy)
                         schedule_tile_fn(hx, hy, cooldown_id, now_ms)
                         if changed_tiles_by_chunk is not None:
-                            updated = grid.get_tile(hx, hy)
+                            u = grid.get_tile(hx, hy)
                             cc, _ = world_to_chunk(hx, hy)
                             td = TileDelta(
-                                x=hx,
-                                y=hy,
-                                object_id=cooldown_id,
-                                contained_ids=updated.contained_ids,
-                                metadata_id=updated.metadata_id,
-                                floor_id=updated.floor_id,
-                                contained_sub_ids=updated.contained_sub_ids,
+                                hx,
+                                hy,
+                                cooldown_id,
+                                u.contained_ids,
+                                u.metadata_id,
+                                u.floor_id,
+                                contained_sub_ids=u.contained_sub_ids,
                             )
                             changed_tiles_by_chunk.setdefault(cc, []).append(td)
                 hit = True
@@ -390,10 +377,13 @@ def heal_bleeding_impl(
     *,
     grid: ChunkGrid | None = None,
     transition_index: TransitionIndex | None = None,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[bool, str]:
     """Bandage/treat bleeding on self or adjacent player, consuming the medical item."""
     if healer.age < 3.0 or healer.carried_by_entity_id > 0:
         return False, "当前状态无法包扎"
+    if target.disconnected_at_ms > 0:
+        return False, "目标已离线，无法包扎治疗"
     is_bleeding = target.bleeding_until_ms > now_ms or target.bleed_lethal_at_ms > 0
     has_fever = target.fever_until_ms > now_ms
     if not is_bleeding and not has_fever:
@@ -401,7 +391,7 @@ def heal_bleeding_impl(
     if max(abs(healer.x - target.x), abs(healer.y - target.y)) > 2:
         return False, "距离过远，无法包扎"
     if (
-        grid is not None
+        grid
         and healer.entity_id != target.entity_id
         and has_wall_between(grid, world_objects, healer.x, healer.y, target.x, target.y)
     ):
@@ -410,19 +400,28 @@ def heal_bleeding_impl(
     if held_obj is None or not is_healing_item(held_obj):
         return False, "需要手持绷带、无菌羊毛垫或抗蛇毒道具才能包扎治疗"
     used_antivenom = is_antivenom_item(held_obj)
-    healer.held_object_id = _next_healing_item_id(held_obj, world_objects, transition_index)
+    new_held = _next_healing_item_id(held_obj, world_objects, transition_index)
+    healer.held_object_id, healer.held_metadata_id = new_held, 0
+    healer.held_decay_time_stretch = 1.0
     healer.held_contained_ids = healer.held_contained_sub_ids = ()
     healer.held_contained_etas_ms = healer.held_contained_sub_etas_ms = ()
-    healer.held_decay_eta_ms = healer.held_metadata_id = 0
-    healer.held_decay_time_stretch = 1.0
-    target.bleeding_until_ms = 0
-    target.bleed_lethal_at_ms = 0
+    nr = (
+        lookup_auto_decay(transition_index, new_held)
+        if (new_held > 0 and transition_index)
+        else None
+    )
+    dur = compute_decay_duration_ms(nr, epoch_seconds=epoch_seconds) if nr is not None else 0
+    healer.held_decay_eta_ms = (now_ms + dur) if dur > 0 else 0
+    healer.speed_mult = compute_effective_speed_mult(
+        world_objects, healer.clothing_slots, healer.mounted_object_id, healer.held_object_id
+    )
+    target.bleeding_until_ms = target.bleed_lethal_at_ms = 0
+    if is_bleeding:
+        target.last_attacker_entity_id = 0
     if has_fever:
-        target.fever_until_ms = 0
-        target.fever_object_id = 0
+        target.fever_until_ms = target.fever_object_id = 0
         if target.emote == "ill":
-            target.emote = ""
-            target.emote_until_ms = 0
+            target.emote, target.emote_until_ms = "", 0
     target.hazard_immune_until_ms = now_ms + 3_000
     tname = public_label(target)
     prefix = f"已使用抗蛇毒道具为 {tname} " if used_antivenom else f"已为 {tname} "
@@ -445,11 +444,10 @@ def try_heal_tile_action_impl(
     *,
     grid: ChunkGrid | None = None,
     transition_index: TransitionIndex | None = None,
+    epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[bool, bool]:
     """Handle clicking self or adjacent bleeding teammate while holding a healing item."""
-    if action not in ("use", "interact", "bandage", "heal"):
-        return False, False
-    if healer.held_object_id <= 0:
+    if action not in ("use", "interact", "bandage", "heal") or healer.held_object_id <= 0:
         return False, False
     held_obj = world_objects.get(healer.held_object_id)
     if not is_healing_item(held_obj):
@@ -471,24 +469,27 @@ def try_heal_tile_action_impl(
                     break
     if target is None:
         return False, False
-
     was_bleeding = target.bleeding_until_ms > now_ms or target.bleed_lethal_at_ms > 0
-    had_fever = target.fever_until_ms > now_ms
-    used_antivenom = is_antivenom_item(held_obj)
+    had_fever, used_antivenom = target.fever_until_ms > now_ms, is_antivenom_item(held_obj)
     ok, msg = heal_bleeding_impl(
-        healer, target, world_objects, now_ms, grid=grid, transition_index=transition_index
+        healer,
+        target,
+        world_objects,
+        now_ms,
+        grid=grid,
+        transition_index=transition_index,
+        epoch_seconds=epoch_seconds,
     )
+    enc = msgspec.msgpack.encode
     if healer.session_id > 0:
         per_session.setdefault(healer.session_id, []).append(
-            msgspec.msgpack.encode(ChatEvent(0, "SYSTEM", msg, is_system=True))
+            enc(ChatEvent(0, "SYSTEM", msg, is_system=True))
         )
     if ok and target.entity_id != healer.entity_id and target.session_id > 0:
-        notice_text = format_healed_notice(
-            healer,
-            was_bleeding=was_bleeding,
-            had_fever=had_fever,
-            used_antivenom=used_antivenom,
+        txt = format_healed_notice(
+            healer, was_bleeding=was_bleeding, had_fever=had_fever, used_antivenom=used_antivenom
         )
-        notice = ChatEvent(0, "SYSTEM", notice_text, is_system=True)
-        per_session.setdefault(target.session_id, []).append(msgspec.msgpack.encode(notice))
+        per_session.setdefault(target.session_id, []).append(
+            enc(ChatEvent(0, "SYSTEM", txt, is_system=True))
+        )
     return True, ok

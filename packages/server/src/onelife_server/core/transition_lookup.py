@@ -31,6 +31,14 @@ def _is_full_multi_use_base(obj: ServerObjectDef | None) -> bool:
     return obj is not None and not obj.is_use_dummy and obj.num_uses > 1
 
 
+def _is_single_or_last_use(obj: ServerObjectDef | None) -> bool:
+    if obj is None:
+        return False
+    if obj.is_use_dummy:
+        return obj.use_dummy_index == 0
+    return obj.num_uses <= 1
+
+
 def _lookup_with_last_use_fallback(
     by_key: Mapping[TransitionKey, TransitionRule],
     actor_id: int,
@@ -164,10 +172,13 @@ def lookup_transition(
     if actor_id < 0:
         return None, False
 
-    # Empty-ground placement fallback `(actor, -1, False, False)` ONLY when `new_target > 0`.
+    # Empty-ground placement fallback `(actor, -1, LA?, False)` ONLY when `new_target > 0`.
     # Never fall back to generic consume / water-refill / tool-break `(actor, -1) -> (_, 0)` rules.
     if target_id == 0 and actor_id > 0:
-        generic_ground = index.by_key.get((actor_id, -1, False, False))
+        check_last = last_use_actor or _is_single_or_last_use(actor_obj)
+        generic_ground = index.by_key.get((actor_id, -1, True, False)) if check_last else None
+        if generic_ground is None or generic_ground.new_target <= 0:
+            generic_ground = index.by_key.get((actor_id, -1, False, False))
         if generic_ground is not None and generic_ground.new_target > 0:
             return generic_ground, False
 

@@ -113,10 +113,12 @@ static func update_clothing_slots(bar: EquipmentBar, ed: Dictionary) -> void:
 static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slots: int) -> void:
 	bar._mounted_object_id = int(ed.get("mounted_object_id", 0))
 	bar._mounted_contained_ids.clear()
+	bar._mounted_contained_raw_indices.clear()
 	for mch: Node in bar._mount_contained_box.get_children():
 		bar._mount_contained_box.remove_child(mch)
 		mch.queue_free()
 	if bar._mounted_object_id <= 0:
+		bar._mount_contained_page_offset = 0
 		bar._mount_icon.texture = null
 		bar._mount_contained_box.visible = false
 		bar._mount_panel.visible = false
@@ -130,6 +132,7 @@ static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slot
 			var moid: int = int(mcont_arr[raw_idx])
 			if moid > 0:
 				bar._mounted_contained_ids.append(moid)
+				bar._mounted_contained_raw_indices.append(raw_idx)
 				m_sub_lists.append(_extract_sub_ids(raw_msub, raw_idx))
 	var m_name: String = bar._resolve_name(bar._mounted_object_id)
 	bar._mount_lbl.text = (
@@ -146,20 +149,26 @@ static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slot
 			m_item_names.append(_format_item_with_subs(bar, bar._mounted_contained_ids[mi_all], m_subs))
 		m_tip += " | 载具内含(%d): %s" % [bar._mounted_contained_ids.size(), ", ".join(m_item_names)]
 		bar._mount_contained_box.visible = true
-		var m_capped_total: int = mini(bar._mounted_contained_ids.size(), EquipmentBar.MAX_CONTAINED_SLOTS)
-		var m_show_n: int = mini(m_capped_total, maxi(1, max_mount_slots))
+		var m_total: int = bar._mounted_contained_ids.size()
+		var m_page_size: int = maxi(1, mini(EquipmentBar.MAX_CONTAINED_SLOTS, max_mount_slots))
+		if m_total <= m_page_size or bar._mount_contained_page_offset < 0 or bar._mount_contained_page_offset >= m_total:
+			bar._mount_contained_page_offset = 0
+		var m_start: int = bar._mount_contained_page_offset
+		var m_end: int = mini(m_total, m_start + m_page_size)
 		var m_slot_w: float = 20.0 if bar._compact_mode else 22.0
-		for mi: int in range(m_show_n):
+		for mi: int in range(m_start, m_end):
 			var m_item_id: int = bar._mounted_contained_ids[mi]
+			var m_raw_idx: int = bar._mounted_contained_raw_indices[mi]
 			var m_slot_subs: Array[int] = m_sub_lists[mi]
 			var m_sub_p: PanelContainer = PanelContainer.new()
 			m_sub_p.custom_minimum_size = Vector2(m_slot_w, 24.0)
-			m_sub_p.mouse_filter = Control.MOUSE_FILTER_PASS
+			m_sub_p.mouse_filter = Control.MOUSE_FILTER_STOP
 			m_sub_p.add_theme_stylebox_override("panel", bar._style_mount_sub_slot)
 			var m_slot_tip: String = "载具内: %s (#%d)" % [bar._resolve_name(m_item_id), m_item_id]
 			if not m_slot_subs.is_empty():
 				m_slot_tip += " | 内含(%d): %s" % [m_slot_subs.size(), _format_sub_names(bar, m_slot_subs)]
-			m_sub_p.tooltip_text = m_slot_tip
+			m_sub_p.tooltip_text = m_slot_tip + " [点击取出]"
+			var _ce_msub: int = m_sub_p.gui_input.connect(bar._on_mount_contained_slot_gui_input.bind(m_raw_idx, m_item_id))
 			var m_tex: Texture2D = bar._resolve_tex(m_item_id, 20)
 			if m_tex != null:
 				var mic2: TextureRect = EquipmentBarBuilder.make_icon_rect(16.0)
@@ -172,22 +181,26 @@ static func update_mount_panel(bar: EquipmentBar, ed: Dictionary, max_mount_slot
 				mlbl2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 				m_sub_p.add_child(mlbl2)
 			bar._mount_contained_box.add_child(m_sub_p)
-		if bar._mounted_contained_ids.size() > m_show_n:
-			var m_extra: int = bar._mounted_contained_ids.size() - m_show_n
+		if m_total > m_page_size:
+			var m_extra: int = m_total - (m_end - m_start)
 			var m_more_p: PanelContainer = PanelContainer.new()
 			m_more_p.custom_minimum_size = Vector2(22.0 if bar._compact_mode else 24.0, 24.0)
-			m_more_p.mouse_filter = Control.MOUSE_FILTER_PASS
+			m_more_p.mouse_filter = Control.MOUSE_FILTER_STOP
 			m_more_p.add_theme_stylebox_override("panel", bar._style_mount_sub_slot)
 			var m_rem_names: PackedStringArray = PackedStringArray()
-			for rmi: int in range(m_show_n, bar._mounted_contained_ids.size()):
+			for rmi: int in range(m_total):
+				if rmi >= m_start and rmi < m_end:
+					continue
 				var rem_subs: Array[int] = m_sub_lists[rmi]
 				m_rem_names.append(_format_item_with_subs(bar, bar._mounted_contained_ids[rmi], rem_subs))
-			m_more_p.tooltip_text = "其余 %d 件: %s" % [m_extra, ", ".join(m_rem_names)]
+			m_more_p.tooltip_text = "其余 %d 件: %s [点击翻页]" % [m_extra, ", ".join(m_rem_names)]
+			var _ce_mmore: int = m_more_p.gui_input.connect(bar._on_mount_contained_more_gui_input)
 			var m_more_lbl: Label = UiTheme.make_label("+%d" % m_extra, UiTheme.COLOR_GOLD, 10)
 			m_more_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			m_more_p.add_child(m_more_lbl)
 			bar._mount_contained_box.add_child(m_more_p)
 	else:
+		bar._mount_contained_page_offset = 0
 		bar._mount_contained_box.visible = false
 	bar._mount_panel.tooltip_text = m_tip
 	bar._mount_panel.visible = true
@@ -204,22 +217,30 @@ static func rebuild_contained_slots(
 		ch.queue_free()
 	var arr: Array = raw_contained if raw_contained is Array else []
 	var valid_ids: Array[int] = []
+	var valid_raw_indices: Array[int] = []
 	var valid_subs: Array = []
 	for raw_idx: int in range(arr.size()):
 		var oid: int = int(arr[raw_idx])
 		if oid > 0:
 			valid_ids.append(oid)
+			valid_raw_indices.append(raw_idx)
 			valid_subs.append(_extract_sub_ids(raw_sub_ids, raw_idx))
 	bar._contained_ids = valid_ids
+	bar._contained_raw_indices = valid_raw_indices
 	bar._contained_count = valid_ids.size()
 	if valid_ids.is_empty():
+		bar._contained_page_offset = 0
 		bar._contained_box.visible = false
 		return
 	bar._contained_box.visible = true
-	var capped_total: int = mini(valid_ids.size(), EquipmentBar.MAX_CONTAINED_SLOTS)
-	var show_n: int = mini(capped_total, maxi(1, max_visible))
+	var total_n: int = valid_ids.size()
+	var page_size: int = maxi(1, mini(EquipmentBar.MAX_CONTAINED_SLOTS, max_visible))
+	if total_n <= page_size or bar._contained_page_offset < 0 or bar._contained_page_offset >= total_n:
+		bar._contained_page_offset = 0
+	var start_idx: int = bar._contained_page_offset
+	var end_idx: int = mini(total_n, start_idx + page_size)
 	var sub_w: float = 24.0 if bar._compact_mode else 30.0
-	for i: int in range(show_n):
+	for i: int in range(start_idx, end_idx):
 		var oid: int = valid_ids[i]
 		var slot_subs: Array[int] = valid_subs[i]
 		var sub_p: PanelContainer = PanelContainer.new()
@@ -230,7 +251,8 @@ static func rebuild_contained_slots(
 		if not slot_subs.is_empty():
 			sub_tip += " | 内含(%d): %s" % [slot_subs.size(), _format_sub_names(bar, slot_subs)]
 		sub_p.tooltip_text = sub_tip + " [点击取出]"
-		var _ce_sub: int = sub_p.gui_input.connect(bar._on_contained_slot_gui_input.bind(i, oid))
+		var raw_slot_idx: int = valid_raw_indices[i]
+		var _ce_sub: int = sub_p.gui_input.connect(bar._on_contained_slot_gui_input.bind(raw_slot_idx, oid))
 		var tex: Texture2D = bar._resolve_tex(oid, 22)
 		if tex != null:
 			var ic: TextureRect = EquipmentBarBuilder.make_icon_rect(22.0)
@@ -243,17 +265,20 @@ static func rebuild_contained_slots(
 			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			sub_p.add_child(lbl)
 		bar._contained_box.add_child(sub_p)
-	if valid_ids.size() > show_n:
-		var extra_n: int = valid_ids.size() - show_n
+	if total_n > page_size:
+		var extra_n: int = total_n - (end_idx - start_idx)
 		var more_p: PanelContainer = PanelContainer.new()
 		more_p.custom_minimum_size = Vector2(24.0 if bar._compact_mode else 28.0, 36.0)
 		more_p.mouse_filter = Control.MOUSE_FILTER_STOP
 		more_p.add_theme_stylebox_override("panel", bar._style_sub_slot)
 		var rem_names: PackedStringArray = PackedStringArray()
-		for ri: int in range(show_n, valid_ids.size()):
+		for ri: int in range(total_n):
+			if ri >= start_idx and ri < end_idx:
+				continue
 			var rem_subs: Array[int] = valid_subs[ri]
 			rem_names.append(_format_item_with_subs(bar, valid_ids[ri], rem_subs))
-		more_p.tooltip_text = "其余 %d 件: %s" % [extra_n, ", ".join(rem_names)]
+		more_p.tooltip_text = "其余 %d 件: %s [点击翻页]" % [extra_n, ", ".join(rem_names)]
+		var _ce_more: int = more_p.gui_input.connect(bar._on_contained_more_gui_input)
 		var more_lbl: Label = UiTheme.make_label("+%d" % extra_n, UiTheme.COLOR_GOLD, 11)
 		more_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		more_p.add_child(more_lbl)

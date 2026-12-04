@@ -37,14 +37,19 @@ func _init() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hdr.add_child(title)
 	var close_btn: Button = UiTheme.make_button("X")
+	close_btn.focus_mode = Control.FOCUS_NONE
 	var _ce: int = close_btn.pressed.connect(func() -> void: set_panel_visible(false))
 	hdr.add_child(close_btn)
 
 	_log = RichTextLabel.new()
 	_log.bbcode_enabled = false
 	_log.selection_enabled = true
+	_log.focus_mode = Control.FOCUS_NONE
 	_log.scroll_following = true
+	_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_log.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_log.add_theme_font_size_override("normal_font_size", 13)
+	_log.add_theme_constant_override("line_separation", 2)
 	vbox.add_child(_log)
 
 	var hbox: HBoxContainer = HBoxContainer.new()
@@ -57,6 +62,7 @@ func _init() -> void:
 	_ce = _input.gui_input.connect(_on_input_gui_input)
 	hbox.add_child(_input)
 	var run_btn: Button = UiTheme.make_button("执行")
+	run_btn.focus_mode = Control.FOCUS_NONE
 	_ce = run_btn.pressed.connect(func() -> void: _on_submit(_input.text))
 	hbox.add_child(run_btn)
 
@@ -106,9 +112,13 @@ func toggle_panel() -> void:
 		set_panel_visible(false)
 
 func _normalize_cmd(raw: String) -> String:
-	var cmd: String = raw.replace("\t", " ").replace("\n", " ").replace("\r", " ").strip_edges()
+	var cmd: String = raw.replace("\u3000", " ").replace("\t", " ").replace("\n", " ").replace("\r", " ").strip_edges()
+	if cmd == "":
+		return ""
 	if cmd.begins_with("／"):
 		cmd = "/" + cmd.substr(1)
+	elif not cmd.begins_with("/"):
+		cmd = "/" + cmd
 	return cmd
 
 func _is_dangerous_cmd(cmd: String) -> bool:

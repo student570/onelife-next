@@ -5,7 +5,8 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 
-from onelife_schema import ServerWorldBundle, TileDelta
+import msgspec
+from onelife_schema import ServerObjectDef, ServerWorldBundle, TileDelta, TransitionRule
 
 from onelife_server.core.containers import unstretch_eta_on_remove
 from onelife_server.core.step_kernel import AuditEventDelta
@@ -18,6 +19,7 @@ from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, TileState, wo
 from onelife_server.world.decay_ops_drop import (
     FLOOR_DECAY_SLOT_INDEX,
     drop_item_to_world,
+    filter_restretch_sub_slots,
     normalize_sub_tuples,
     schedule_tile_slot_timers,
 )
@@ -26,6 +28,29 @@ from onelife_server.world.timing_wheel import (
     compute_decay_duration_ms,
     encode_sub_slot_index,
 )
+
+
+def _fits_container(cont_obj: ServerObjectDef | None, item_obj: ServerObjectDef | None) -> bool:
+    return (
+        cont_obj is None
+        or item_obj is None
+        or (
+            item_obj.containable
+            and not item_obj.permanent
+            and item_obj.contain_size <= cont_obj.slot_size
+        )
+    )
+
+
+def _resolve_decay_target(
+    rule: TransitionRule, cur_oid: int, world_bundle: ServerWorldBundle, rng: random.Random
+) -> int:
+    new_oid = rule.new_target
+    if rule.target_change_chance < 1.0 and (
+        rule.target_change_chance <= 0.0 or rng.random() >= rule.target_change_chance
+    ):
+        new_oid = rule.new_target_no_change if rule.new_target_no_change >= 0 else cur_oid
+    return resolve_prob_set(new_oid, world_bundle.categories, rng)
 
 
 def process_floor_decay(
@@ -54,13 +79,9 @@ def process_floor_decay(
         return
     rule = lookup_auto_decay(transition_index, cur.floor_id)
     if rule is None:
+        grid.set_tile(x, y, msgspec.structs.replace(cur, floor_decay_eta_ms=0))
         return
-    new_floor = rule.new_target
-    if rule.target_change_chance < 1.0 and (
-        rule.target_change_chance <= 0.0 or rng.random() >= rule.target_change_chance
-    ):
-        new_floor = rule.new_target_no_change if rule.new_target_no_change >= 0 else cur.floor_id
-    new_floor = resolve_prob_set(new_floor, world_bundle.categories, rng)
+    new_floor = _resolve_decay_target(rule, cur.floor_id, world_bundle, rng)
 
     new_floor_obj = world_bundle.objects.get(new_floor) if new_floor > 0 else None
     final_floor = (
@@ -81,16 +102,10 @@ def process_floor_decay(
     grid.set_tile(
         x,
         y,
-        TileState(
-            object_id=cur.object_id,
-            contained_ids=cur.contained_ids,
+        msgspec.structs.replace(
+            cur,
             metadata_id=next_meta,
-            decay_eta_ms=cur.decay_eta_ms,
-            decay_time_stretch=cur.decay_time_stretch,
-            contained_decay_etas_ms=cur.contained_decay_etas_ms,
             floor_id=final_floor,
-            contained_sub_ids=cur.contained_sub_ids,
-            contained_sub_etas_ms=cur.contained_sub_etas_ms,
             floor_decay_eta_ms=next_floor_eta,
         ),
     )
@@ -160,12 +175,7 @@ def process_contained_slot_decay(
         )
         return
 
-    new_oid = rule.new_target
-    if rule.target_change_chance < 1.0 and (
-        rule.target_change_chance <= 0.0 or rng.random() >= rule.target_change_chance
-    ):
-        new_oid = rule.new_target_no_change if rule.new_target_no_change >= 0 else expected_oid
-    new_oid = resolve_prob_set(new_oid, world_bundle.categories, rng)
+    new_oid = _resolve_decay_target(rule, expected_oid, world_bundle, rng)
 
     cont_obj = world_bundle.objects.get(cur.object_id)
     stretch = cont_obj.slot_time_stretch if cont_obj is not None else 1.0
@@ -200,37 +210,73 @@ def process_contained_slot_decay(
             timing_wheel, x, y, tuple(new_ids), tuple(new_etas), norm_ids_tmp, norm_etas_tmp
         )
     else:
-        next_eta = 0
         next_rule = lookup_auto_decay(transition_index, new_oid)
-        if next_rule is not None:
-            dur = compute_decay_duration_ms(
-                next_rule, epoch_seconds=epoch_seconds, time_stretch=stretch
+        new_slot_obj = world_bundle.objects.get(new_oid)
+        if new_oid != expected_oid and not _fits_container(cont_obj, new_slot_obj):
+            spill_eta = 0
+            if next_rule is not None:
+                raw_dur = compute_decay_duration_ms(next_rule, epoch_seconds=epoch_seconds)
+                if raw_dur > 0:
+                    spill_eta = now_ms + raw_dur
+            spilled_sub_items.append((new_oid, spill_eta))
+            new_ids.pop(slot_idx)
+            new_etas.pop(slot_idx)
+            popped_subs = new_sub_ids.pop(slot_idx) if slot_idx < len(new_sub_ids) else ()
+            popped_sub_etas = new_sub_etas.pop(slot_idx) if slot_idx < len(new_sub_etas) else ()
+            for s_idx, s_oid in enumerate(popped_subs):
+                if s_oid > 0:
+                    s_eta = popped_sub_etas[s_idx] if s_idx < len(popped_sub_etas) else 0
+                    spilled_sub_items.append(
+                        (s_oid, unstretch_eta_on_remove(s_eta, now_ms, old_slot_stretch))
+                    )
+            timing_wheel.cancel_all_slots(x, y)
+            norm_ids_tmp, norm_etas_tmp = normalize_sub_tuples(new_sub_ids, new_sub_etas)
+            schedule_tile_slot_timers(
+                timing_wheel, x, y, tuple(new_ids), tuple(new_etas), norm_ids_tmp, norm_etas_tmp
             )
-            if dur > 0:
-                next_eta = now_ms + dur
-                timing_wheel.schedule_tile(x, y, new_oid, next_eta, slot_index=slot_idx)
-        new_ids[slot_idx] = new_oid
-        new_etas[slot_idx] = next_eta
-        if new_oid != expected_oid:
-            new_slot_obj = world_bundle.objects.get(new_oid)
-            if new_slot_obj is not None and slot_idx < len(new_sub_ids):
+        else:
+            next_eta = 0
+            if next_rule is not None:
+                dur = compute_decay_duration_ms(
+                    next_rule, epoch_seconds=epoch_seconds, time_stretch=stretch
+                )
+                if dur > 0:
+                    next_eta = now_ms + dur
+                    timing_wheel.schedule_tile(x, y, new_oid, next_eta, slot_index=slot_idx)
+            new_ids[slot_idx] = new_oid
+            new_etas[slot_idx] = next_eta
+            if new_oid != expected_oid and new_slot_obj is not None and slot_idx < len(new_sub_ids):
                 old_subs = new_sub_ids[slot_idx]
-                old_sub_etas = new_sub_etas[slot_idx] if slot_idx < len(new_sub_etas) else ()
-                keep_n = max(0, new_slot_obj.num_slots)
-                if len(old_subs) > keep_n:
-                    for s_idx in range(keep_n, len(old_subs)):
+                if old_subs:
+                    old_sub_etas = new_sub_etas[slot_idx] if slot_idx < len(new_sub_etas) else ()
+                    for s_idx in range(len(old_subs)):
                         timing_wheel.cancel_tile(
                             x, y, slot_index=encode_sub_slot_index(slot_idx, s_idx)
                         )
-                        s_oid = old_subs[s_idx]
-                        if s_oid > 0:
-                            s_eta = old_sub_etas[s_idx] if s_idx < len(old_sub_etas) else 0
-                            spilled_sub_items.append(
-                                (s_oid, unstretch_eta_on_remove(s_eta, now_ms, old_slot_stretch))
+                    kept_s_ids, kept_s_etas, spilled_s = filter_restretch_sub_slots(
+                        world_bundle.objects,
+                        new_slot_obj,
+                        old_subs,
+                        old_sub_etas,
+                        old_slot_stretch,
+                        now_ms,
+                    )
+                    spilled_sub_items.extend(spilled_s)
+                    new_sub_ids[slot_idx] = kept_s_ids
+                    while len(new_sub_etas) <= slot_idx:
+                        new_sub_etas.append(())
+                    new_sub_etas[slot_idx] = kept_s_etas
+                    for ns_idx, (s_oid, ns_eta) in enumerate(
+                        zip(kept_s_ids, kept_s_etas, strict=True)
+                    ):
+                        if s_oid > 0 and ns_eta > 0:
+                            timing_wheel.schedule_tile(
+                                x,
+                                y,
+                                s_oid,
+                                ns_eta,
+                                slot_index=encode_sub_slot_index(slot_idx, ns_idx),
                             )
-                    new_sub_ids[slot_idx] = old_subs[:keep_n]
-                    if slot_idx < len(new_sub_etas):
-                        new_sub_etas[slot_idx] = old_sub_etas[:keep_n]
 
     final_sub_ids, final_sub_etas = normalize_sub_tuples(
         new_sub_ids[: len(new_ids)], new_sub_etas[: len(new_ids)]
@@ -299,6 +345,7 @@ def process_contained_sub_slot_decay(
     rng: random.Random,
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
     decay_events: list[AuditEventDelta],
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
 ) -> None:
     """Advance due auto-decay timer for a level-2 nested item in a ground container."""
     cur = grid.get_tile(x, y)
@@ -350,17 +397,25 @@ def process_contained_sub_slot_decay(
         )
         return
 
-    new_oid = rule.new_target
-    if rule.target_change_chance < 1.0 and (
-        rule.target_change_chance <= 0.0 or rng.random() >= rule.target_change_chance
-    ):
-        new_oid = rule.new_target_no_change if rule.new_target_no_change >= 0 else expected_oid
-    new_oid = resolve_prob_set(new_oid, world_bundle.categories, rng)
+    new_oid = _resolve_decay_target(rule, expected_oid, world_bundle, rng)
 
     inner_cont_obj = world_bundle.objects.get(cur.contained_ids[parent_idx])
     stretch = inner_cont_obj.slot_time_stretch if inner_cont_obj is not None else 1.0
-
-    if new_oid <= 0:
+    spilled_sub_items: list[tuple[int, int]] = []
+    next_rule = lookup_auto_decay(transition_index, new_oid) if new_oid > 0 else None
+    eject_sub = (
+        new_oid > 0
+        and new_oid != expected_oid
+        and not _fits_container(inner_cont_obj, world_bundle.objects.get(new_oid))
+    )
+    if new_oid <= 0 or eject_sub:
+        if eject_sub:
+            spill_eta = 0
+            if next_rule is not None:
+                raw_dur = compute_decay_duration_ms(next_rule, epoch_seconds=epoch_seconds)
+                if raw_dur > 0:
+                    spill_eta = now_ms + raw_dur
+            spilled_sub_items.append((new_oid, spill_eta))
         all_sub_ids[parent_idx].pop(sub_idx)
         all_sub_etas[parent_idx].pop(sub_idx)
         final_sub_ids, final_sub_etas = normalize_sub_tuples(
@@ -378,7 +433,6 @@ def process_contained_sub_slot_decay(
         )
     else:
         next_eta = 0
-        next_rule = lookup_auto_decay(transition_index, new_oid)
         if next_rule is not None:
             dur = compute_decay_duration_ms(
                 next_rule, epoch_seconds=epoch_seconds, time_stretch=stretch
@@ -386,11 +440,7 @@ def process_contained_sub_slot_decay(
             if dur > 0:
                 next_eta = now_ms + dur
                 timing_wheel.schedule_tile(
-                    x,
-                    y,
-                    new_oid,
-                    next_eta,
-                    slot_index=encode_sub_slot_index(parent_idx, sub_idx),
+                    x, y, new_oid, next_eta, slot_index=encode_sub_slot_index(parent_idx, sub_idx)
                 )
         all_sub_ids[parent_idx][sub_idx] = new_oid
         all_sub_etas[parent_idx][sub_idx] = next_eta
@@ -427,3 +477,18 @@ def process_contained_sub_slot_decay(
         )
     )
     decay_events.append(AuditEventDelta("sub_slot_decay", now_ms, 0, x, y, new_oid))
+    for sp_oid, sp_eta in spilled_sub_items:
+        drop_item_to_world(
+            grid=grid,
+            timing_wheel=timing_wheel,
+            transition_index=transition_index,
+            epoch_seconds=epoch_seconds,
+            cx=x,
+            cy=y,
+            oid=sp_oid,
+            eta_ms=sp_eta,
+            ensure_chunk_fn=ensure_chunk_fn,
+            world_objects=world_bundle.objects,
+            now_ms=now_ms,
+            changed_tiles_by_chunk=changed_tiles_by_chunk,
+        )

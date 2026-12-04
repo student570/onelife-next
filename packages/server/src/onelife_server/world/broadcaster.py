@@ -6,7 +6,7 @@ from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 
 import msgspec
-from onelife_schema import ChunkDeltaBatch, EntityDelta, EntityDeltaBatch, TileDelta
+from onelife_schema import ChunkDeltaBatch, EntityDelta, EntityDeltaBatch, RoleLevel, TileDelta
 
 from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.entities import EntityTable, PlayerEntity
@@ -232,7 +232,7 @@ def build_tick_broadcast(
             continue
         packets = per_session.setdefault(sid, [])
         desired_aoi = set(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
-        if ent.vog_enabled:
+        if ent.vog_enabled and ent.role == RoleLevel.ADMIN:
             desired_aoi.update(entities_by_chunk.keys())
             desired_aoi.update(grid.loaded_chunk_coords())
             chunk_budget = MAX_VOG_NEW_CHUNKS_PER_TICK
@@ -276,7 +276,7 @@ def build_tick_broadcast(
         visible_now: set[int] = set()
         visible_entities: list[PlayerEntity] = []
         candidates: list[PlayerEntity]
-        if ent.vog_enabled:
+        if ent.vog_enabled and ent.role == RoleLevel.ADMIN:
             candidates = all_ents
         else:
             candidates = []

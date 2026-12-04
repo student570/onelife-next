@@ -7,6 +7,11 @@ from pathlib import Path
 from onelife_schema.assets import SpriteMeta
 from PIL import Image
 
+from onelife_asset_compiler._overlay_helpers import (
+    compute_uniform_hd_scale,
+    resolve_sprite_hd_path,
+)
+
 
 def _compute_remappable(tag: str) -> tuple[bool, bool]:
     """Match spriteBank.cpp setupRemappable()."""
@@ -61,10 +66,14 @@ def parse_sprite_txt(
     )
 
 
-def load_all_sprites(data_dir: Path) -> tuple[dict[int, SpriteMeta], list[str]]:
-    """Load all numeric sprites/*.txt records from OneLifeData7."""
+def load_all_sprites(
+    data_dir: Path,
+    *,
+    art_overlay_dir: Path | None = None,
+    sprites_hd_dir: Path | None = None,
+) -> tuple[dict[int, SpriteMeta], list[str]]:
+    """Load all numeric sprites/*.txt records from OneLifeData7 and optional HD overlays."""
     sprites_dir = data_dir / "sprites"
-    hd_dir = data_dir / "sprites_hd"
     sprites: dict[int, SpriteMeta] = {}
     errors: list[str] = []
 
@@ -81,8 +90,15 @@ def load_all_sprites(data_dir: Path) -> tuple[dict[int, SpriteMeta], list[str]]:
         except ValueError:
             errors.append(f"Non-numeric sprite metadata filename: {txt_path.name}")
             continue
-        has_hd = (hd_dir / f"{sprite_id}.png").is_file()
-        has_tga = (sprites_dir / f"{sprite_id}.tga").is_file()
+        hd_path = resolve_sprite_hd_path(
+            data_dir,
+            sprite_id,
+            art_overlay_dir=art_overlay_dir,
+            sprites_hd_dir=sprites_hd_dir,
+        )
+        has_hd = hd_path is not None
+        tga_path = sprites_dir / f"{sprite_id}.tga"
+        has_tga = tga_path.is_file()
         if not has_hd and not has_tga:
             errors.append(f"Sprite {sprite_id} has {txt_path.name} but neither .png nor .tga")
             continue
@@ -91,13 +107,12 @@ def load_all_sprites(data_dir: Path) -> tuple[dict[int, SpriteMeta], list[str]]:
             continue
         try:
             hd_scale = 1.0
-            if has_hd and has_tga:
-                with Image.open(hd_dir / f"{sprite_id}.png") as hd_im:
-                    hd_w = hd_im.size[0]
-                with Image.open(sprites_dir / f"{sprite_id}.tga") as tga_im:
-                    tga_w = tga_im.size[0]
-                if tga_w > 0:
-                    hd_scale = hd_w / float(tga_w)
+            if hd_path is not None and has_tga:
+                with Image.open(hd_path) as hd_im:
+                    hd_size = hd_im.size
+                with Image.open(tga_path) as tga_im:
+                    tga_size = tga_im.size
+                hd_scale = compute_uniform_hd_scale(sprite_id, hd_size, tga_size)
             text = txt_path.read_text(encoding="utf-8")
             sprites[sprite_id] = parse_sprite_txt(sprite_id, text, has_hd, hd_scale=hd_scale)
         except (ValueError, UnicodeDecodeError, OSError) as exc:

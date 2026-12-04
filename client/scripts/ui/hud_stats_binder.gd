@@ -86,9 +86,10 @@ static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
 	var eid: int = int(msg.get("player_entity_id", 0))
 	hud._local_entity_id = eid
 	hud.login_screen.commit_pending_prefs()
-	var is_admin: bool = str(msg.get("role", "player")) == "admin"
-	for btn: Button in [hud._social_btn, hud._recipe_btn, hud._help_btn]:
+	var is_admin: bool = str(msg.get("role", "player")).strip_edges().to_lower() == "admin"
+	for btn: Button in [hud._chat_btn, hud._social_btn, hud._recipe_btn, hud._help_btn]:
 		btn.visible = true
+	hud._chat_open = false
 	hud._admin_btn.visible = is_admin
 	hud.admin_panel.set_admin_enabled(is_admin)
 	hud.recipe_panel.asset_loader = hud.asset_loader
@@ -190,9 +191,15 @@ static func apply_visibility(hud: HudPanel) -> void:
 	hud._tr_v.visible = show_game
 	hud._net_dot.visible = show_game
 	hud.chat_panel.set_no_chat(ClientSettings.get_int("noChat", 0) == 1)
-	hud.chat_panel.visible = show_game and hud._local_entity_id > 0
+	var allow_chat: bool = show_game and hud._local_entity_id > 0 and hud._chat_open
+	if hud.chat_panel.visible != allow_chat:
+		hud.chat_panel.visible = allow_chat
+		if not allow_chat:
+			hud.chat_panel.unfocus_input()
+	refresh_chat_button(hud)
 	if not show_game or ClientSettings.get_int("tutorialEnabled", 1) == 0:
 		hud._hint_panel.visible = false
+	HudModalCoordinator.sync_invite_banner_suppression(hud)
 
 
 static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
@@ -245,8 +252,10 @@ static func reset_session(hud: HudPanel) -> void:
 	hud.equipment_bar.reset()
 	hud.compass_widget.reset()
 	hud.status_vignette.reset()
-	for btn: Button in [hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
+	for btn: Button in [hud._chat_btn, hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
 		btn.visible = false
+	hud._chat_open = false
+	refresh_chat_button(hud)
 	hud._vog_banner.visible = false
 	for pip: ColorRect in hud._food_pips:
 		pip.color = Color(0.25, 0.18, 0.12, 0.7)
@@ -302,3 +311,30 @@ static func reset_session(hud: HudPanel) -> void:
 	refresh_condition(hud)
 	hud._lineage_label.text = "谱系: 未进入世界"
 	hud._update_modal_backdrop()
+
+
+static func set_chat_panel_visible(hud: HudPanel, open: bool) -> void:
+	if hud.chat_panel == null:
+		return
+	var can_open: bool = open and hud._game_ui_active and hud._local_entity_id > 0
+	hud._chat_open = can_open
+	var allow_visible: bool = can_open and ClientSettings.get_int("hideGameUI", 0) == 0
+	hud.chat_panel.set_panel_visible(allow_visible)
+	refresh_chat_button(hud)
+
+
+static func on_chat_panel_toggled(hud: HudPanel, is_open: bool) -> void:
+	hud._chat_open = is_open
+	refresh_chat_button(hud)
+
+
+static func refresh_chat_button(hud: HudPanel) -> void:
+	if hud._chat_btn == null:
+		return
+	var unread: int = hud.chat_panel.get_unread_count() if hud.chat_panel != null else 0
+	if hud._chat_open and hud.chat_panel != null and hud.chat_panel.visible:
+		hud._chat_btn.text = "收起聊天"
+	elif unread > 0:
+		hud._chat_btn.text = "聊天 (%d)" % unread
+	else:
+		hud._chat_btn.text = "聊天 [Enter]"

@@ -201,12 +201,15 @@ func _on_toggle_key_visibility() -> void:
 	key_toggle_btn.text = "显示" if key_edit.secret else "隐藏"
 
 
-func refresh_asset_status(loader: AssetBundleLoader) -> void:
+func refresh_asset_status(loader: AssetBundleLoader, catalog_missing: bool = false) -> void:
 	if asset_badge_lbl == null:
 		return
 	if loader != null and loader.loaded:
 		asset_badge_lbl.text = "资产包: 已就绪 (%d 物品)" % loader.base_objects.size()
 		asset_badge_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
+	elif catalog_missing:
+		asset_badge_lbl.text = "资产包: 缺失 (未找到 client_catalog.msgpack)"
+		asset_badge_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON)
 	else:
 		asset_badge_lbl.text = "资产包: 离线基础模式"
 		asset_badge_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MUTED)

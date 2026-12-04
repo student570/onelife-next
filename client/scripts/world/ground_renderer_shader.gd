@@ -11,13 +11,13 @@ const BIOME_COUNT: int = 7
 const GROUND_SHADER_CODE: String = """
 shader_type canvas_item;
 
-uniform sampler2D ground_0 : repeat_enable, filter_linear;
-uniform sampler2D ground_1 : repeat_enable, filter_linear;
-uniform sampler2D ground_2 : repeat_enable, filter_linear;
-uniform sampler2D ground_3 : repeat_enable, filter_linear;
-uniform sampler2D ground_4 : repeat_enable, filter_linear;
-uniform sampler2D ground_5 : repeat_enable, filter_linear;
-uniform sampler2D ground_6 : repeat_enable, filter_linear;
+uniform sampler2D ground_0 : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ground_1 : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ground_2 : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ground_3 : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ground_4 : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ground_5 : repeat_enable, filter_linear_mipmap;
+uniform sampler2D ground_6 : repeat_enable, filter_linear_mipmap;
 uniform vec2 chunk_origin = vec2(0.0, 0.0);
 uniform vec4 repeat_a = vec4(4.0, 4.0, 4.0, 4.0);
 uniform vec4 repeat_b = vec4(4.0, 4.0, 4.0, 4.0);
@@ -152,12 +152,16 @@ static func apply_fallback_sprite(sp: Sprite2D, grid: PackedByteArray, loader: A
 	var primary_biome: int = int(grid[0]) if not grid.is_empty() else 0
 	var tex: Texture2D = loader.get_ground_texture(primary_biome) if loader != null else null
 	sp.texture = tex
+	sp.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	if tex != null:
 		var sz: Vector2 = tex.get_size()
 		if sz.x > 0.0 and sz.y > 0.0:
 			sp.texture_repeat = CanvasItem.TEXTURE_REPEAT_ENABLED
 			sp.region_enabled = true
-			var px_x: float = 128.0 if sz.x >= 256.0 else sz.x
-			var px_y: float = 128.0 if sz.y >= 256.0 else sz.y
+			var m_span: float = AssetTextureStore.get_manifest_ground_tile_span(loader, primary_biome)
+			var span_x: float = m_span if m_span > 0.0 else (AssetTextureStore.DEFAULT_GROUND_TILE_SPAN if sz.x >= AssetTextureStore.MIN_TILED_GROUND_PX else 1.0)
+			var span_y: float = m_span if m_span > 0.0 else (AssetTextureStore.DEFAULT_GROUND_TILE_SPAN if sz.y >= AssetTextureStore.MIN_TILED_GROUND_PX else 1.0)
+			var px_x: float = sz.x / span_x
+			var px_y: float = sz.y / span_y
 			sp.region_rect = Rect2(0.0, 0.0, px_x * float(CHUNK_SIZE), px_y * float(CHUNK_SIZE))
 			sp.scale = Vector2(TILE_SIZE / px_x, TILE_SIZE / px_y)

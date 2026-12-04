@@ -10,7 +10,7 @@ User=onelife
 Group=onelife
 WorkingDirectory=/opt/onelife-next
 ExecStart=/opt/onelife-next/.venv/bin/onelife-server \
-  --world /opt/onelife-next/dist/assets/v441/server_world.msgpack \
+  --world /opt/onelife-next/dist/assets/v437/server_world.msgpack \
   --db /opt/onelife-next/data/world.sqlite \
   --accounts-tsv /opt/onelife-next/data/accounts.tsv \
   --ws-host 127.0.0.1 \
@@ -18,7 +18,7 @@ ExecStart=/opt/onelife-next/.venv/bin/onelife-server \
   --admin-host 127.0.0.1 \
   --admin-port 8008 \
   --admin-token-file /opt/onelife-next/data/admin.token \
-  --data-version 441 \
+  --data-version 437 \
   --require-local-auth
 Restart=on-failure
 RestartSec=5s

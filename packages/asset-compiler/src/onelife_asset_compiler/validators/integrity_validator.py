@@ -22,6 +22,11 @@ from onelife_schema.assets import (
 )
 from PIL import Image, ImageChops
 
+from onelife_asset_compiler._overlay_helpers import (
+    resolve_redraw_manifest_path,
+    resolve_sprite_hd_path,
+)
+
 
 @dataclass(frozen=True)
 class QuirksAllowlist:
@@ -29,8 +34,11 @@ class QuirksAllowlist:
     unused_sounds: frozenset[int]
     truncated_slot_parent_objects: frozenset[int] = frozenset()
     legacy_last_use_single_use_transitions: frozenset[tuple[int, int]] = frozenset()
+    animation_sprite_track_mismatches: frozenset[tuple[int, int]] = frozenset()
+    animation_slot_track_mismatches: frozenset[tuple[int, int]] = frozenset()
     source_commit: str | None = None
     data_version: int | None = None
+    compatible_data_versions: frozenset[int] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -50,14 +58,13 @@ def _parse_quirks_allowlist_toml(text: str) -> QuirksAllowlist:
             raise ValueError(f"Allowlist section [{section}] must be a TOML table")
         return cast(dict[str, object], val)
 
-    def _get_int_ids(table: dict[str, object], section: str) -> frozenset[int]:
-        raw_ids: object = table.get("ids", [])
-        if not isinstance(raw_ids, list):
-            raise ValueError(f"Allowlist {section}.ids must be a list of integers")
+    def _get_int_list(raw_val: object, label: str) -> frozenset[int]:
+        if not isinstance(raw_val, list):
+            raise ValueError(f"Allowlist {label} must be a list of integers")
         out: list[int] = []
-        for item in cast(list[object], raw_ids):
+        for item in cast(list[object], raw_val):
             if isinstance(item, bool) or not isinstance(item, int):
-                raise ValueError(f"Allowlist {section}.ids entry must be int, got {item!r}")
+                raise ValueError(f"Allowlist {label} entry must be int, got {item!r}")
             out.append(item)
         return frozenset(out)
 
@@ -65,40 +72,44 @@ def _parse_quirks_allowlist_toml(text: str) -> QuirksAllowlist:
     spr_tbl = _get_table("unused_sprites")
     snd_tbl = _get_table("unused_sounds")
     trunc_tbl = _get_table("truncated_slot_parent_objects")
-    legacy_lu_tbl = _get_table("legacy_last_use_single_use_transitions")
 
-    spr_ids = _get_int_ids(spr_tbl, "unused_sprites")
-    snd_ids = _get_int_ids(snd_tbl, "unused_sounds")
-    trunc_ids = _get_int_ids(trunc_tbl, "truncated_slot_parent_objects")
-    legacy_lu_pairs_list: list[tuple[int, int]] = []
-    raw_pairs: object = legacy_lu_tbl.get("pairs", [])
-    if not isinstance(raw_pairs, list):
-        raise ValueError("Allowlist legacy_last_use_single_use_transitions.pairs must be a list")
-    for raw_pair in cast(list[object], raw_pairs):
-        if not isinstance(raw_pair, list):
-            raise ValueError(
-                "Allowlist legacy_last_use_single_use_transitions.pairs entry "
-                f"must be [int, int], got {raw_pair!r}"
-            )
-        pair_items = cast(list[object], raw_pair)
-        if len(pair_items) != 2:
-            raise ValueError(
-                "Allowlist legacy_last_use_single_use_transitions.pairs entry "
-                f"must be [int, int], got {raw_pair!r}"
-            )
-        a_val, t_val = pair_items[0], pair_items[1]
-        if (
-            isinstance(a_val, bool)
-            or not isinstance(a_val, int)
-            or isinstance(t_val, bool)
-            or not isinstance(t_val, int)
-        ):
-            raise ValueError(
-                "Allowlist legacy_last_use_single_use_transitions.pairs entry "
-                f"must be [int, int], got {raw_pair!r}"
-            )
-        legacy_lu_pairs_list.append((a_val, t_val))
-    legacy_lu_pairs = frozenset(legacy_lu_pairs_list)
+    def _get_pair_list(raw_val: object, label: str) -> frozenset[tuple[int, int]]:
+        if not isinstance(raw_val, list):
+            raise ValueError(f"Allowlist {label} must be a list")
+        out: list[tuple[int, int]] = []
+        for raw_pair in cast(list[object], raw_val):
+            if not isinstance(raw_pair, list):
+                raise ValueError(f"Allowlist {label} entry must be [int, int], got {raw_pair!r}")
+            pair_items = cast(list[object], raw_pair)
+            if len(pair_items) != 2:
+                raise ValueError(f"Allowlist {label} entry must be [int, int], got {raw_pair!r}")
+            a_val, t_val = pair_items[0], pair_items[1]
+            if (
+                isinstance(a_val, bool)
+                or not isinstance(a_val, int)
+                or isinstance(t_val, bool)
+                or not isinstance(t_val, int)
+            ):
+                raise ValueError(f"Allowlist {label} entry must be [int, int], got {raw_pair!r}")
+            out.append((a_val, t_val))
+        return frozenset(out)
+
+    legacy_lu_tbl = _get_table("legacy_last_use_single_use_transitions")
+    anim_spr_tbl = _get_table("animation_sprite_track_mismatches")
+    anim_slot_tbl = _get_table("animation_slot_track_mismatches")
+
+    spr_ids = _get_int_list(spr_tbl.get("ids", []), "unused_sprites.ids")
+    snd_ids = _get_int_list(snd_tbl.get("ids", []), "unused_sounds.ids")
+    trunc_ids = _get_int_list(trunc_tbl.get("ids", []), "truncated_slot_parent_objects.ids")
+    legacy_lu_pairs = _get_pair_list(
+        legacy_lu_tbl.get("pairs", []), "legacy_last_use_single_use_transitions.pairs"
+    )
+    anim_spr_pairs = _get_pair_list(
+        anim_spr_tbl.get("pairs", []), "animation_sprite_track_mismatches.pairs"
+    )
+    anim_slot_pairs = _get_pair_list(
+        anim_slot_tbl.get("pairs", []), "animation_slot_track_mismatches.pairs"
+    )
 
     raw_commit = meta.get("source_commit")
     if raw_commit is not None and not isinstance(raw_commit, str):
@@ -108,14 +119,20 @@ def _parse_quirks_allowlist_toml(text: str) -> QuirksAllowlist:
     if raw_ver is not None and (isinstance(raw_ver, bool) or not isinstance(raw_ver, int)):
         raise ValueError(f"Allowlist metadata.data_version must be an integer, got {raw_ver!r}")
     data_version = raw_ver
+    compat_versions = _get_int_list(
+        meta.get("compatible_data_versions", []), "metadata.compatible_data_versions"
+    )
 
     return QuirksAllowlist(
         unused_sprites=spr_ids,
         unused_sounds=snd_ids,
         truncated_slot_parent_objects=trunc_ids,
         legacy_last_use_single_use_transitions=legacy_lu_pairs,
+        animation_sprite_track_mismatches=anim_spr_pairs,
+        animation_slot_track_mismatches=anim_slot_pairs,
         source_commit=source_commit or None,
         data_version=data_version,
+        compatible_data_versions=compat_versions,
     )
 
 
@@ -222,6 +239,10 @@ def validate_assets(
     data_version: int | None = None,
     source_commit: str | None = None,
     allow_missing_i18n: bool = False,
+    art_overlay_dir: Path | None = None,
+    sprites_hd_dir: Path | None = None,
+    ignore_allowlist_metadata: bool = False,
+    require_full_redraw_manifest: bool = False,
 ) -> ValidationReport:
     """Validate referential integrity, multiplicativeBlend cleanliness, manifest, and i18n."""
     fatal: list[str] = []
@@ -229,25 +250,31 @@ def validate_assets(
     warnings: list[str] = []
 
     # 0. Allowlist metadata & truncated slot parent checks
-    if (
-        allowlist.data_version is not None
-        and data_version is not None
-        and allowlist.data_version != data_version
-    ):
-        warnings.append(
-            f"Allowlist metadata data_version={allowlist.data_version} "
-            f"differs from compiled data_version={data_version}"
+    if not ignore_allowlist_metadata:
+        ver_matches_primary = (
+            allowlist.data_version is None
+            or data_version is None
+            or allowlist.data_version == data_version
         )
-    if (
-        allowlist.source_commit
-        and source_commit
-        and source_commit != "unknown"
-        and allowlist.source_commit != source_commit
-    ):
-        warnings.append(
-            f"Allowlist metadata source_commit={allowlist.source_commit} "
-            f"differs from data_dir commit={source_commit}"
+        ver_in_compat = (
+            data_version is not None and data_version in allowlist.compatible_data_versions
         )
+        if not ver_matches_primary and not ver_in_compat:
+            warnings.append(
+                f"Allowlist metadata data_version={allowlist.data_version} "
+                f"differs from compiled data_version={data_version}"
+            )
+        if (
+            ver_matches_primary
+            and allowlist.source_commit
+            and source_commit
+            and source_commit != "unknown"
+            and allowlist.source_commit != source_commit
+        ):
+            warnings.append(
+                f"Allowlist metadata source_commit={allowlist.source_commit} "
+                f"differs from data_dir commit={source_commit}"
+            )
     for oid in sorted(truncated_slot_parent_ids):
         if oid in allowlist.truncated_slot_parent_objects:
             quirks.append(f"truncated_slot_parent:{oid}")
@@ -336,15 +363,25 @@ def validate_assets(
             fatal.append(f"Animation references missing object {anim.object_id}")
         else:
             if len(anim.sprite_tracks) != len(anim_obj.layers):
-                warnings.append(
-                    f"Animation ({anim.object_id}, type={anim.anim_type}) has "
-                    f"{len(anim.sprite_tracks)} sprite_tracks != {len(anim_obj.layers)} layers"
-                )
+                if (anim.object_id, anim.anim_type) in allowlist.animation_sprite_track_mismatches:
+                    quirks.append(
+                        f"animation_sprite_track_mismatch:{anim.object_id}:{anim.anim_type}"
+                    )
+                else:
+                    warnings.append(
+                        f"Animation ({anim.object_id}, type={anim.anim_type}) has "
+                        f"{len(anim.sprite_tracks)} sprite_tracks != {len(anim_obj.layers)} layers"
+                    )
             if len(anim.slot_tracks) != len(anim_obj.slots):
-                warnings.append(
-                    f"Animation ({anim.object_id}, type={anim.anim_type}) has "
-                    f"{len(anim.slot_tracks)} slot_tracks != {len(anim_obj.slots)} slots"
-                )
+                if (anim.object_id, anim.anim_type) in allowlist.animation_slot_track_mismatches:
+                    quirks.append(
+                        f"animation_slot_track_mismatch:{anim.object_id}:{anim.anim_type}"
+                    )
+                else:
+                    warnings.append(
+                        f"Animation ({anim.object_id}, type={anim.anim_type}) has "
+                        f"{len(anim.slot_tracks)} slot_tracks != {len(anim_obj.slots)} slots"
+                    )
         for snd in anim.sounds:
             for sid in _extract_sound_ids(snd.sound_spec):
                 used_sounds.add(sid)
@@ -358,8 +395,10 @@ def validate_assets(
             warnings.append(f"Unallowlisted unused sound {sid}")
 
     # 6. redraw_manifest.csv & multiplicativeBlend=1 white-bg invariant
-    manifest_csv = data_dir / "art" / "redraw_manifest.csv"
-    if manifest_csv.is_file():
+    manifest_csv = resolve_redraw_manifest_path(data_dir, art_overlay_dir=art_overlay_dir)
+    manifest_entries_count = 0
+    manifest_missing_count = len(sprites)
+    if manifest_csv is not None:
         manifest_ids: set[int] = set()
         try:
             with manifest_csv.open(newline="", encoding="utf-8") as fh:
@@ -368,17 +407,24 @@ def validate_assets(
         except (KeyError, ValueError, TypeError, csv.Error, OSError, UnicodeDecodeError) as exc:
             fatal.append(f"Failed to parse redraw_manifest.csv: {exc}")
         else:
+            manifest_entries_count = len(manifest_ids)
             missing_manifest = sorted(set(sprites) - manifest_ids)
-            if missing_manifest:
+            manifest_missing_count = len(missing_manifest)
+            if missing_manifest and require_full_redraw_manifest:
                 fatal.append(f"redraw_manifest.csv missing sprites: {missing_manifest[:10]}")
-    else:
-        warnings.append(f"Missing redraw_manifest.csv: {manifest_csv}")
+    elif require_full_redraw_manifest:
+        fatal.append(f"Missing required redraw_manifest.csv under {data_dir / 'art'}")
 
     for sid, sm in sprites.items():
         if not sm.multiplicative_blend:
             continue
-        hd_path = data_dir / "sprites_hd" / f"{sid}.png"
-        if not hd_path.is_file():
+        hd_path = resolve_sprite_hd_path(
+            data_dir,
+            sid,
+            art_overlay_dir=art_overlay_dir,
+            sprites_hd_dir=sprites_hd_dir,
+        )
+        if hd_path is None:
             tga_path = data_dir / "sprites" / f"{sid}.tga"
             if tga_path.is_file():
                 continue
@@ -423,6 +469,8 @@ def validate_assets(
         "sprites_total": len(sprites),
         "sprites_hd_count": sum(1 for s in sprites.values() if s.has_hd_png),
         "sprites_mult_blend": sum(1 for s in sprites.values() if s.multiplicative_blend),
+        "redraw_manifest_entries": manifest_entries_count,
+        "redraw_manifest_missing": manifest_missing_count,
         "authored_objects": len(authored_objects),
         "expanded_objects": len(expanded_objects),
         "categories": len(categories),

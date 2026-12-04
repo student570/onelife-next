@@ -18,18 +18,7 @@ static func update_modal_backdrop(hud: HudPanel) -> void:
 		hud._login_box.visible = true
 		hud._reopen_login_after_settings = false
 	var blocking: bool = is_blocking_modal_open(hud)
-	if hud.social_panel != null:
-		var suppress_invite: bool = (
-			(hud._login_box != null and hud._login_box.visible)
-			or (hud.settings_page != null and hud.settings_page.visible)
-			or (hud.recipe_panel != null and hud.recipe_panel.visible)
-			or (hud.admin_panel != null and hud.admin_panel.visible)
-			or (hud.keybinds_modal != null and hud.keybinds_modal.visible)
-			or (hud.death_modal != null and hud.death_modal.is_modal_open())
-			or (hud.reconnect_modal != null and hud.reconnect_modal.is_modal_open())
-			or (hud.update_modal != null and hud.update_modal.is_modal_open())
-		)
-		hud.social_panel.set_modal_suppressed(suppress_invite)
+	sync_invite_banner_suppression(hud)
 	if hud._modal_backdrop != null:
 		hud._modal_backdrop.visible = blocking
 		var top_z: int = HudPanel.Z_BACKDROP + 1
@@ -63,6 +52,23 @@ static func update_modal_backdrop(hud: HudPanel) -> void:
 			and not (hud.update_modal != null and hud.update_modal.is_modal_open())
 		)
 		hud._modal_backdrop.color = Color(0.04, 0.03, 0.02, 0.08) if only_login else Color(0.04, 0.03, 0.02, 0.52)
+
+
+static func sync_invite_banner_suppression(hud: HudPanel) -> void:
+	if hud.social_panel == null:
+		return
+	var suppress_invite: bool = (
+		ClientSettings.get_int("hideGameUI", 0) == 1
+		or (hud._login_box != null and hud._login_box.visible)
+		or (hud.settings_page != null and hud.settings_page.visible)
+		or (hud.recipe_panel != null and hud.recipe_panel.visible)
+		or (hud.admin_panel != null and hud.admin_panel.visible)
+		or (hud.keybinds_modal != null and hud.keybinds_modal.visible)
+		or (hud.death_modal != null and hud.death_modal.is_modal_open())
+		or (hud.reconnect_modal != null and hud.reconnect_modal.is_modal_open())
+		or (hud.update_modal != null and hud.update_modal.is_modal_open())
+	)
+	hud.social_panel.set_modal_suppressed(suppress_invite)
 
 
 static func is_blocking_modal_open(hud: HudPanel) -> bool:
@@ -110,6 +116,9 @@ static func close_active_secondary_modal(hud: HudPanel) -> bool:
 	if hud.compass_widget.is_minimap_open():
 		hud.compass_widget.close_minimap()
 		return true
+	if hud.chat_panel != null and hud.chat_panel.visible:
+		hud.set_chat_panel_visible(false)
+		return true
 	return false
 
 
@@ -120,6 +129,8 @@ static func open_settings_modal(hud: HudPanel, from_update_modal: bool = false) 
 		return
 	hud._release_all_text_focus()
 	close_non_settings_panels(hud, "")
+	if hud.compass_widget != null:
+		hud.compass_widget.close_minimap()
 	if from_update_modal and hud.update_modal != null and hud.update_modal.is_modal_open():
 		hud.update_modal.visible = false
 		hud._reopen_update_after_settings = true
@@ -171,6 +182,8 @@ static func toggle_exclusive_panel(hud: HudPanel, panel_kind: String) -> void:
 	if hud.settings_page.visible:
 		hud.settings_page.close_panel(true)
 	close_non_settings_panels(hud, panel_kind)
+	if hud.compass_widget != null:
+		hud.compass_widget.close_minimap()
 	if panel_kind == "recipe":
 		hud.recipe_panel.toggle_panel()
 	elif panel_kind == "social":
@@ -185,6 +198,7 @@ static func toggle_exclusive_panel(hud: HudPanel, panel_kind: String) -> void:
 static func show_death_modal(hud: HudPanel, msg: Dictionary) -> void:
 	hud._release_all_text_focus()
 	hud._login_box.visible = false
+	hud._chat_open = false
 	hud.chat_panel.unfocus_input()
 	hud.chat_panel.visible = false
 	hud.social_panel.reset()
@@ -205,7 +219,7 @@ static func show_death_modal(hud: HudPanel, msg: Dictionary) -> void:
 	hud.set_hover_info("")
 	hud._hint_panel.visible = false
 	hud._vog_banner.visible = false
-	for btn: Button in [hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
+	for btn: Button in [hud._chat_btn, hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
 		btn.visible = false
 	hud.death_modal.show_death(msg)
 	update_modal_backdrop(hud)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import cast
 
 from onelife_schema import PlayerMove, ServerObjectDef, TileAction
@@ -10,12 +10,13 @@ from onelife_schema import PlayerMove, ServerObjectDef, TileAction
 from onelife_server.core.containers import compute_effective_speed_mult
 from onelife_server.core.movement import MAX_WIDE_BLOCK_RADIUS, iter_line_steps
 from onelife_server.core.step_kernel import PlayerSnapshot, SimInputCommand, TileSnapshot
-from onelife_server.world.chunk_grid import ChunkGrid
+from onelife_server.world.chunk_grid import ChunkCoord, ChunkGrid, world_to_chunk
 from onelife_server.world.entities import CLOTHING_SLOT_ORDER, EntityTable, PlayerEntity
 
 MAX_SNAPSHOT_MOVE_DIST: int = 32
 MAX_POSSIBLE_POSITIONS: int = 32
 MAX_ALCOHOL_DURATION_MS: int = 120_000
+_SELF_ONLY_TILE_ACTIONS: frozenset[str] = frozenset({"wear", "unwear", "put_worn", "take_worn"})
 
 
 def compute_player_speed_mult(
@@ -80,6 +81,7 @@ def build_step_snapshots(
     commands: tuple[SimInputCommand, ...],
     *,
     social_speed_bonuses: Mapping[int, float] | None = None,
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
 ) -> tuple[dict[int, PlayerSnapshot], dict[tuple[int, int], TileSnapshot]]:
     """Build immutable PlayerSnapshot and TileSnapshot maps for step_kernel."""
     players_snap: dict[int, PlayerSnapshot] = {}
@@ -136,9 +138,19 @@ def build_step_snapshots(
         )
 
     tiles_snap: dict[tuple[int, int], TileSnapshot] = {}
+    unloaded_snapped: set[tuple[int, int]] = set()
 
-    def _snap_coord(x: int, y: int) -> None:
-        if (x, y) not in tiles_snap:
+    def _snap_coord(x: int, y: int, *, ensure_chunk: bool = False) -> None:
+        cc, _ = world_to_chunk(x, y)
+        loaded = grid.has_chunk(cc)
+        if ensure_chunk and not loaded and ensure_chunk_fn is not None:
+            ensure_chunk_fn(cc)
+            loaded = grid.has_chunk(cc)
+        if (x, y) not in tiles_snap or (loaded and (x, y) in unloaded_snapped):
+            if loaded:
+                unloaded_snapped.discard((x, y))
+            else:
+                unloaded_snapped.add((x, y))
             st = grid.get_tile(x, y)
             tiles_snap[(x, y)] = TileSnapshot(
                 st.object_id,
@@ -152,38 +164,44 @@ def build_step_snapshots(
                 st.contained_sub_etas_ms if st.contained_ids else (),
             )
 
-    def _snap_wide(x: int, y: int) -> None:
+    def _snap_wide(x: int, y: int, *, ensure_chunk: bool = False) -> None:
         for dx in range(-MAX_WIDE_BLOCK_RADIUS, MAX_WIDE_BLOCK_RADIUS + 1):
-            _snap_coord(x + dx, y)
+            _snap_coord(x + dx, y, ensure_chunk=ensure_chunk)
 
-    def _snap_line_with_corners(x0: int, y0: int, x1: int, y1: int) -> None:
+    def _snap_line_with_corners(
+        x0: int, y0: int, x1: int, y1: int, *, ensure_chunk: bool = False
+    ) -> None:
         steps = iter_line_steps(x0, y0, x1, y1)
         if not steps:
-            _snap_wide(x1, y1)
+            _snap_wide(x1, y1, ensure_chunk=ensure_chunk)
             return
         prev_x, prev_y = x0, y0
         for px, py in steps:
-            _snap_wide(px, py)
+            _snap_wide(px, py, ensure_chunk=ensure_chunk)
             if px != prev_x and py != prev_y:
-                _snap_wide(px, prev_y)
-                _snap_wide(prev_x, py)
+                _snap_wide(px, prev_y, ensure_chunk=ensure_chunk)
+                _snap_wide(prev_x, py, ensure_chunk=ensure_chunk)
             prev_x, prev_y = px, py
 
     possible_positions: dict[int, list[tuple[int, int]]] = {}
     for e in entities.all_entities():
         possible_positions[e.entity_id] = [(e.x, e.y)]
-        _snap_wide(e.x, e.y)
+        _snap_wide(e.x, e.y, ensure_chunk=False)
 
     for cmd in commands:
         if isinstance(cmd.msg, TileAction):
-            _snap_wide(cmd.msg.x, cmd.msg.y)
+            in_range = any(
+                max(abs(cmd.msg.x - px), abs(cmd.msg.y - py)) <= MAX_SNAPSHOT_MOVE_DIST
+                for px, py in possible_positions.get(cmd.entity_id, ())
+            )
+            _snap_wide(cmd.msg.x, cmd.msg.y, ensure_chunk=in_range)
             if cmd.msg.action in ("drop", "dismount", "use"):
                 for dy in (-1, 0, 1):
                     for dx in (-1, 0, 1):
-                        _snap_wide(cmd.msg.x + dx, cmd.msg.y + dy)
+                        _snap_wide(cmd.msg.x + dx, cmd.msg.y + dy, ensure_chunk=in_range)
             for px, py in possible_positions.get(cmd.entity_id, ()):
                 if 1 < max(abs(cmd.msg.x - px), abs(cmd.msg.y - py)) <= MAX_SNAPSHOT_MOVE_DIST:
-                    _snap_line_with_corners(px, py, cmd.msg.x, cmd.msg.y)
+                    _snap_line_with_corners(px, py, cmd.msg.x, cmd.msg.y, ensure_chunk=True)
         elif isinstance(cmd.msg, PlayerMove):
             tx, ty = cmd.msg.target_x, cmd.msg.target_y
             cur_positions = list(possible_positions.get(cmd.entity_id, {(tx, ty)}))
@@ -193,7 +211,7 @@ def build_step_snapshots(
                     _snap_wide(tx, ty)
                     continue
                 any_in_range = True
-                _snap_line_with_corners(sx, sy, tx, ty)
+                _snap_line_with_corners(sx, sy, tx, ty, ensure_chunk=True)
             if any_in_range:
                 pos_list = possible_positions.setdefault(cmd.entity_id, [])
                 if (tx, ty) not in pos_list:
@@ -201,3 +219,93 @@ def build_step_snapshots(
                         del pos_list[1]
                     pos_list.append((tx, ty))
     return players_snap, tiles_snap
+
+
+def _line_chunks_loaded(grid: ChunkGrid, x0: int, y0: int, x1: int, y1: int) -> bool:
+    steps = iter_line_steps(x0, y0, x1, y1)
+    if not steps:
+        return grid.has_chunk(world_to_chunk(x1, y1)[0])
+    prev_x, prev_y = x0, y0
+    for px, py in steps:
+        if not grid.has_chunk(world_to_chunk(px, py)[0]):
+            return False
+        if px != prev_x and py != prev_y:
+            if not grid.has_chunk(world_to_chunk(px, prev_y)[0]) or not grid.has_chunk(
+                world_to_chunk(prev_x, py)[0]
+            ):
+                return False
+        prev_x, prev_y = px, py
+    return True
+
+
+def filter_unloaded_chunk_commands(
+    entities: EntityTable,
+    grid: ChunkGrid,
+    commands: tuple[SimInputCommand, ...],
+) -> tuple[tuple[SimInputCommand, ...], set[int]]:
+    """Drop moves/tile actions touching unloaded chunks; return (safe_cmds, rejected_move_eids)."""
+    safe_cmds: list[SimInputCommand] = []
+    rejected_move_eids: set[int] = set()
+    possible_positions: dict[int, list[tuple[int, int]]] = {
+        e.entity_id: [(e.x, e.y)] for e in entities.all_entities()
+    }
+    for cmd in commands:
+        ent = entities.get_by_entity_id(cmd.entity_id)
+        if ent is None:
+            safe_cmds.append(cmd)
+            continue
+        if isinstance(cmd.msg, PlayerMove):
+            tx, ty = cmd.msg.target_x, cmd.msg.target_y
+            cur_positions = list(possible_positions.get(cmd.entity_id, [(ent.x, ent.y)]))
+            blocked = False
+            any_in_range = False
+            for sx, sy in cur_positions:
+                if max(abs(tx - sx), abs(ty - sy)) > MAX_SNAPSHOT_MOVE_DIST:
+                    continue
+                any_in_range = True
+                if not _line_chunks_loaded(grid, sx, sy, tx, ty):
+                    blocked = True
+                    break
+            if blocked:
+                rejected_move_eids.add(cmd.entity_id)
+                continue
+            safe_cmds.append(cmd)
+            if any_in_range:
+                pos_list = possible_positions.setdefault(cmd.entity_id, [])
+                if (tx, ty) not in pos_list:
+                    if len(pos_list) >= MAX_POSSIBLE_POSITIONS:
+                        del pos_list[1]
+                    pos_list.append((tx, ty))
+        elif isinstance(cmd.msg, TileAction):
+            action = cmd.msg.action
+            if action in _SELF_ONLY_TILE_ACTIONS or (action == "eat" and ent.held_object_id > 0):
+                safe_cmds.append(cmd)
+                continue
+            tx, ty = cmd.msg.x, cmd.msg.y
+            if not grid.has_chunk(world_to_chunk(tx, ty)[0]):
+                continue
+            blocked = False
+            for px, py in possible_positions.get(cmd.entity_id, ()):
+                if 1 < max(abs(tx - px), abs(ty - py)) <= MAX_SNAPSHOT_MOVE_DIST:
+                    if not _line_chunks_loaded(grid, px, py, tx, ty):
+                        blocked = True
+                        break
+            need_neighbors = action in ("drop", "dismount") or (
+                action == "use" and any(e.x == tx and e.y == ty for e in entities.all_entities())
+            )
+            if not blocked and need_neighbors:
+                target_tile = grid.get_tile(tx, ty)
+                if target_tile.object_id != 0 or target_tile.floor_id != 0:
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if not grid.has_chunk(world_to_chunk(tx + dx, ty + dy)[0]):
+                                blocked = True
+                                break
+                        if blocked:
+                            break
+            if blocked:
+                continue
+            safe_cmds.append(cmd)
+        else:
+            safe_cmds.append(cmd)
+    return tuple(safe_cmds), rejected_move_eids

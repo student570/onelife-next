@@ -66,7 +66,7 @@ def _resolve_data_version(bundle_dir: Path, explicit: int | None) -> int:
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
         if "data_version" in payload:
             return int(payload["data_version"])
-    return 441
+    return 437
 
 
 def _run_scenario_1(bundle_dir: Path, data_version: int) -> dict[str, object]:
@@ -259,7 +259,7 @@ def _run_scenario_4(bundle_dir: Path, data_version: int) -> dict[str, object]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Subprocess-isolated asset loading benchmark")
-    parser.add_argument("--bundle-dir", type=Path, default=Path("dist/assets/v441"))
+    parser.add_argument("--bundle-dir", type=Path, default=Path("dist/assets/v437"))
     parser.add_argument("--data-version", type=int, default=None)
     parser.add_argument("--scenario", type=int, choices=[1, 2, 3, 4], default=None)
     parser.add_argument("--json-out", type=Path, default=None)

@@ -127,7 +127,7 @@ def _sample_object_txt(oid: int, desc: str, *, sprite_id: int = 10, num_uses: in
 def _build_minimal_data(
     base: Path,
     *,
-    data_version: int = 441,
+    data_version: int = 437,
     include_unused_sprite_358: bool = False,
 ) -> tuple[Path, Path]:
     data_dir = base / "OneLifeData7"
@@ -291,7 +291,7 @@ def test_r2_fix2_bundled_allowlist_autoload_and_no_allowlist_flag(tmp_path: Path
     """Fix 2: auto-load bundled quirks_allowlist.toml by default; --no-allowlist disables it."""
     bundled = load_bundled_quirks_allowlist()
     assert 358 in bundled.unused_sprites
-    assert bundled.data_version == 441
+    assert bundled.data_version == 437
     assert load_quirks_allowlist(None, use_bundled_default=True) == bundled
     assert load_quirks_allowlist(None).unused_sprites == frozenset()
 

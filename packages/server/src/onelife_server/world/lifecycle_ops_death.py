@@ -25,7 +25,7 @@ from onelife_server.world.timing_wheel import DecayTimingWheel
 DROP_SEARCH_MAX_RADIUS: int = 8
 
 
-def _find_unblocked_release_tile(
+def find_unblocked_release_tile(
     grid: ChunkGrid,
     world_objects: Mapping[int, ServerObjectDef],
     x: int,
@@ -56,6 +56,9 @@ def _find_unblocked_release_tile(
     return (x, y)
 
 
+_find_unblocked_release_tile = find_unblocked_release_tile
+
+
 def _find_drop_tile(
     grid: ChunkGrid,
     world_objects: Mapping[int, ServerObjectDef] | None,
@@ -71,10 +74,11 @@ def _find_drop_tile(
     def _ensure(tx: int, ty: int) -> bool:
         cc, _ = world_to_chunk(tx, ty)
         if not grid.has_chunk(cc):
-            if ensure_chunk_fn is not None:
-                ensure_chunk_fn(cc)
-                if not grid.has_chunk(cc):
-                    return False
+            if ensure_chunk_fn is None:
+                return False
+            ensure_chunk_fn(cc)
+            if not grid.has_chunk(cc):
+                return False
         return True
 
     def _is_empty_unblocked(tx: int, ty: int) -> bool:
@@ -154,6 +158,7 @@ def drop_player_belongings(
             now_ms=now_ms,
             changed_tiles_by_chunk=changed_tiles_by_chunk,
             ensure_chunk_fn=ensure_chunk_fn,
+            world_objects=world_objects,
         )
 
     if ent.held_object_id > 0:
@@ -282,7 +287,7 @@ def settle_player_death(
         grave_meta_id = 0
         if write_grave_metadata_fn is not None:
             epitaph_name = ent.character_name.upper()[:32] if ent.character_name else "UNNAMED"
-            epitaph = f"{epitaph_name} (age {round(ent.age)}, {death_reason})"
+            epitaph = f"{epitaph_name} (age {int(ent.age)}, {death_reason})"
             grave_meta_id = write_grave_metadata_fn(gx, gy, epitaph)
         grave_tile = grid.get_tile(gx, gy)
         c_coord, _ = world_to_chunk(gx, gy)
@@ -298,6 +303,12 @@ def settle_player_death(
 
     if sid > 0:
         final_food = 0 if death_reason == "starvation" else ent.food
+        is_bleeding = (
+            death_reason == "bleeding"
+            or ent.bleed_lethal_at_ms > 0
+            or ent.bleeding_until_ms > now_ms
+        )
+        is_dying = death_reason == "starvation" or (ent.starving_since_ms > 0 and final_food <= 0)
         death_stats = PlayerStatsUpdate(
             age=ent.age,
             food=final_food,
@@ -306,11 +317,16 @@ def settle_player_death(
             yum_bonus=ent.yum_bonus,
             last_ate_id=ent.last_ate_id,
             craving_id=ent.craving_id,
+            home_x=ent.home_x,
+            home_y=ent.home_y,
+            has_home=ent.has_home,
+            bleeding=is_bleeding,
+            dying=is_dying,
             fever=ent.fever_until_ms > now_ms,
         )
         per_session.setdefault(sid, []).append(msgspec.msgpack.encode(death_stats))
         summary = DeathSummary(
-            age_years=round(ent.age),
+            age_years=int(ent.age),
             character_name=ent.character_name.upper()[:32],
             soul_id=ent.soul_id if ent.age >= 18.0 else None,
             lineage_eve_id=ent.lineage_eve_id,

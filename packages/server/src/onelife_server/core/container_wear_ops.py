@@ -107,6 +107,9 @@ def try_put_worn(
         cc_map[slot_key] = (*cur_slot_ids, p.held_object_id)
         cc_etas_map[slot_key] = (*cur_slot_etas, stretched_eta)
         ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
+        new_mult = compute_effective_speed_mult(
+            world_objects, c_map, p.mounted_object_id, held_object_id=0
+        )
         local_players[p.entity_id] = msgspec.structs.replace(
             p,
             held_object_id=0,
@@ -119,13 +122,14 @@ def try_put_worn(
             held_contained_sub_etas_ms=(),
             clothing_contained_ids=ordered_cc,
             clothing_contained_etas_ms=ordered_cc_etas,
+            speed_mult=new_mult,
         )
         held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
         clothing_changes.append(
             ClothingChangedDelta(
                 p.entity_id,
                 p.clothing_slots,
-                p.speed_mult,
+                new_mult,
                 p.clothing_decay_etas_ms,
                 new_clothing_contained_ids=ordered_cc,
                 new_clothing_contained_etas_ms=ordered_cc_etas,
@@ -187,6 +191,9 @@ def try_take_worn(
             cc_map.pop(slot_key, None)
             cc_etas_map.pop(slot_key, None)
         ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
+        new_mult = compute_effective_speed_mult(
+            world_objects, c_map, p.mounted_object_id, held_object_id=taken_id
+        )
         local_players[p.entity_id] = msgspec.structs.replace(
             p,
             held_object_id=taken_id,
@@ -199,6 +206,7 @@ def try_take_worn(
             held_contained_sub_etas_ms=(),
             clothing_contained_ids=ordered_cc,
             clothing_contained_etas_ms=ordered_cc_etas,
+            speed_mult=new_mult,
         )
         held_changes.append(
             HeldChangedDelta(
@@ -213,7 +221,7 @@ def try_take_worn(
             ClothingChangedDelta(
                 p.entity_id,
                 p.clothing_slots,
-                p.speed_mult,
+                new_mult,
                 p.clothing_decay_etas_ms,
                 new_clothing_contained_ids=ordered_cc,
                 new_clothing_contained_etas_ms=ordered_cc_etas,

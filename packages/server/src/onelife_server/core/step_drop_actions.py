@@ -5,13 +5,17 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import ServerObjectDef, TileAction
 
-from onelife_server.core.containers import transform_container_contents_with_subs
+from onelife_server.core.containers import (
+    compute_effective_speed_mult,
+    transform_container_contents_with_subs,
+)
 from onelife_server.core.movement import is_tile_blocked
 from onelife_server.core.step_helpers import (
     absorb_overflow_into_container_with_subs,
     auto_decay_eta,
     find_adjacent_empty_placement,
     has_wall_between,
+    lookup_generic_drop_rule,
     normalize_sub_contents,
     resolve_cross_end_metadata,
     would_trap_player,
@@ -59,7 +63,7 @@ def _find_guarded_adjacent_empty_placement(
             cand_dist = max(abs(cand[0] - player.x), abs(cand[1] - player.y))
             if cand_dist > 2:
                 continue
-            if cand_dist > 1 and has_wall_between(
+            if cand_dist >= 1 and has_wall_between(
                 player.x, player.y, cand[0], cand[1], ctx.local_tiles, ctx.world_objects
             ):
                 continue
@@ -201,19 +205,23 @@ def _handle_transition_drop(
         if (new_obj_id == dropped_id and p.held_decay_eta_ms > 0)
         else auto_decay_eta(new_obj_id, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
     )
+    new_tile_stretch = p.held_decay_time_stretch if new_obj_id == dropped_id else 1.0
     new_actor_eta = (
         p.held_decay_eta_ms
         if (new_actor == dropped_id and new_actor > 0 and p.held_decay_eta_ms > 0)
         else auto_decay_eta(new_actor, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
     )
     new_actor_stretch = 1.0 if new_actor != dropped_id else p.held_decay_time_stretch
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=new_actor
+    )
     ctx.local_tiles[t_drop_coord] = TileSnapshot(
         object_id=new_obj_id,
         contained_ids=kept_t_ids,
         contained_decay_etas_ms=kept_t_etas,
         decay_eta_ms=eta_ms,
         metadata_id=new_tile_meta,
-        decay_time_stretch=1.0,
+        decay_time_stretch=new_tile_stretch,
         floor_id=new_floor_id,
         contained_sub_ids=norm_t_sub_ids,
         contained_sub_etas_ms=norm_t_sub_etas,
@@ -228,6 +236,7 @@ def _handle_transition_drop(
         held_metadata_id=new_held_meta,
         held_contained_sub_ids=norm_h_sub_ids,
         held_contained_sub_etas_ms=norm_h_sub_etas,
+        speed_mult=new_speed,
     )
     ctx.tile_changes.append(
         TileChangedDelta(
@@ -235,7 +244,7 @@ def _handle_transition_drop(
             t_drop_coord[1],
             new_obj_id,
             decay_eta_ms=eta_ms,
-            decay_time_stretch=1.0,
+            decay_time_stretch=new_tile_stretch,
             contained_ids=kept_t_ids,
             contained_decay_etas_ms=kept_t_etas,
             metadata_id=new_tile_meta,
@@ -299,6 +308,9 @@ def handle_drop_object(
             if p.held_decay_eta_ms > 0
             else auto_decay_eta(dropped_id, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
         )
+        new_speed = compute_effective_speed_mult(
+            ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=0
+        )
         ctx.local_tiles[coord] = TileSnapshot(
             object_id=tile.object_id,
             contained_ids=tile.contained_ids,
@@ -320,6 +332,7 @@ def handle_drop_object(
             held_metadata_id=0,
             held_contained_sub_ids=(),
             held_contained_sub_etas_ms=(),
+            speed_mult=new_speed,
         )
         ctx.tile_changes.append(
             TileChangedDelta(
@@ -346,7 +359,9 @@ def handle_drop_object(
 
     drop_outcome: TransitionOutcome | None = None
     if ctx.transition_index is not None and ctx.world_bundle is not None:
-        generic_drop_rule = ctx.transition_index.by_key.get((dropped_id, -1, False, False))
+        generic_drop_rule, eff_last_use = lookup_generic_drop_rule(
+            ctx.transition_index, dropped_id, dropped_obj
+        )
         if (
             generic_drop_rule is not None
             and generic_drop_rule.new_target > 0
@@ -361,9 +376,11 @@ def handle_drop_object(
                 target_id=-1,
                 rng=ctx.sim_rng,
                 player_age=p.age,
-                last_use_actor=False,
+                last_use_actor=eff_last_use,
                 last_use_target=False,
             )
+            if cand_outcome.blocked_by_age:
+                return
             if (
                 cand_outcome.matched
                 and cand_outcome.new_target > 0
@@ -400,6 +417,9 @@ def handle_drop_object(
         if p.held_decay_eta_ms > 0
         else auto_decay_eta(dropped_id, ctx.now_ms, ctx.transition_index, ctx.epoch_seconds)
     )
+    new_speed = compute_effective_speed_mult(
+        ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=0
+    )
     ctx.local_tiles[drop_coord] = TileSnapshot(
         object_id=dropped_id,
         contained_ids=p.held_contained_ids,
@@ -421,6 +441,7 @@ def handle_drop_object(
         held_metadata_id=0,
         held_contained_sub_ids=(),
         held_contained_sub_etas_ms=(),
+        speed_mult=new_speed,
     )
     ctx.tile_changes.append(
         TileChangedDelta(

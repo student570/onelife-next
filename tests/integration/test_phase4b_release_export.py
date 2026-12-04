@@ -52,7 +52,7 @@ def test_build_release_check_only_and_real_assets(tmp_path: Path) -> None:
     assert manifest["artifacts"][0]["sha256"] == digest
     assert hashlib.sha256((out_dir / rel_name).read_bytes()).hexdigest() == digest
 
-    real_v441 = REPO_ROOT / "dist" / "assets" / "v441"
+    real_v441 = REPO_ROOT / "dist" / "assets" / "v437"
     if (real_v441 / "client_catalog.msgpack").is_file():
         staged = tmp_path / "staged_v441"
         out_real = tmp_path / "out_v441"

@@ -28,16 +28,25 @@ static func load_local_manifest(local_manifest_path: String) -> Dictionary:
 	return {}
 
 
-static func get_local_client_version(local_manifest_path: String) -> String:
-	var local_meta: Dictionary = load_local_manifest(local_manifest_path)
-	var override_ver: String = str(local_meta.get("client_version", "")).strip_edges()
-	if override_ver != "":
-		return override_ver
+static func get_base_client_version() -> String:
 	var cfg: Dictionary = read_bundled_client_config()
 	var bundled_ver: String = str(cfg.get("client_version", "")).strip_edges()
 	if bundled_ver != "":
 		return bundled_ver
 	return str(ProjectSettings.get_setting("application/config/version", "0.4.0")).strip_edges()
+
+
+static func get_base_data_version() -> int:
+	var cfg: Dictionary = read_bundled_client_config()
+	return int(cfg.get("data_version", 0))
+
+
+static func get_local_client_version(local_manifest_path: String) -> String:
+	var local_meta: Dictionary = load_local_manifest(local_manifest_path)
+	var override_ver: String = str(local_meta.get("client_version", "")).strip_edges()
+	if override_ver != "":
+		return override_ver
+	return get_base_client_version()
 
 
 static func get_local_engine_version() -> String:
@@ -57,17 +66,139 @@ static func get_platform_key() -> String:
 	return "linux"
 
 
-static func apply_startup_patches(active_pck_path: String) -> bool:
+static func _is_truthy_env(raw: String) -> bool:
+	var s: String = raw.strip_edges().to_lower()
+	return s == "1" or s == "true" or s == "yes" or s == "on"
+
+
+static func _collect_runtime_cmdline_args() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for a: String in OS.get_cmdline_user_args():
+		out.append(a)
+	for b: String in OS.get_cmdline_args():
+		out.append(b)
+	return out
+
+
+static func is_dev_runtime() -> bool:
+	return OS.has_feature("editor") or not OS.has_feature("standalone")
+
+
+static func evaluate_overlay_policy(
+	cmdline_args: PackedStringArray,
+	env_no_updates: String,
+	env_enable_updates: String,
+	is_dev_build: bool
+) -> Dictionary:
+	var has_no_flag: bool = _is_truthy_env(env_no_updates)
+	var has_en_flag: bool = _is_truthy_env(env_enable_updates)
+	for arg: String in cmdline_args:
+		var trimmed: String = arg.strip_edges()
+		if trimmed == "--no-updates":
+			has_no_flag = true
+		elif trimmed == "--enable-updates":
+			has_en_flag = true
+	if has_no_flag:
+		return {"allowed": false, "reason": "disabled_by_flag"}
+	if has_en_flag:
+		return {"allowed": true, "reason": "forced_enabled"}
+	if is_dev_build:
+		return {"allowed": false, "reason": "dev_build_default_skip"}
+	return {"allowed": true, "reason": "release_default"}
+
+
+static func evaluate_downgrade_guard(
+	local_manifest: Dictionary,
+	base_client_version: String,
+	local_data_version: int = 0
+) -> Dictionary:
+	var cached_ver: String = str(local_manifest.get("client_version", "")).strip_edges()
+	if cached_ver != "" and base_client_version != "" and UpdateDeltaPlanner.compare_semver(cached_ver, base_client_version) < 0:
+		return {
+			"allowed": false,
+			"reason": "client_version_downgrade",
+			"cached_version": cached_ver,
+			"local_version": base_client_version,
+		}
+	var cached_dv: int = int(local_manifest.get("data_version", 0))
+	var effective_local_dv: int = local_data_version if local_data_version > 0 else get_base_data_version()
+	if cached_dv > 0 and effective_local_dv > 0 and cached_dv < effective_local_dv:
+		return {
+			"allowed": false,
+			"reason": "data_version_downgrade",
+			"cached_data_version": cached_dv,
+			"local_data_version": effective_local_dv,
+		}
+	return {"allowed": true, "reason": "ok"}
+
+
+static func evaluate_updates_guard(
+	local_manifest_path: String,
+	local_data_version: int = 0,
+	cmdline_override: Variant = null,
+	env_no_override: Variant = null,
+	env_enable_override: Variant = null,
+	is_dev_override: int = -1,
+	base_ver_override: String = ""
+) -> Dictionary:
+	var args: PackedStringArray = cmdline_override if cmdline_override is PackedStringArray else _collect_runtime_cmdline_args()
+	var env_no: String = str(env_no_override) if env_no_override != null else OS.get_environment("ONELIFE_NO_UPDATES")
+	var env_en: String = str(env_enable_override) if env_enable_override != null else OS.get_environment("ONELIFE_ENABLE_UPDATES")
+	var is_dev: bool = (is_dev_override != 0) if is_dev_override >= 0 else is_dev_runtime()
+	var policy: Dictionary = evaluate_overlay_policy(args, env_no, env_en, is_dev)
+	if not bool(policy.get("allowed", false)):
+		return policy
+	var base_ver: String = base_ver_override.strip_edges() if base_ver_override.strip_edges() != "" else get_base_client_version()
+	var local_meta: Dictionary = load_local_manifest(local_manifest_path) if local_manifest_path != "" else {}
+	var dg: Dictionary = evaluate_downgrade_guard(local_meta, base_ver, local_data_version)
+	if not bool(dg.get("allowed", false)):
+		return dg
+	return policy
+
+
+static func format_guard_skip_log(guard: Dictionary, target_desc: String) -> String:
+	var reason: String = str(guard.get("reason", "unknown"))
+	if reason == "client_version_downgrade":
+		return "UpdateManager: 拒绝热更降级覆写 %s (缓存版本 %s < 本地客户端版本 %s)" % [
+			target_desc, str(guard.get("cached_version", "")), str(guard.get("local_version", ""))
+		]
+	if reason == "data_version_downgrade":
+		return "UpdateManager: 拒绝热更资产降级覆写 %s (缓存数据版本 %d < 本地数据版本 %d)" % [
+			target_desc, int(guard.get("cached_data_version", 0)), int(guard.get("local_data_version", 0))
+		]
+	return "UpdateManager: 跳过热更覆写 %s (原因: %s)" % [target_desc, reason]
+
+
+static func apply_startup_patches(
+	active_pck_path: String,
+	local_manifest_path: String = "",
+	local_data_version: int = 0
+) -> bool:
+	var guard: Dictionary = evaluate_updates_guard(local_manifest_path, local_data_version)
+	if not bool(guard.get("allowed", false)):
+		if FileAccess.file_exists(active_pck_path) or str(guard.get("reason", "")).ends_with("downgrade"):
+			push_warning(format_guard_skip_log(guard, active_pck_path))
+		return false
 	if not FileAccess.file_exists(active_pck_path):
 		return false
 	return ProjectSettings.load_resource_pack(active_pck_path, true)
 
 
-static func resolve_asset_path(rel_path: String, overlay_assets_dir: String, fallback_root: String = "res://assets") -> String:
+static func resolve_asset_path(
+	rel_path: String,
+	overlay_assets_dir: String,
+	fallback_root: String = "res://assets",
+	local_manifest_path: String = "",
+	local_data_version: int = 0
+) -> String:
 	var clean_rel: String = rel_path.lstrip("/")
 	var overlay_candidate: String = overlay_assets_dir.path_join(clean_rel)
 	if FileAccess.file_exists(overlay_candidate):
-		return overlay_candidate
+		var guard: Dictionary = evaluate_updates_guard(local_manifest_path, local_data_version)
+		if bool(guard.get("allowed", false)):
+			return overlay_candidate
+		if str(guard.get("reason", "")).ends_with("downgrade"):
+			push_warning(format_guard_skip_log(guard, overlay_candidate))
 	return fallback_root.path_join(clean_rel)
 
 

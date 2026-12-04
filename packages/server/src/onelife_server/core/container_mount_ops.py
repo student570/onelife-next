@@ -16,7 +16,7 @@ from onelife_server.core.containers import (
     unstretch_eta_on_remove,
 )
 from onelife_server.core.movement import is_tile_blocked
-from onelife_server.core.step_helpers import would_trap_player
+from onelife_server.core.step_helpers import has_wall_between, would_trap_player
 from onelife_server.core.step_types import (
     AuditEventDelta,
     HeldChangedDelta,
@@ -266,6 +266,49 @@ def handle_mount(
     return True
 
 
+def _find_adjacent_dismount_coord(
+    *,
+    target_x: int,
+    target_y: int,
+    p: PlayerSnapshot,
+    dismount_obj: ServerObjectDef | None,
+    local_tiles: Mapping[tuple[int, int], TileSnapshot],
+    world_objects: Mapping[int, ServerObjectDef],
+    local_players: Mapping[int, PlayerSnapshot],
+    property_guard: PropertyAccessGuard | None,
+) -> tuple[tuple[int, int] | None, str | None]:
+    first_deny: str | None = None
+    for dy in (0, 1, -1):
+        for dx in (0, 1, -1):
+            if dx == 0 and dy == 0:
+                continue
+            cand = (target_x + dx, target_y + dy)
+            cand_dist = max(abs(cand[0] - p.x), abs(cand[1] - p.y))
+            if cand_dist > 2:
+                continue
+            if cand_dist >= 1 and has_wall_between(
+                p.x, p.y, cand[0], cand[1], local_tiles, world_objects
+            ):
+                continue
+            cand_tile = local_tiles.get(cand, TileSnapshot(object_id=0))
+            if not (
+                cand_tile.object_id == 0
+                and not is_tile_blocked(cand[0], cand[1], local_tiles, world_objects)
+                and not would_trap_player(cand[0], cand[1], dismount_obj, local_players)
+            ):
+                continue
+            if property_guard is not None:
+                deny_hint = property_guard.check_tile_action(
+                    p.entity_id, "dismount", cand[0], cand[1], local_tiles
+                )
+                if deny_hint is not None:
+                    if first_deny is None:
+                        first_deny = deny_hint
+                    continue
+            return cand, None
+    return None, first_deny
+
+
 def handle_dismount(
     *,
     msg: TileAction,
@@ -293,23 +336,48 @@ def handle_dismount(
             return False
     dismount_id = p.mounted_object_id
     dismount_obj = world_objects.get(dismount_id)
-    if is_tile_blocked(msg.x, msg.y, local_tiles, world_objects) or would_trap_player(
-        msg.x, msg.y, dismount_obj, local_players
-    ):
-        return False
+    dismount_coord = coord
+    dismount_tile = tile
+    traps = would_trap_player(msg.x, msg.y, dismount_obj, local_players)
+    if tile.object_id != 0 or is_tile_blocked(msg.x, msg.y, local_tiles, world_objects) or traps:
+        if (msg.x, msg.y) != (p.x, p.y):
+            if traps and system_hints is not None:
+                system_hints.append((p.entity_id, "目标格有玩家站立，无法在此下马"))
+            return False
+        alt_coord, alt_deny = _find_adjacent_dismount_coord(
+            target_x=msg.x,
+            target_y=msg.y,
+            p=p,
+            dismount_obj=dismount_obj,
+            local_tiles=local_tiles,
+            world_objects=world_objects,
+            local_players=local_players,
+            property_guard=property_guard,
+        )
+        if alt_coord is None:
+            if system_hints is not None:
+                system_hints.append(
+                    (
+                        p.entity_id,
+                        alt_deny or "该坐骑下马后会阻挡你或附近玩家，请移动到空旷处再下马",
+                    )
+                )
+            return False
+        dismount_coord = alt_coord
+        dismount_tile = local_tiles.get(alt_coord, TileSnapshot(object_id=0))
     c_map = dict(p.clothing_slots)
     new_mult = compute_effective_speed_mult(
         world_objects, c_map, 0, held_object_id=p.held_object_id
     )
     d_eta = p.mounted_decay_eta_ms if p.mounted_decay_eta_ms > 0 else auto_decay_eta_fn(dismount_id)
-    local_tiles[coord] = TileSnapshot(
+    local_tiles[dismount_coord] = TileSnapshot(
         object_id=dismount_id,
         contained_ids=p.mounted_contained_ids,
         contained_decay_etas_ms=p.mounted_contained_etas_ms,
         decay_eta_ms=d_eta,
         metadata_id=p.mounted_metadata_id,
         decay_time_stretch=p.mounted_decay_time_stretch,
-        floor_id=tile.floor_id,
+        floor_id=dismount_tile.floor_id,
         contained_sub_ids=p.mounted_contained_sub_ids,
         contained_sub_etas_ms=p.mounted_contained_sub_etas_ms,
     )
@@ -327,15 +395,15 @@ def handle_dismount(
     )
     tile_changes.append(
         TileChangedDelta(
-            msg.x,
-            msg.y,
+            dismount_coord[0],
+            dismount_coord[1],
             dismount_id,
             decay_eta_ms=d_eta,
             decay_time_stretch=p.mounted_decay_time_stretch,
             contained_ids=p.mounted_contained_ids,
             contained_decay_etas_ms=p.mounted_contained_etas_ms,
             metadata_id=p.mounted_metadata_id,
-            floor_id=tile.floor_id,
+            floor_id=dismount_tile.floor_id,
             contained_sub_ids=p.mounted_contained_sub_ids,
             contained_sub_etas_ms=p.mounted_contained_sub_etas_ms,
         )
@@ -344,6 +412,13 @@ def handle_dismount(
         MountChangedDelta(p.entity_id, 0, new_mult, new_mounted_decay_time_stretch=1.0)
     )
     audit_events.append(
-        AuditEventDelta("player_dismount", now_ms, p.entity_id, msg.x, msg.y, dismount_id)
+        AuditEventDelta(
+            "player_dismount",
+            now_ms,
+            p.entity_id,
+            dismount_coord[0],
+            dismount_coord[1],
+            dismount_id,
+        )
     )
     return True

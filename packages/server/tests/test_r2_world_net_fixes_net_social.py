@@ -14,6 +14,7 @@ from onelife_schema import (
     ChatEvent,
     ChunkDeltaBatch,
     EntityDeltaBatch,
+    RoleLevel,
     SayChat,
     SocialUpdate,
     VogStateUpdate,
@@ -58,7 +59,7 @@ def test_r2_fix12_ws_auth_bounded_aoi_fever_and_reconnect_social_vog(tmp_path: P
     worker = PersistenceWorker(tmp_path / "ws_auth.sqlite", flush_interval_sec=5.0)
     worker.start()
     store = AccountStore(tmp_path / "ws_auth_accounts.tsv", require_local_auth=True)
-    store.upsert_account("a@test.com", "pwA", soul_id="SoulA")
+    store.upsert_account("a@test.com", "pwA", role=RoleLevel.ADMIN, soul_id="SoulA")
     try:
         eng = TickEngine(
             world_bundle=_bundle(objs),
@@ -68,7 +69,7 @@ def test_r2_fix12_ws_auth_bounded_aoi_fever_and_reconnect_social_vog(tmp_path: P
             reconnect_grace_ms=30_000,
         )
         p1, _ = eng.spawn_player_session(
-            1, "a@test.com", account_email="a@test.com", soul_id="SoulA"
+            1, "a@test.com", account_email="a@test.com", soul_id="SoulA", role=RoleLevel.ADMIN
         )
         p2, _ = eng.spawn_player_session(2, "p2", account_email="b@test.com", soul_id="SoulB")
         p1.age = 20.0

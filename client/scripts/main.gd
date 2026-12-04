@@ -78,6 +78,8 @@ func _compute_auto_fps() -> int:
 
 func _ready() -> void:
 	MainBootstrap.setup(self)
+	if is_instance_valid(hud) and is_instance_valid(hud.equipment_bar):
+		var _ce_mc: int = hud.equipment_bar.mount_contained_slot_clicked.connect(_on_equipment_mount_contained_slot_clicked)
 
 func _on_disconnect_requested() -> void:
 	MainNetHandlers.on_disconnect_requested(self)
@@ -259,6 +261,9 @@ func _on_equipment_contained_slot_clicked(slot_index: int, item_oid: int, button
 
 func _on_equipment_mount_badge_clicked(mounted_oid: int, button_index: int) -> void:
 	MainClickActions.on_equipment_mount_badge_clicked(self, mounted_oid, button_index)
+
+func _on_equipment_mount_contained_slot_clicked(slot_index: int, item_oid: int, button_index: int) -> void:
+	MainClickActions.on_equipment_mount_contained_slot_clicked(self, slot_index, item_oid, button_index)
 
 func _on_login_requested(url: String, identifier: String, key: String) -> void:
 	MainNetHandlers.on_login_requested(self, url, identifier, key)

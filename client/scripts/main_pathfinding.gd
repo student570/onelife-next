@@ -192,13 +192,19 @@ static func sync_prediction_from_authority(main: OneLifeMain, local_delta_unchan
 		if main._in_flight_steps.is_empty():
 			main._predicted_tile = auth_tile
 	elif main._in_flight_steps.is_empty():
+		var jumped: bool = Vector2(auth_tile).distance_to(Vector2(main._predicted_tile)) > OneLifeMain.PREDICTION_SNAP_DIST
 		main._predicted_tile = auth_tile
-	elif local_delta_unchanged_state or Vector2(auth_tile).distance_to(Vector2(main._predicted_tile)) > OneLifeMain.PREDICTION_SNAP_DIST:
-		main._predicted_tile = auth_tile
-		main._in_flight_steps.clear()
-		main._in_flight_wait_sec = 0.0
-		main._clear_click_path()
-		main.world_view.clear_local_visual_target()
+		if jumped:
+			main._clear_click_path()
+			main.world_view.clear_local_visual_target()
+	else:
+		var snap_dist: float = maxf(OneLifeMain.PREDICTION_SNAP_DIST, float(main._in_flight_steps.size()) * 1.5 + 0.5)
+		if local_delta_unchanged_state or Vector2(auth_tile).distance_to(Vector2(main._predicted_tile)) > snap_dist:
+			main._predicted_tile = auth_tile
+			main._in_flight_steps.clear()
+			main._in_flight_wait_sec = 0.0
+			main._clear_click_path()
+			main.world_view.clear_local_visual_target()
 
 
 static func resolve_wasd_step(main: OneLifeMain, base_tile: Vector2i, held_dir: Vector2i) -> Vector2i:

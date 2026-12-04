@@ -104,6 +104,26 @@ def apply_container_wear_mount_action(
         )
 
     if (
+        msg.action == "take_mounted"
+        and p.held_object_id == 0
+        and p.held_player_id == 0
+        and p.mounted_object_id > 0
+        and (msg.x, msg.y) == (p.x, p.y)
+        and p.age >= DEFAULT_ACTION_AGE
+    ):
+        return try_take_mounted(
+            msg=msg,
+            p=p,
+            world_objects=world_objects,
+            now_ms=now_ms,
+            auto_decay_eta_fn=auto_decay_eta_fn,
+            local_players=local_players,
+            held_changes=held_changes,
+            mount_changes=mount_changes,
+            audit_events=audit_events,
+        )
+
+    if (
         msg.action == "put"
         and p.held_object_id > 0
         and p.held_player_id == 0
@@ -212,7 +232,7 @@ def apply_container_wear_mount_action(
             system_hints=system_hints,
         )
 
-    if msg.action == "dismount" and p.mounted_object_id > 0 and cur_obj == 0:
+    if msg.action == "dismount" and p.mounted_object_id > 0:
         return handle_dismount(
             msg=msg,
             p=p,

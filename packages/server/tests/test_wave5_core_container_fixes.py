@@ -339,6 +339,7 @@ def test_slot_decay_spills_invalid_product_including_worn_pockets() -> None:
 
     entities = EntityTable()
     grid = ChunkGrid()
+    grid.ensure_chunk((0, 0))
     wheel = DecayTimingWheel()
     ent = entities.spawn_player(1, "p1", x=3, y=4, age=20.0)
     ent.clothing_slots["t"] = 800
