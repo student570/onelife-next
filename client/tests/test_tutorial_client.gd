@@ -108,13 +108,13 @@ func _test_login_screen_tutorial_button_and_signal() -> void:
 			captured.append([u, i, k])
 		)
 		ls.url_edit.text = "ws://127.0.0.1:8005"
-		ls.id_edit.text = "tut_tester"
+		ls.id_edit.text = "tut_tester@example.com"
 		ls.key_edit.text = "secret_k"
 		ls.tutorial_btn.pressed.emit()
 		_assert(captured.size() == 1, "Pressing tutorial_btn must emit tutorial_requested once")
 		if captured.size() == 1:
 			var args: Array = captured[0]
-			_assert(args[0] == "ws://127.0.0.1:8005" and args[1] == "tut_tester" and args[2] == "secret_k", "tutorial_requested must carry current endpoint/id/key")
+			_assert(args[0] == "ws://127.0.0.1:8005" and args[1] == "tut_tester@example.com" and args[2] == "secret_k", "tutorial_requested must carry current endpoint/id/key")
 
 	root.remove_child(ls)
 	ls.free()

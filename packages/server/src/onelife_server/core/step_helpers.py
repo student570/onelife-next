@@ -23,6 +23,33 @@ from onelife_server.core.transition_engine import (
     lookup_auto_decay,
 )
 
+DEFAULT_INTERACT_DISTANCE: int = 1
+MAX_RANGED_WEAPON_DISTANCE: int = 3
+
+
+def effective_deadly_distance(obj: ServerObjectDef | None) -> int:
+    """Return capped deadly weapon range (0 if non-deadly, max 3 tiles for ranged weapons)."""
+    if obj is None or obj.deadly_distance <= 0:
+        return 0
+    return min(MAX_RANGED_WEAPON_DISTANCE, obj.deadly_distance)
+
+
+def effective_ranged_use_distance(obj: ServerObjectDef | None) -> int:
+    """Return capped ranged `use` distance (<= 3 for ranged weapons, 1 for normal items)."""
+    deadly = effective_deadly_distance(obj)
+    if deadly > DEFAULT_INTERACT_DISTANCE:
+        return deadly
+    return DEFAULT_INTERACT_DISTANCE
+
+
+def side_access_interact_distance(
+    p: PlayerSnapshot, target_y: int, target_obj: ServerObjectDef | None
+) -> int:
+    """Return side-access reach on same row (0 if target is not side-access or wrong row)."""
+    if target_obj is not None and getattr(target_obj, "side_access", False) and p.y == target_y:
+        return 1 + max(0, target_obj.left_blocking_radius, target_obj.right_blocking_radius)
+    return 0
+
 
 def auto_decay_eta(
     obj_id: int,
@@ -122,7 +149,7 @@ def find_adjacent_empty_placement(
         for dx in (0, 1, -1):
             cand = (target_x + dx, target_y + dy)
             cand_dist = max(abs(cand[0] - player.x), abs(cand[1] - player.y))
-            if cand_dist > 2:
+            if cand_dist > DEFAULT_INTERACT_DISTANCE:
                 continue
             if cand_dist >= 1 and has_wall_between(
                 player.x, player.y, cand[0], cand[1], local_tiles, world_objects

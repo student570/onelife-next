@@ -155,10 +155,10 @@ def _spawn_server(
     )
 
 
-async def _move_pickup_and_drop(ws_port: int, identifier: str) -> None:
+async def _move_pickup_and_drop(ws_port: int, identifier: str, key: str = "k_obs") -> None:
     bot = HeadlessBot("127.0.0.1", ws_port)
     await bot.connect()
-    auth, welcome = await bot.login(identifier, data_version=441)
+    auth, welcome = await bot.login(identifier, data_version=441, key=key)
     assert auth.ok is True
     assert welcome is not None
     assert welcome.protocol_version == PROTOCOL_VERSION
@@ -189,12 +189,17 @@ def test_real_subprocess_vertical_slice_sigterm_and_cold_restart(tmp_path: Path)
     ws_port_1 = _free_tcp_port()
     admin_port_1 = _free_tcp_port()
 
-    proc_1 = _spawn_server(world_path, db_path, ws_port_1, admin_port_1)
+    acc_tsv_1 = tmp_path / f"acc_{ws_port_1}.tsv"
+    acc_tsv_1.write_text(
+        "bot_alice@test.local\tk_obs\tplayer\tactive\t0\t\t\n",
+        encoding="utf-8",
+    )
+    proc_1 = _spawn_server(world_path, db_path, ws_port_1, admin_port_1, accounts_tsv=acc_tsv_1)
     try:
         health = _wait_for_health("127.0.0.1", admin_port_1)
         assert health["status"] == "ok"
 
-        anyio.run(_move_pickup_and_drop, ws_port_1, "bot_alice")
+        anyio.run(_move_pickup_and_drop, ws_port_1, "bot_alice@test.local")
 
         os.kill(proc_1.pid, signal.SIGTERM)
         ret_1 = proc_1.wait(timeout=10.0)
@@ -220,7 +225,7 @@ def test_real_subprocess_vertical_slice_sigterm_and_cold_restart(tmp_path: Path)
     admin_port_2 = _free_tcp_port()
     obs_tsv = tmp_path / f"obs_{ws_port_2}.tsv"
     obs_tsv.write_text(
-        "bot_bob\tk_obs\tadmin\tactive\t\t\t0\nbot_crash_b\tk_obs\tadmin\tactive\t\t\t0\n",
+        "bot_bob@test.local\tk_obs\tadmin\tactive\t0\t\t\nbot_crash_b@test.local\tk_obs\tadmin\tactive\t0\t\t\n",
         encoding="utf-8",
     )
     proc_2 = _spawn_server(world_path, db_path, ws_port_2, admin_port_2, accounts_tsv=obs_tsv)
@@ -230,7 +235,7 @@ def test_real_subprocess_vertical_slice_sigterm_and_cold_restart(tmp_path: Path)
         async def _bot_session_2() -> None:
             bot = HeadlessBot("127.0.0.1", ws_port_2)
             await bot.connect()
-            auth, welcome = await bot.login("bot_bob", data_version=441, key="k_obs")
+            auth, welcome = await bot.login("bot_bob@test.local", data_version=441, key="k_obs")
             assert auth.ok is True and welcome is not None
             if (5, 5) not in bot.known_tiles:
                 await bot.send_msg(AdminCommand(raw_command="/tp 0 0"))
@@ -269,11 +274,16 @@ def test_crash_recovery_sigkill_wal_replay(tmp_path: Path) -> None:
     ws_port_1 = _free_tcp_port()
     admin_port_1 = _free_tcp_port()
 
-    proc_1 = _spawn_server(world_path, db_path, ws_port_1, admin_port_1)
+    acc_tsv_c1 = tmp_path / f"acc_crash_{ws_port_1}.tsv"
+    acc_tsv_c1.write_text(
+        "bot_crash_a@test.local\tk_obs\tplayer\tactive\t0\t\t\n",
+        encoding="utf-8",
+    )
+    proc_1 = _spawn_server(world_path, db_path, ws_port_1, admin_port_1, accounts_tsv=acc_tsv_c1)
     wal_size_before_kill = 0
     try:
         _wait_for_health("127.0.0.1", admin_port_1)
-        anyio.run(_move_pickup_and_drop, ws_port_1, "bot_crash_a")
+        anyio.run(_move_pickup_and_drop, ws_port_1, "bot_crash_a@test.local")
 
         # Wait until writer thread commits both Chunk and AppendEvents into non-empty -wal
         deadline = time.monotonic() + 5.0
@@ -322,7 +332,7 @@ def test_crash_recovery_sigkill_wal_replay(tmp_path: Path) -> None:
     admin_port_2 = _free_tcp_port()
     obs_tsv = tmp_path / f"obs_{ws_port_2}.tsv"
     obs_tsv.write_text(
-        "bot_bob\tk_obs\tadmin\tactive\t\t\t0\nbot_crash_b\tk_obs\tadmin\tactive\t\t\t0\n",
+        "bot_bob@test.local\tk_obs\tadmin\tactive\t0\t\t\nbot_crash_b@test.local\tk_obs\tadmin\tactive\t0\t\t\n",
         encoding="utf-8",
     )
     proc_2 = _spawn_server(world_path, db_path, ws_port_2, admin_port_2, accounts_tsv=obs_tsv)
@@ -332,7 +342,7 @@ def test_crash_recovery_sigkill_wal_replay(tmp_path: Path) -> None:
         async def _verify_recovered_state() -> None:
             bot = HeadlessBot("127.0.0.1", ws_port_2)
             await bot.connect()
-            auth, welcome = await bot.login("bot_crash_b", data_version=441, key="k_obs")
+            auth, welcome = await bot.login("bot_crash_b@test.local", data_version=441, key="k_obs")
             assert auth.ok is True and welcome is not None
             if (5, 5) not in bot.known_tiles:
                 await bot.send_msg(AdminCommand(raw_command="/tp 0 0"))

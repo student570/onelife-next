@@ -357,9 +357,10 @@ def test_ws_gateway_fragment_64kib_version_and_cleanup(tmp_path: Path) -> None:
                 assert closed_too_big is True
 
                 # 3. Normal login then disconnect thoroughly cleans session & AOI
+                engine.account_store.upsert_account("alice@example.com", "alicekey")
                 bot_ok = HeadlessBot("127.0.0.1", port)
                 await bot_ok.connect()
-                auth_ok, welcome_ok = await bot_ok.login("alice")
+                auth_ok, welcome_ok = await bot_ok.login("alice@example.com", key="alicekey")
                 assert auth_ok.ok is True and welcome_ok is not None
                 assert engine.entities.count() == 1
                 await bot_ok.close()
@@ -409,9 +410,10 @@ def test_ws_gateway_slow_client_eviction(tmp_path: Path) -> None:
         try:
             async with anyio.create_task_group() as tg:
                 port = int(await tg.start(gw.serve))
+                engine.account_store.upsert_account("slow_bot@example.com", "slowkey")
                 bot = HeadlessBot("127.0.0.1", port)
                 await bot.connect()
-                auth, _ = await bot.login("slow_bot")
+                auth, _ = await bot.login("slow_bot@example.com", key="slowkey")
                 assert auth.ok is True
                 assert engine.entities.count() == 1
 

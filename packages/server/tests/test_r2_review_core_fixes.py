@@ -334,8 +334,11 @@ def test_a1_4_ranged_weapon_and_side_access_distance_guards() -> None:
             rng=_rng(),
         )
 
+    assert _run(2, 0, 20).tile_changes == ()
+    assert _run(3, 0, 20).tile_changes == ()
     assert _run(4, 0, 20).tile_changes == ()
-    hunt = _run(4, 0, 30)
+    assert _run(4, 0, 30).tile_changes == ()
+    hunt = _run(3, 0, 30)
     assert len(hunt.tile_changes) == 1 and hunt.tile_changes[0].new_object_id == 31
     assert _run(4, 0, 40).tile_changes == ()
     sa_same = _run(4, 0, 41)

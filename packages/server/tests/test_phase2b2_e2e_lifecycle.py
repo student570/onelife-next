@@ -211,6 +211,12 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
     adm_1 = _free_tcp_port()
 
     # 0.25s/yr (14 -> 60 in ~11.5s, Baby <3 for ~0.75s); 0.8s/food-bar (mother 18*0.8=14.4s > 11.5s)
+    acc_tsv = tmp_path / "acc_lifecycle.tsv"
+    acc_tsv.write_text(
+        "eve_alice@test.local\tk_obs\tplayer\tactive\t0\t\t\n"
+        "baby_bob@test.local\tk_obs\tplayer\tactive\t0\t\t\n",
+        encoding="utf-8",
+    )
     proc_1 = _spawn_server(
         world_path,
         db_path,
@@ -218,6 +224,7 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
         adm_1,
         seconds_per_year=0.25,
         base_hunger_interval_sec=0.8,
+        accounts_tsv=acc_tsv,
     )
     try:
         _wait_for_health("127.0.0.1", adm_1)
@@ -225,7 +232,7 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
         async def _lifecycle_flow() -> None:
             bot_a = HeadlessBot("127.0.0.1", ws_1)
             await bot_a.connect()
-            auth_a, wel_a = await bot_a.login("eve_alice")
+            auth_a, wel_a = await bot_a.login("eve_alice@test.local", key="k_obs")
             assert auth_a.ok is True and wel_a is not None
             assert wel_a.is_eve is True and wel_a.mother_name == ""
 
@@ -238,7 +245,7 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
             # Bot B logs in -> born at mother's (1, 0) as Baby
             bot_b = HeadlessBot("127.0.0.1", ws_1)
             await bot_b.connect()
-            auth_b, wel_b = await bot_b.login("baby_bob")
+            auth_b, wel_b = await bot_b.login("baby_bob@test.local", key="k_obs")
             assert auth_b.ok is True and wel_b is not None
             assert wel_b.is_eve is False and wel_b.mother_name == ""
             assert wel_b.lineage_eve_id == wel_a.lineage_eve_id
@@ -320,7 +327,7 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
     ws_2 = _free_tcp_port()
     adm_2 = _free_tcp_port()
     obs_tsv = tmp_path / "obs_lifecycle.tsv"
-    obs_tsv.write_text("observer\tk_obs\tadmin\tactive\t\t\t0\n", encoding="utf-8")
+    obs_tsv.write_text("observer@test.local\tk_obs\tadmin\tactive\t0\t\t\n", encoding="utf-8")
     proc_2 = _spawn_server(
         world_path, db_path, ws_2, adm_2, seconds_per_year=60.0, accounts_tsv=obs_tsv
     )
@@ -330,7 +337,7 @@ def test_e2e_full_lifecycle_eve_baby_feed_death_and_cold_restart(tmp_path: Path)
         async def _verify_grave_and_decay() -> None:
             bot_c = HeadlessBot("127.0.0.1", ws_2)
             await bot_c.connect()
-            auth_c, welcome = await bot_c.login("observer", key="k_obs")
+            auth_c, welcome = await bot_c.login("observer@test.local", key="k_obs")
             assert auth_c.ok is True and welcome is not None
             if (5, 5) not in bot_c.known_tiles:
                 await bot_c.send_msg(AdminCommand(raw_command="/tp 5 5"))

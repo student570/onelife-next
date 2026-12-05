@@ -59,7 +59,7 @@ def test_r2_fix12_ws_auth_bounded_aoi_fever_and_reconnect_social_vog(tmp_path: P
     worker = PersistenceWorker(tmp_path / "ws_auth.sqlite", flush_interval_sec=5.0)
     worker.start()
     store = AccountStore(tmp_path / "ws_auth_accounts.tsv", require_local_auth=True)
-    store.upsert_account("a@test.com", "pwA", role=RoleLevel.ADMIN, soul_id="SoulA")
+    store.upsert_account("a@test.com", "pwA", role=RoleLevel.ADMIN, soul_id="甲魂")
     try:
         eng = TickEngine(
             world_bundle=_bundle(objs),
@@ -69,9 +69,9 @@ def test_r2_fix12_ws_auth_bounded_aoi_fever_and_reconnect_social_vog(tmp_path: P
             reconnect_grace_ms=30_000,
         )
         p1, _ = eng.spawn_player_session(
-            1, "a@test.com", account_email="a@test.com", soul_id="SoulA", role=RoleLevel.ADMIN
+            1, "a@test.com", account_email="a@test.com", soul_id="甲魂", role=RoleLevel.ADMIN
         )
-        p2, _ = eng.spawn_player_session(2, "p2", account_email="b@test.com", soul_id="SoulB")
+        p2, _ = eng.spawn_player_session(2, "p2", account_email="b@test.com", soul_id="乙魂")
         p1.age = 20.0
         p1.fever_until_ms = int(time.time() * 1000) + 60_000
         p1.vog_enabled = True
@@ -284,14 +284,14 @@ def test_r2_fix14_monument_and_apocalypse_world_meta_persistence(tmp_path: Path)
 def test_r2_fix18_atomic_account_store_409_and_say_backpressure(tmp_path: Path) -> None:
     store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
     # activate_account is atomic and rejects active duplicate
-    rec = store.activate_account("alice@test.com", "key123", soul_id="AliceSoul")
-    assert rec.status == "active" and rec.soul_id == "AliceSoul"
+    rec = store.activate_account("alice@test.com", "key123", soul_id="爱丽丝")
+    assert rec.status == "active" and rec.soul_id == "爱丽丝"
     with pytest.raises(AccountExistsError):
-        store.activate_account("alice@test.com", "key999", soul_id="AliceSoul2")
+        store.activate_account("alice@test.com", "key999", soul_id="爱丽丝二")
 
     # bind_soul_id(allow_overwrite=False) rejects already-bound account
     with pytest.raises(SoulAlreadyBoundError):
-        store.bind_soul_id("alice@test.com", "OtherSoul", allow_overwrite=False)
+        store.bind_soul_id("alice@test.com", "他魂", allow_overwrite=False)
 
     # upsert_account(create_only=True) rejects existing email
     with pytest.raises(AccountExistsError):
@@ -303,12 +303,12 @@ def test_r2_fix18_atomic_account_store_409_and_say_backpressure(tmp_path: Path) 
     try:
         ctx = AdminRouteContext(account_store=store, persistence=worker)
         st_act, body_act = _handle_activate(
-            {"email": "alice@test.com", "soulId": "OtherSoul", "key": "k2"}, ctx
+            {"email": "alice@test.com", "soulId": "他魂", "key": "k2"}, ctx
         )
         assert st_act == 409 and body_act["error"] == "account_already_exists"
 
         st_bind, body_bind = _handle_bind_soul(
-            {"identifier": "alice@test.com", "soulId": "OtherSoul"}, ctx
+            {"identifier": "alice@test.com", "soulId": "他魂"}, ctx
         )
         assert st_bind == 409 and body_bind["error"] == "soul_already_bound"
 

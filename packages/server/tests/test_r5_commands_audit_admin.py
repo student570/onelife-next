@@ -133,7 +133,7 @@ def test_item2_admin_multiword_names_give_unban_kick_notice_and_empty(tmp_path: 
     store = AccountStore(tmp_path / "accounts.tsv")
     store.upsert_account("admin@test.com", "k1", role=RoleLevel.ADMIN, status="active")
     store.upsert_account(
-        "alice@test.com", "k2", role=RoleLevel.PLAYER, status="active", soul_id="AliceSoul"
+        "alice@test.com", "k2", role=RoleLevel.PLAYER, status="active", soul_id="爱丽丝"
     )
     store.upsert_account("pending@test.com", "k3", role=RoleLevel.PLAYER, status="pending")
 
@@ -151,7 +151,7 @@ def test_item2_admin_multiword_names_give_unban_kick_notice_and_empty(tmp_path: 
         y=0,
         role=RoleLevel.PLAYER,
         account_email="alice@test.com",
-        soul_id="AliceSoul",
+        soul_id="爱丽丝",
     )
     alice.character_name = "ALICE SMITH"
 

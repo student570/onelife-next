@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 from typing import Protocol, cast
 
@@ -26,6 +27,20 @@ from onelife_portal.sessions import (
 ACTIVATE_RESP_WHITELIST: frozenset[str] = frozenset(
     {"ok", "email", "soulId", "role", "status", "error"}
 )
+
+SOUL_ID_ERROR_MSG: str = "灵魂名称必须为 2～4 个简体汉字"
+_SOUL_ID_RE = re.compile(r"^[\u4e00-\u9fff]{2,4}$")
+
+
+def is_valid_soul_id(value: str) -> bool:
+    """Return True iff value is 2..4 simplified Chinese characters (CJK Unified + GB2312)."""
+    if not _SOUL_ID_RE.match(value):
+        return False
+    try:
+        value.encode("gb2312")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class PortalRouteContext(Protocol):
@@ -80,6 +95,9 @@ async def handle_activate(
     key = as_clean_str(data.get("key"))
     if not soul_id or not key:
         await send_json(stream, conn, 400, {"error": "missing_soul_id_or_key"})
+        return
+    if not is_valid_soul_id(soul_id):
+        await send_json(stream, conn, 400, {"error": SOUL_ID_ERROR_MSG})
         return
     token_entry = ctx.activation_tokens.pop(token, None) if token else None
     if token_entry is None:
@@ -285,6 +303,9 @@ async def handle_portal_api(
             await send_json(stream, conn, 400, {"error": "invalid_json"})
             return
         soul_id_str = as_clean_str(data.get("soulId"))
+        if not is_valid_soul_id(soul_id_str):
+            await send_json(stream, conn, 400, {"error": SOUL_ID_ERROR_MSG})
+            return
         status, resp = await ctx.admin_client.request_json(
             "POST",
             "/internal/bind-soul",

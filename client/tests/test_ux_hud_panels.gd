@@ -62,10 +62,12 @@ func _test_recipe_panel_search_and_recents() -> void:
 	_assert(panel._search_edit.clear_button_enabled, "RecipePanel: _search_edit must enable clear button")
 	panel.set_panel_visible(true)
 
-	# Real-time filter via text_changed
+	# Debounced filter via text_changed (fires after debounce window)
 	panel._search_edit.text = "Pie"
 	panel._search_edit.text_changed.emit("Pie")
-	_assert(panel.get_selected_object_id() == 40, "RecipePanel: text_changed must filter and select Baked Pie (#40)")
+	_assert(panel.has_pending_debounced_search(), "RecipePanel: text_changed must schedule debounced search")
+	panel._process(RecipePanel.SEARCH_DEBOUNCE_SEC + 0.02)
+	_assert(panel.get_selected_object_id() == 40, "RecipePanel: debounced text_changed must filter and select Baked Pie (#40)")
 
 	# Record > 6 recents to verify deduplication, head insertion, and max-6 cap
 	for oid: int in [10, 20, 30, 40, 50, 60, 70, 20]:
@@ -77,6 +79,7 @@ func _test_recipe_panel_search_and_recents() -> void:
 	# Empty search shows "最近查看" header + recent quick buttons before default list
 	panel._search_edit.text = ""
 	panel._search_edit.text_changed.emit("")
+	panel._process(RecipePanel.SEARCH_DEBOUNCE_SEC + 0.02)
 	var has_recent_hdr: bool = false
 	var first_child: Node = panel._list_box.get_child(0) if panel._list_box.get_child_count() > 0 else null
 	if first_child is Label:

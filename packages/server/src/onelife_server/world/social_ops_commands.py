@@ -32,7 +32,7 @@ class PendingInvite:
 
 _BOND_TYPE_ZH: dict[str, str] = {
     "lover": "恋人",
-    "bestie": "挚友",
+    "bestie": "朋友",
     "bro": "兄弟",
     "family": "家人",
 }

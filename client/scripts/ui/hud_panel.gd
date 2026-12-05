@@ -175,7 +175,6 @@ func _on_mute_pressed() -> void:
 func _sync_mute_from_settings(is_muted: bool) -> void:
 	_muted = is_muted
 	_mute_btn.text = "取消静音" if _muted else "静音"
-	mute_toggled.emit(_muted)
 func _sync_flags_from_settings() -> void:
 	_muted = ClientSettings.get_int("soundEffectsOff", 0) == 1
 	_mute_btn.text = "取消静音" if _muted else "静音"

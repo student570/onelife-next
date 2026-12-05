@@ -169,7 +169,8 @@ static func _wire_signals(main: OneLifeMain) -> void:
 	_e = main.hud.quit_game_requested.connect(main._on_quit_game_requested)
 	if is_instance_valid(main.hud.settings_page):
 		_e = main.hud.settings_page.settings_applied.connect(main._apply_settings_to_world_and_audio)
-		_e = main.hud.settings_page.sfx_volume_changed.connect(main._on_sfx_volume_changed)
+		_e = main.hud.settings_page.mute_changed.connect(func(is_muted: bool) -> void: main.audio_manager.set_muted(is_muted, false))
+		_e = main.hud.settings_page.sfx_volume_changed.connect(main.audio_manager.set_sfx_volume)
 		_e = main.hud.settings_page.music_off_changed.connect(main._on_music_off_changed)
 		_e = main.hud.settings_page.music_volume_changed.connect(main._on_music_volume_changed)
 		_e = main.hud.settings_page.hover_highlight_changed.connect(main._on_hover_highlight_changed)

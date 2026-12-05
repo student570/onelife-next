@@ -141,7 +141,7 @@ def test_portal_xss_isolation_and_param_bounds(tmp_path: Path) -> None:
                 msgspec.msgpack.encode(
                     {
                         "entity_id": 1,
-                        "soul_id": "SafeSoul",
+                        "soul_id": "安全",
                         "character_name": xss_name,
                         "is_eve": True,
                         "age_years": 40,
@@ -158,10 +158,8 @@ def test_portal_xss_isolation_and_param_bounds(tmp_path: Path) -> None:
         worker.shutdown_and_flush()
 
     store = AccountStore()
-    store.upsert_account(
-        "player@test.local", "PLAYER_KEY", role=RoleLevel.PLAYER, soul_id="SafeSoul"
-    )
-    store.upsert_account("admin@test.local", "ADMIN_KEY", role=RoleLevel.ADMIN, soul_id="AdminSoul")
+    store.upsert_account("player@test.local", "PLAYER_KEY", role=RoleLevel.PLAYER, soul_id="安全")
+    store.upsert_account("admin@test.local", "ADMIN_KEY", role=RoleLevel.ADMIN, soul_id="管理")
 
     async def _run() -> None:
         admin_srv = InternalAdminServer(

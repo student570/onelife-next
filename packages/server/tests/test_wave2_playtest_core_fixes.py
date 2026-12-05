@@ -236,11 +236,24 @@ def test_fix3_ranged_weapon_blocks_remote_default_transition_beyond_melee_dist()
     )
     assert not d_far.tile_changes
 
-    # Distance 2 (normal melee interaction range) succeeds
-    d_near = evaluate_tick_commands(
+    # Distance 2 rejected (default transition requires adjacent dist <= 1)
+    d_mid = evaluate_tick_commands(
         commands=(SimInputCommand(1, 1, TileAction(seq=2, action="use", x=2, y=0)),),
         players={1: player},
         tiles={(2, 0): TileSnapshot(object_id=500)},
+        world_objects=objs,
+        now_ms=1000,
+        transition_index=idx,
+        world_bundle=world_bundle,
+        rng=random.Random(2),  # noqa: S311
+    )
+    assert not d_mid.tile_changes
+
+    # Distance 1 (adjacent melee interaction range) succeeds
+    d_near = evaluate_tick_commands(
+        commands=(SimInputCommand(1, 1, TileAction(seq=5, action="use", x=1, y=0)),),
+        players={1: player},
+        tiles={(1, 0): TileSnapshot(object_id=500)},
         world_objects=objs,
         now_ms=1000,
         transition_index=idx,

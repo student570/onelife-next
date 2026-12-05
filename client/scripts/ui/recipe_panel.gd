@@ -1,9 +1,13 @@
 class_name RecipePanel
 extends PanelContainer
-## In-game recipe/tech-tree lookup panel ([T] toggle) with composite icons, segmented tabs, history stack, and structured recipe cards.
+## In-game recipe/tech-tree lookup panel ([T] toggle) with debounced search, pooled list items, and frame-budgeted cards/icons.
 
 const MAX_SEARCH_RESULTS: int = 25
-const MAX_RECIPES_PER_SECTION: int = 48
+const MAX_RECIPES_PER_SECTION: int = 24
+const INITIAL_CARDS_SYNC: int = 8
+const CARDS_PER_FRAME: int = 6
+const ICONS_PER_FRAME: int = 5
+const SEARCH_DEBOUNCE_SEC: float = 0.15
 const MAX_RECENT_OIDS: int = 6
 const TAB_CRAFT: String = "craft"
 const TAB_MATERIAL: String = "material_uses"
@@ -31,10 +35,40 @@ var _active_tab: String = TAB_CRAFT
 var _history_stack: Array[int] = []
 var _recent_oids: Array[int] = []
 var _current_structured: Dictionary = {"craft": [], "material_uses": [], "tool_uses": []}
+var _search_debounce_left: float = -1.0
+var _last_executed_query: String = ""
+var _last_search_total: int = 0
+var _list_render_gen: int = 0
+var _card_render_gen: int = 0
+var _detail_render_gen: int = 0
+var _list_btn_pool: Array[Button] = []
+var _pending_icon_tasks: Array[Dictionary] = []
+var _pending_card_rows: Array = []
+var _pending_card_index: int = 0
+var _pending_card_hidden: int = 0
 
 
 func _init() -> void:
 	RecipePanelBuilder.build_ui(self)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for btn: Button in _list_btn_pool:
+			if is_instance_valid(btn) and btn.get_parent() == null:
+				btn.free()
+		_list_btn_pool.clear()
+
+
+func _process(delta: float) -> void:
+	if not visible:
+		return
+	if _search_debounce_left >= 0.0:
+		_search_debounce_left -= delta
+		if _search_debounce_left <= 0.0:
+			_search_debounce_left = -1.0
+			_refresh_search()
+	RecipeCardRenderer.process_frame_budgets(self)
 
 
 static func format_special_slot_id(oid: int, slot_role: String) -> String:
@@ -50,9 +84,8 @@ static func format_special_slot_id(oid: int, slot_role: String) -> String:
 			return "无目标"
 		if oid == -1:
 			return "空地/直接使用"
-	elif slot_role == "output":
-		if oid <= 0:
-			return "消耗"
+	elif slot_role == "output" and oid <= 0:
+		return "消耗"
 	if oid == -1:
 		return "等待衰减"
 	if oid == -2:
@@ -64,16 +97,17 @@ static func format_special_slot_id(oid: int, slot_role: String) -> String:
 
 func set_held_object_id(oid: int) -> void:
 	_held_object_id = oid
-	if _held_btn != null:
-		if oid > 0:
-			var nm: String = _fmt_id(oid)
-			var short_nm: String = (nm.substr(0, 12) + "…") if nm.length() > 12 else nm
-			_held_btn.text = "查手持: " + short_nm
-			var fallback_tag: String = "#%d" % oid
-			_held_btn.tooltip_text = "查询手持物品: " + (fallback_tag if nm == fallback_tag else "%s (%s)" % [nm, fallback_tag])
-		else:
-			_held_btn.text = "查手持物"
-			_held_btn.tooltip_text = ""
+	if _held_btn == null:
+		return
+	if oid > 0:
+		var nm: String = _fmt_id(oid)
+		var short_nm: String = (nm.substr(0, 12) + "…") if nm.length() > 12 else nm
+		_held_btn.text = "查手持: " + short_nm
+		var fallback_tag: String = "#%d" % oid
+		_held_btn.tooltip_text = "查询手持物品: " + (fallback_tag if nm == fallback_tag else "%s (%s)" % [nm, fallback_tag])
+	else:
+		_held_btn.text = "查手持物"
+		_held_btn.tooltip_text = ""
 
 
 func _on_lookup_held_pressed() -> void:
@@ -83,12 +117,36 @@ func _on_lookup_held_pressed() -> void:
 	select_object(_held_object_id)
 
 
+func _schedule_debounced_search() -> void:
+	_search_debounce_left = SEARCH_DEBOUNCE_SEC
+
+
+func has_pending_debounced_search() -> bool:
+	return _search_debounce_left >= 0.0
+
+
+func flush_debounced_search() -> void:
+	if _search_debounce_left >= 0.0:
+		_search_debounce_left = -1.0
+		_refresh_search()
+
+
+func get_last_search_total() -> int:
+	return _last_search_total
+
+
+func get_pending_icon_count() -> int:
+	return _pending_icon_tasks.size()
+
+
+func get_pending_card_count() -> int:
+	return maxi(0, _pending_card_rows.size() - _pending_card_index)
+
+
 func _normalize_oid(oid: int) -> int:
 	if oid <= 0:
 		return oid
-	if asset_loader != null:
-		return asset_loader.normalize_recipe_object_id(oid)
-	return oid
+	return asset_loader.normalize_recipe_object_id(oid) if asset_loader != null else oid
 
 
 func _is_valid_recipe_object(oid: int) -> bool:
@@ -115,9 +173,7 @@ func select_object(oid: int) -> void:
 
 func navigate_to_object(oid: int) -> void:
 	var norm_oid: int = _normalize_oid(oid)
-	if norm_oid <= 0:
-		return
-	if not _is_valid_recipe_object(norm_oid):
+	if norm_oid <= 0 or not _is_valid_recipe_object(norm_oid):
 		return
 	if _selected_oid > 0 and _selected_oid != norm_oid:
 		_history_stack.append(_selected_oid)
@@ -173,8 +229,11 @@ func set_panel_visible(open: bool) -> void:
 	var changed: bool = visible != open
 	visible = open
 	if visible:
+		var cur_q: String = _search_edit.text.strip_edges() if _search_edit != null else ""
 		if _selected_oid > 0 and asset_loader != null and asset_loader.loaded:
-			if _list_box != null and _list_box.get_child_count() == 0:
+			if cur_q != _last_executed_query:
+				_refresh_search()
+			elif _list_box != null and _list_box.get_child_count() == 0:
 				var saved_tab: String = _active_tab
 				_refresh_search(_selected_oid)
 				set_active_tab(saved_tab)
@@ -182,8 +241,10 @@ func set_panel_visible(open: bool) -> void:
 			_refresh_search()
 		if _search_edit != null and _search_edit.is_inside_tree():
 			_search_edit.release_focus()
-	elif _search_edit != null and _search_edit.is_inside_tree():
-		_search_edit.release_focus()
+	else:
+		_search_debounce_left = -1.0
+		if _search_edit != null and _search_edit.is_inside_tree():
+			_search_edit.release_focus()
 	if changed:
 		panel_toggled.emit(visible)
 
@@ -193,31 +254,7 @@ func toggle_panel() -> void:
 
 
 func reset() -> void:
-	set_panel_visible(false)
-	_held_object_id = 0
-	_selected_oid = 0
-	_active_tab = TAB_CRAFT
-	_history_stack.clear()
-	_recent_oids.clear()
-	_current_structured = {"craft": [], "material_uses": [], "tool_uses": []}
-	_update_back_button()
-	_update_tab_labels()
-	_update_tab_styles()
-	set_held_object_id(0)
-	if _search_edit != null:
-		_search_edit.text = ""
-	if _list_box != null:
-		for ch: Node in _list_box.get_children():
-			_list_box.remove_child(ch)
-			ch.queue_free()
-	_clear_recipe_rows()
-	if _detail_icon != null:
-		_detail_icon.texture = null
-	if _detail_title != null:
-		_detail_title.text = "选择左侧物品查看合成与用途"
-		_detail_title.tooltip_text = ""
-	if _recipe_log != null:
-		_recipe_log.clear()
+	RecipePanelBuilder.reset_panel(self)
 
 
 func _update_back_button() -> void:
@@ -226,6 +263,11 @@ func _update_back_button() -> void:
 
 
 func _clear_recipe_rows() -> void:
+	_pending_card_rows.clear()
+	_pending_card_index = 0
+	_pending_card_hidden = 0
+	_card_render_gen += 1
+	RecipeCardRenderer.prune_icon_tasks(self, "card")
 	if _recipe_rows_box == null:
 		return
 	for ch: Node in _recipe_rows_box.get_children():
@@ -236,14 +278,14 @@ func _clear_recipe_rows() -> void:
 func _show_status_message(msg: String) -> void:
 	_clear_recipe_rows()
 	if _recipe_rows_box != null:
-		var lbl: Label = UiTheme.make_label(msg, UiTheme.COLOR_MUTED, 13)
-		_recipe_rows_box.add_child(lbl)
+		_recipe_rows_box.add_child(UiTheme.make_label(msg, UiTheme.COLOR_MUTED, 13))
 	if _recipe_log != null:
 		_recipe_log.clear()
 		_recipe_log.add_text(msg)
 
 
 func _refresh_search(preferred_oid: int = 0) -> void:
+	_search_debounce_left = -1.0
 	RecipePanelBuilder.refresh_search(self, preferred_oid)
 
 
@@ -266,92 +308,23 @@ func _record_recent(oid: int) -> void:
 
 
 func _show_recipes(oid: int) -> void:
-	_selected_oid = oid
-	_record_recent(oid)
-	if _recipe_log == null:
-		return
-	_recipe_log.clear()
-	_clear_recipe_rows()
-	if asset_loader == null:
-		return
-	if _detail_icon != null:
-		_detail_icon.texture = asset_loader.get_object_icon(oid, 36) if asset_loader.loaded else null
-	if _detail_title != null:
-		var disp_title: String = _fmt_id(oid)
-		var fallback_id: String = "#%d" % oid
-		var full_title: String = fallback_id if disp_title == fallback_id else "%s (%s)" % [disp_title, fallback_id]
-		_detail_title.text = full_title
-		_detail_title.tooltip_text = full_title
-
-	_current_structured = asset_loader.get_structured_recipes(oid)
-	var craft_rows: Array = _as_array(_current_structured.get(TAB_CRAFT, []))
-	var mat_rows: Array = _as_array(_current_structured.get(TAB_MATERIAL, []))
-	var tool_rows: Array = _as_array(_current_structured.get(TAB_TOOL, []))
-
-	_update_tab_labels()
-	if craft_rows.is_empty() and mat_rows.is_empty() and tool_rows.is_empty():
-		_active_tab = TAB_CRAFT
-		_update_tab_styles()
-		_show_status_message("暂无相关合成配方")
-		return
-
-	if not craft_rows.is_empty():
-		_active_tab = TAB_CRAFT
-	elif not mat_rows.is_empty():
-		_active_tab = TAB_MATERIAL
-	else:
-		_active_tab = TAB_TOOL
-	_update_tab_styles()
-	_render_active_tab_rows()
-	_sync_mirror_log(craft_rows, mat_rows, tool_rows)
+	RecipePanelBuilder.show_recipes(self, oid)
 
 
 func _update_tab_labels() -> void:
-	var craft_n: int = _as_array(_current_structured.get(TAB_CRAFT, [])).size()
-	var mat_n: int = _as_array(_current_structured.get(TAB_MATERIAL, [])).size()
-	var tool_n: int = _as_array(_current_structured.get(TAB_TOOL, [])).size()
-	if _tab_craft_btn != null:
-		_tab_craft_btn.text = "如何制作 (%d)" % craft_n
-	if _tab_material_btn != null:
-		_tab_material_btn.text = "原料用途 (%d)" % mat_n
-	if _tab_tool_btn != null:
-		_tab_tool_btn.text = "工具用途 (%d)" % tool_n
+	RecipePanelBuilder.update_tab_labels(self)
 
 
 func _update_tab_styles() -> void:
-	var pairs: Array[Dictionary] = [
-		{"btn": _tab_craft_btn, "key": TAB_CRAFT},
-		{"btn": _tab_material_btn, "key": TAB_MATERIAL},
-		{"btn": _tab_tool_btn, "key": TAB_TOOL},
-	]
-	for p: Dictionary in pairs:
-		var btn_v: Variant = p["btn"]
-		if not (btn_v is Button):
-			continue
-		var btn: Button = btn_v
-		var is_active: bool = str(p["key"]) == _active_tab
-		btn.add_theme_stylebox_override("normal", UiTheme.make_slot_style(is_active, 5))
-		btn.add_theme_color_override("font_color", UiTheme.COLOR_GOLD if is_active else UiTheme.COLOR_CREAM)
+	RecipePanelBuilder.update_tab_styles(self)
 
 
 func _render_active_tab_rows() -> void:
 	RecipeCardRenderer.render_active_tab_rows(self)
 
 
-func _build_recipe_row_card(rec: Dictionary) -> PanelContainer:
-	return RecipeCardRenderer.build_recipe_row_card(self, rec)
-
-
-func _make_slot_widget(oid: int, slot_role: String) -> Control:
-	return RecipeCardRenderer.make_slot_widget(self, oid, slot_role)
-
-
 func _sync_mirror_log(craft_rows: Array, mat_rows: Array, tool_rows: Array) -> void:
 	RecipeCardRenderer.sync_mirror_log(self, craft_rows, mat_rows, tool_rows)
-
-
-func _append_mirror_section(header: String, rows: Array) -> void:
-	RecipeCardRenderer.append_mirror_section(self, header, rows)
 
 
 func _format_output_summary(na: int, nt: int) -> String:
@@ -365,9 +338,7 @@ func _format_output_summary(na: int, nt: int) -> String:
 
 
 func _fmt_slot(oid: int, slot_role: String) -> String:
-	if oid <= 0:
-		return format_special_slot_id(oid, slot_role)
-	return _fmt_id(oid)
+	return format_special_slot_id(oid, slot_role) if oid <= 0 else _fmt_id(oid)
 
 
 func _on_meta_clicked(meta: Variant) -> void:

@@ -214,10 +214,10 @@ def test_fix2_admin_write_returns_200_with_audit_warning(tmp_path: Path) -> None
         calls: list[tuple[str, dict[str, object]]] = [
             (
                 "/internal/activate",
-                {"email": "alice@example.com", "soulId": "soul-alice", "key": "SecretKey123!"},
+                {"email": "alice@example.com", "soulId": "爱丽丝", "key": "SecretKey123!"},
             ),
             ("/internal/accounts/upsert", bob),
-            ("/internal/bind-soul", {"identifier": "bob@example.com", "soulId": "soul-bob"}),
+            ("/internal/bind-soul", {"identifier": "bob@example.com", "soulId": "鲍勃"}),
             ("/internal/accounts/status", {"identifier": "bob@example.com", "status": "disabled"}),
             ("/internal/portal-modules", {"modules": [mod]}),
             ("/internal/accounts/delete", {"email": "bob@example.com"}),
@@ -355,7 +355,7 @@ def test_fix6_session_replacement_sends_ws_close_4001(tmp_path: Path) -> None:
 
     async def _run() -> None:
         store = AccountStore(require_local_auth=True)
-        store.activate_account("alice@example.com", "AliceSecret123!", soul_id="soul-alice")
+        store.activate_account("alice@example.com", "AliceSecret123!", soul_id="爱丽丝")
         worker, _engine, gw = _make_gw(tmp_path, store=store)
         try:
             async with anyio.create_task_group() as tg:

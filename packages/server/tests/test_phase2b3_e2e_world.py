@@ -212,13 +212,15 @@ def test_phase2b3_e2e_biome_clothing_container_and_cold_restart(tmp_path: Path) 
 
     ws_port = _free_tcp_port()
     admin_port = _free_tcp_port()
-    proc1 = _spawn_server(world_path, db_path, ws_port, admin_port)
+    acc_tsv1 = tmp_path / "acc_world1.tsv"
+    acc_tsv1.write_text("eve2b3@test.local\tk_obs\tplayer\tactive\t0\t\t\n", encoding="utf-8")
+    proc1 = _spawn_server(world_path, db_path, ws_port, admin_port, accounts_tsv=acc_tsv1)
 
     async def _phase1() -> int:
         bot = HeadlessBot("127.0.0.1", ws_port)
         await bot.connect()
         try:
-            _, welcome = await bot.login("tok-eve-2b3")
+            _, welcome = await bot.login("eve2b3@test.local", key="k_obs")
             assert welcome is not None
             # Move to (32, 0) to trigger lazy generation of chunk (2, 0), then come back
             await bot.move(32, 0)
@@ -291,14 +293,14 @@ def test_phase2b3_e2e_biome_clothing_container_and_cold_restart(tmp_path: Path) 
     ws_port2 = _free_tcp_port()
     admin_port2 = _free_tcp_port()
     obs_tsv = tmp_path / "obs_world.tsv"
-    obs_tsv.write_text("tok-ada-2b3\tk_obs\tadmin\tactive\t\t\t0\n", encoding="utf-8")
+    obs_tsv.write_text("ada2b3@test.local\tk_obs\tadmin\tactive\t0\t\t\n", encoding="utf-8")
     proc2 = _spawn_server(world_path, db_path, ws_port2, admin_port2, accounts_tsv=obs_tsv)
 
     async def _phase2() -> None:
         bot = HeadlessBot("127.0.0.1", ws_port2)
         await bot.connect()
         try:
-            _, welcome = await bot.login("tok-ada-2b3", key="k_obs")
+            _, welcome = await bot.login("ada2b3@test.local", key="k_obs")
             assert welcome is not None
             if (1, 0) not in bot.known_tiles:
                 await bot.send_msg(AdminCommand(raw_command="/tp 1 0"))

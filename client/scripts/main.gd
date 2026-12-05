@@ -140,6 +140,8 @@ func _clear_click_path() -> void:
 	_pending_use.clear()
 	_buffered_move_dir = Vector2i.ZERO
 	_buffered_move_ttl = 0.0
+	if is_instance_valid(world_view):
+		world_view.clear_click_path_preview()
 func _reset_movement_prediction() -> void:
 	MainBootstrap.reset_movement_prediction(self)
 func _get_held_move_dir(allow_diagonal: bool = true) -> Vector2i:

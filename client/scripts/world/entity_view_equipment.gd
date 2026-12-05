@@ -5,7 +5,8 @@ extends RefCounted
 const SLOT_DRAW_ORDER: Array[String] = ["s2", "p", "b", "t", "s", "h"]
 const CLOTHING_SLOT_CODES: Array[String] = ["h", "t", "b", "s", "s2", "p"]
 const LAYER_SCALE: float = 48.0 / 128.0
-const DEFAULT_HELD_OFFSET: Vector2 = Vector2(14.0, -6.0)
+const DEFAULT_HELD_OFFSET: Vector2 = Vector2(10.0, -26.0)
+const HELD_IN_HAND_Y_LIFT: float = -36.0 * LAYER_SCALE
 const DEFAULT_MOUNT_OFFSET_Y: float = -20.0
 
 
@@ -36,6 +37,7 @@ static func get_anchor_pose(body_view: LayeredObjectView, a_idx: int) -> Diction
 static func sync_held_position(ev: EntityView, flipped: bool) -> void:
 	if ev.held_view == null:
 		return
+	var grip_lift: Vector2 = Vector2(0.0, HELD_IN_HAND_Y_LIFT) if ev._held_in_hand else Vector2.ZERO
 	var hand_key: String = "hand_front" if ev._anchor_indices.has("hand_front") else ("hand_back" if ev._anchor_indices.has("hand_back") else "")
 	if hand_key != "":
 		var h_idx: int = int(ev._anchor_indices[hand_key])
@@ -45,11 +47,12 @@ static func sync_held_position(ev: EntityView, flipped: bool) -> void:
 		var world_anchor: Vector2 = Vector2(-anchor_pos.x if flipped else anchor_pos.x, anchor_pos.y) * ev._age_scale
 		var rot_rad: float = -anchor_rot if flipped else anchor_rot
 		var off: Vector2 = Vector2(-ev._held_offset.x if flipped else ev._held_offset.x, ev._held_offset.y) * ev._age_scale
-		ev.held_view.position = ev.body_view.position + world_anchor + off.rotated(rot_rad)
+		ev.held_view.position = ev.body_view.position + world_anchor + (off + grip_lift).rotated(rot_rad)
 		ev.held_view.rotation = rot_rad
 	else:
-		var base_off: Vector2 = ev._held_offset if ev._has_held_offset else DEFAULT_HELD_OFFSET
-		ev.held_view.position = ev.body_view.position + Vector2(-base_off.x if flipped else base_off.x, base_off.y) * ev._age_scale
+		var fallback_hand: Vector2 = Vector2(-DEFAULT_HELD_OFFSET.x if flipped else DEFAULT_HELD_OFFSET.x, DEFAULT_HELD_OFFSET.y) * ev._age_scale
+		var item_off: Vector2 = Vector2(-ev._held_offset.x if flipped else ev._held_offset.x, ev._held_offset.y) * ev._age_scale if ev._has_held_offset else Vector2.ZERO
+		ev.held_view.position = ev.body_view.position + fallback_hand + item_off + grip_lift
 		ev.held_view.rotation = 0.0
 
 
@@ -197,6 +200,76 @@ static func rebuild_body_anchors(
 					anchor_indices["hand_front"] = raw_idx
 				elif (tag.contains("backhand") or tag.contains("handleft")) and not anchor_indices.has("hand_back"):
 					anchor_indices["hand_back"] = raw_idx
+
+	if not anchor_indices.has("hand_front") or not anchor_indices.has("hand_back"):
+		_resolve_arm_hand_anchors(body_view, layers, asset_loader, anchor_indices)
+
+
+static func _resolve_arm_hand_anchors(
+	body_view: LayeredObjectView,
+	layers: Array,
+	asset_loader: AssetBundleLoader,
+	anchor_indices: Dictionary,
+) -> void:
+	var body_idx: int = int(anchor_indices.get("t", -1))
+	for require_active_pass: int in range(2):
+		if anchor_indices.has("hand_front") and anchor_indices.has("hand_back"):
+			return
+		var require_active: bool = require_active_pass == 0
+		var arm_indices: Array[int] = []
+		var arm_parents: Dictionary = {}
+		for raw_idx: int in range(layers.size()):
+			if require_active and body_view.get_layer_sprite_by_source_index(raw_idx) == null:
+				continue
+			var l_v: Variant = layers[raw_idx]
+			if not (l_v is Dictionary):
+				continue
+			var layer: Dictionary = l_v
+			var sid: int = int(layer.get("sprite_id", 0))
+			var tag: String = str(asset_loader.get_sprite_meta(sid).get("tag", "")).strip_edges().to_lower()
+			if tag == "" or tag.contains("shadow") or not tag.contains("arm"):
+				continue
+			arm_indices.append(raw_idx)
+			var p_idx: int = int(layer.get("parent", -1))
+			if p_idx >= 0:
+				arm_parents[p_idx] = true
+		if arm_indices.is_empty():
+			continue
+		var best_front: int = -1
+		var best_front_leaf: bool = false
+		var best_front_y: float = INF
+		var best_back: int = -1
+		var best_back_leaf: bool = false
+		var best_back_y: float = INF
+		for idx: int in arm_indices:
+			var layer: Dictionary = layers[idx]
+			var sid: int = int(layer.get("sprite_id", 0))
+			var tag: String = str(asset_loader.get_sprite_meta(sid).get("tag", "")).strip_edges().to_lower()
+			var is_leaf: bool = not arm_parents.has(idx)
+			var ly: float = float(layer.get("y", 0.0))
+			var is_front: bool = false
+			if tag.contains("armfront") or tag.contains("frontarm") or tag.contains("armright"):
+				is_front = true
+			elif tag.contains("armback") or tag.contains("backarm") or tag.contains("armleft"):
+				is_front = false
+			elif body_idx >= 0:
+				is_front = idx > body_idx
+			else:
+				is_front = float(layer.get("x", 0.0)) <= 0.0
+			if is_front:
+				if best_front < 0 or (is_leaf and not best_front_leaf) or (is_leaf == best_front_leaf and ly < best_front_y):
+					best_front = idx
+					best_front_leaf = is_leaf
+					best_front_y = ly
+			else:
+				if best_back < 0 or (is_leaf and not best_back_leaf) or (is_leaf == best_back_leaf and ly < best_back_y):
+					best_back = idx
+					best_back_leaf = is_leaf
+					best_back_y = ly
+		if best_front >= 0 and not anchor_indices.has("hand_front"):
+			anchor_indices["hand_front"] = best_front
+		if best_back >= 0 and not anchor_indices.has("hand_back"):
+			anchor_indices["hand_back"] = best_back
 
 
 static func apply_clothing(

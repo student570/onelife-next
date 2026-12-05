@@ -12,8 +12,10 @@ from onelife_server.core.containers import (
     swap_contained_metadata_ids,
 )
 from onelife_server.core.step_helpers import (
+    DEFAULT_INTERACT_DISTANCE,
     auto_decay_eta,
     lookup_generic_drop_rule,
+    side_access_interact_distance,
     would_trap_player,
 )
 from onelife_server.core.step_types import (
@@ -39,6 +41,10 @@ def handle_pickup(
 ) -> None:
     """Handle picking up a baby or a ground object onto the player's hands."""
     cur_obj = tile.object_id
+    target_obj = ctx.world_objects.get(cur_obj) if cur_obj > 0 else None
+    max_d = max(DEFAULT_INTERACT_DISTANCE, side_access_interact_distance(p, msg.y, target_obj))
+    if max(abs(msg.x - p.x), abs(msg.y - p.y)) > max_d:
+        return
     # Check for picking up a baby (< 3 years old) standing on the target tile
     baby_target = (
         next(
@@ -141,6 +147,10 @@ def handle_swap(
 ) -> None:
     """Handle swapping the player's held object with a pickupable ground object."""
     cur_obj = tile.object_id
+    target_obj = ctx.world_objects.get(cur_obj) if cur_obj > 0 else None
+    max_d = max(DEFAULT_INTERACT_DISTANCE, side_access_interact_distance(p, msg.y, target_obj))
+    if max(abs(msg.x - p.x), abs(msg.y - p.y)) > max_d:
+        return
     old_held = p.held_object_id
     old_held_obj = ctx.world_objects.get(old_held)
     if (

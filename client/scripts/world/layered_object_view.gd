@@ -37,6 +37,8 @@ var _facing_flipped: bool = false
 var _applied_effective_flip: bool = false
 var _facing_dirty: bool = true
 var facing_sync_count: int = 0
+var _contact_shadow: Node2D = null
+var _suppress_contact_shadow: bool = false
 
 
 static func _get_mul_material() -> CanvasItemMaterial:
@@ -56,6 +58,7 @@ static func _get_add_material() -> CanvasItemMaterial:
 static func clear_shared_materials() -> void:
 	_mul_material = null
 	_add_material = null
+	LayeredObjectShadow.clear_shared_resources()
 
 
 func set_object(
@@ -111,6 +114,7 @@ func set_object(
 	var layers_v: Variant = obj_def.get("layers", [])
 	var pool_idx: int = 0
 	var any_behind: bool = false
+	var has_mul_layer: bool = false
 	if layers_v is Array:
 		var layers: Array = layers_v
 		var _rsz: int = _source_sprites.resize(layers.size())
@@ -178,6 +182,7 @@ func set_object(
 				sp.material = _get_add_material()
 			elif bool(smeta.get("multiplicative_blend", false)):
 				sp.material = _get_mul_material()
+				has_mul_layer = true
 			else:
 				sp.material = null
 			sp.visible = true
@@ -188,9 +193,10 @@ func set_object(
 
 	has_behind_slots = any_behind
 	_trim_layer_pool(pool_idx)
-	_reorder_children_for_slots()
 	_facing_dirty = true
 	set_facing_flipped(_facing_flipped)
+	_contact_shadow = LayeredObjectShadow.sync_shadow(self, _contact_shadow, obj_def, obj_tags, _active_sprites, is_worn, is_held, is_contained, _suppress_contact_shadow, has_mul_layer, _applied_effective_flip, _get_mul_material())
+	_reorder_children_for_slots()
 	if _active_sprites.is_empty():
 		_fallback_sprite = LayeredObjectSlots.apply_fallback_sprite(self, _fallback_sprite, oid, loader)
 
@@ -224,7 +230,7 @@ func clear_contained_items(container_node_name: String = "Contained") -> void:
 
 func _reorder_children_for_slots() -> void:
 	LayeredObjectSlots.reorder_children_for_slots(
-		self, _contained_root, has_behind_slots, _active_sprites, _active_behind_flags
+		self, _contained_root, has_behind_slots, _active_sprites, _active_behind_flags, _contact_shadow
 	)
 
 
@@ -258,6 +264,7 @@ func set_facing_flipped(flipped: bool) -> void:
 		mag = 1.0
 	scale.x = -mag if effective_flip else mag
 	_sync_no_flip_layers(effective_flip)
+	LayeredObjectShadow.sync_facing_flip(_contact_shadow, effective_flip)
 
 
 func _sync_no_flip_layers(parent_flipped: bool) -> void:
@@ -295,11 +302,9 @@ func get_layer_sprite_by_source_index(raw_index: int) -> Sprite2D:
 
 
 func get_layer_rest_pose(raw_index: int) -> Dictionary:
-	if _rest_poses.has(raw_index):
-		var pose_v: Variant = _rest_poses[raw_index]
-		if pose_v is Dictionary:
-			var pose: Dictionary = pose_v
-			return pose
+	var pose_v: Variant = _rest_poses.get(raw_index, null)
+	if pose_v is Dictionary:
+		return pose_v
 	return {}
 
 
@@ -316,11 +321,9 @@ func set_layer_live_pose(raw_index: int, pos: Vector2, rot: float, fade: float) 
 
 
 func get_layer_live_pose(raw_index: int) -> Dictionary:
-	if _live_poses.has(raw_index):
-		var pose_v: Variant = _live_poses[raw_index]
-		if pose_v is Dictionary:
-			var pose: Dictionary = pose_v
-			return pose
+	var pose_v: Variant = _live_poses.get(raw_index, null)
+	if pose_v is Dictionary:
+		return pose_v
 	return {}
 
 
@@ -354,6 +357,15 @@ func _is_age_filtered(layer: Dictionary, render_age: float) -> bool:
 	return LayeredObjectSlots.is_age_filtered(layer, render_age)
 
 
+func set_contact_shadow_suppressed(suppressed: bool) -> void:
+	if suppressed == _suppress_contact_shadow:
+		return
+	_suppress_contact_shadow = suppressed
+	if suppressed:
+		LayeredObjectShadow.hide_and_reset(_contact_shadow)
+	elif object_id > 0 and _last_loader != null:
+		set_object(object_id, _last_loader, true, _last_age, _last_is_worn, _last_is_held, _last_is_contained)
+
 func _reset_visuals() -> void:
 	_active_sprites.clear()
 	_active_behind_flags.clear()
@@ -364,6 +376,7 @@ func _reset_visuals() -> void:
 	_no_flip = false
 	_facing_dirty = true
 	LayeredObjectSlots.reset_sprite_pool(_layer_pool, _fallback_sprite)
+	LayeredObjectShadow.hide_and_reset(_contact_shadow)
 
 
 func _trim_layer_pool(active_count: int) -> void:

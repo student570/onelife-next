@@ -109,21 +109,21 @@ def test_01_pvp_projectile_drop_blocked_by_diagonal_double_wall() -> None:
     bundle = _bundle(objs, (_rule(10, 0, 11, 12, last_use_actor=True),))
     t_idx = build_transition_index(bundle.transitions)
     attacker = PlayerSnapshot(1, 0, 0, 1, held_object_id=10, age=20.0)
-    victim = PlayerSnapshot(2, 4, 0, 1, held_object_id=0, age=20.0)
+    victim = PlayerSnapshot(2, 3, 0, 1, held_object_id=0, age=20.0)
 
-    # All neighbors around (4, 0) are occupied/walled except (5, 1), which is sealed by
-    # diagonal double walls at (5, 0) and (4, 1).
+    # All neighbors around (3, 0) are occupied/walled except (4, 1), which is sealed by
+    # diagonal double walls at (4, 0) and (3, 1).
     sealed_tiles: dict[tuple[int, int], TileSnapshot] = {
-        (4 + dx, dy): TileSnapshot(object_id=14)
+        (3 + dx, dy): TileSnapshot(object_id=14)
         for dy in (-1, 0, 1)
         for dx in (-1, 0, 1)
         if (dx, dy) != (1, 1)
     }
-    sealed_tiles[(5, 0)] = TileSnapshot(object_id=13)
-    sealed_tiles[(4, 1)] = TileSnapshot(object_id=13)
+    sealed_tiles[(4, 0)] = TileSnapshot(object_id=13)
+    sealed_tiles[(3, 1)] = TileSnapshot(object_id=13)
 
     d_sealed = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=4, y=0)),),
+        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=3, y=0)),),
         players={1: attacker, 2: victim},
         tiles=sealed_tiles,
         world_objects=objs,
@@ -134,11 +134,11 @@ def test_01_pvp_projectile_drop_blocked_by_diagonal_double_wall() -> None:
     assert len(d_sealed.combat_injuries) == 1
     assert not d_sealed.tile_changes
 
-    # Removing one corner wall allows the projectile to fall on (5, 1)
+    # Removing one corner wall allows the projectile to fall on (4, 1) (dist 4 from shooter)
     open_tiles = dict(sealed_tiles)
-    open_tiles[(5, 0)] = TileSnapshot(object_id=14)
+    open_tiles[(4, 0)] = TileSnapshot(object_id=14)
     d_open = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=2, action="use", x=4, y=0)),),
+        commands=(SimInputCommand(1, 1, TileAction(seq=2, action="use", x=3, y=0)),),
         players={1: attacker, 2: victim},
         tiles=open_tiles,
         world_objects=objs,
@@ -148,7 +148,7 @@ def test_01_pvp_projectile_drop_blocked_by_diagonal_double_wall() -> None:
     )
     assert len(d_open.combat_injuries) == 1
     assert len(d_open.tile_changes) == 1
-    assert (d_open.tile_changes[0].x, d_open.tile_changes[0].y) == (5, 1)
+    assert (d_open.tile_changes[0].x, d_open.tile_changes[0].y) == (4, 1)
     assert d_open.tile_changes[0].new_object_id == 12
 
 

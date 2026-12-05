@@ -254,14 +254,14 @@ func _initialize() -> void:
 		loader.base_objects[k] = defs[k]
 		loader._resolved_cache[k] = defs[k]
 
-	# #3: get_max_interact_distance distinguishes allow_use_range and side_access
+	# #3: get_max_interact_distance distinguishes allow_use_range (capped at 3) and side_access
 	var d_use: int = MainItemHelpers.get_max_interact_distance(loader, 10, 20, true)
 	var d_rc: int = MainItemHelpers.get_max_interact_distance(loader, 10, 20, false)
 	var d_side: int = MainItemHelpers.get_max_interact_distance(loader, 10, 21, false)
-	if d_use != 6:
-		_fail("Fix #3: expected d_use=6, got %d" % d_use)
-	if d_rc != 2:
-		_fail("Fix #3: expected d_rc=2, got %d" % d_rc)
+	if d_use != 3:
+		_fail("Fix #3: expected d_use=3, got %d" % d_use)
+	if d_rc != 1:
+		_fail("Fix #3: expected d_rc=1, got %d" % d_rc)
 	if d_side != 3:
 		_fail("Fix #3: expected d_side=3 (1+2), got %d" % d_side)
 
@@ -271,6 +271,7 @@ func _initialize() -> void:
 	root.add_child(wv)
 	wv._entities[1] = {"entity_id": 1, "x": 0.0, "y": 0.0, "held_object_id": 10}
 	wv._tiles[Vector2i(4, 0)] = {"x": 4, "y": 0, "object_id": 20}
+	wv._tiles[Vector2i(3, 0)] = {"x": 3, "y": 0, "object_id": 20}
 
 	var main_stub: OneLifeMain = OneLifeMain.new()
 	var ws: MockWS = MockWS.new()
@@ -283,8 +284,11 @@ func _initialize() -> void:
 	if str(main_stub._pending_use.get("kind", "")) != "right_click":
 		_fail("Fix #3: expected pending right_click")
 	MainClickActions.handle_left_click(main_stub, Vector2i(0, 0), Vector2i(4, 0))
+	if not ws.sent_actions.is_empty():
+		_fail("Fix #3: left-click use at dist 4 with bow should walk closer, not fire immediately")
+	MainClickActions.handle_left_click(main_stub, Vector2i(0, 0), Vector2i(3, 0))
 	if ws.sent_actions.size() != 1 or str(ws.sent_actions[0]["action"]) != "use":
-		_fail("Fix #3: left-click use at dist 4 with bow should send use")
+		_fail("Fix #3: left-click use at dist 3 with bow should send use")
 
 	# #6: is_tile_walkable reads top-level before tags
 	wv._tiles.clear()

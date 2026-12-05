@@ -96,10 +96,14 @@ static func reorder_children_for_slots(
 	has_behind_slots: bool,
 	active_sprites: Array[Sprite2D],
 	active_behind_flags: Array[bool],
+	contact_shadow: Node2D = null,
 ) -> void:
+	var cursor: int = 0
+	if contact_shadow != null and is_instance_valid(contact_shadow) and contact_shadow.get_parent() == owner:
+		owner.move_child(contact_shadow, 0)
+		cursor = 1
 	if contained_root == null or not is_instance_valid(contained_root):
 		return
-	var cursor: int = 0
 	if has_behind_slots:
 		for i: int in range(active_sprites.size()):
 			if i < active_behind_flags.size() and active_behind_flags[i]:

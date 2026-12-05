@@ -189,11 +189,13 @@ def test_r5_fix1_property_barrier_blocks_baby_drop_and_feed() -> None:
     assert (d_self.carry_changes[0].drop_x, d_self.carry_changes[0].drop_y) == (0, 0)
 
     feeder = PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=50)
-    hungry = PlayerSnapshot(entity_id=3, x=2, y=0, facing=-1, held_object_id=0, food=5, max_food=18)
-    d_feed_locked = _eval("feed", 2, 0, {1: feeder, 3: hungry}, tiles_locked, objs)
+    hungry = PlayerSnapshot(entity_id=3, x=1, y=1, facing=-1, held_object_id=0, food=5, max_food=18)
+    diag_locked = {(0, 1): TileSnapshot(object_id=2959), (1, 0): TileSnapshot(object_id=2962)}
+    diag_open = {(0, 1): TileSnapshot(object_id=2959), (1, 0): TileSnapshot(object_id=2963)}
+    d_feed_locked = _eval("feed", 1, 1, {1: feeder, 3: hungry}, diag_locked, objs)
     assert not d_feed_locked.food_changes
 
-    d_feed_open = _eval("feed", 2, 0, {1: feeder, 3: hungry}, tiles_open, objs)
+    d_feed_open = _eval("feed", 1, 1, {1: feeder, 3: hungry}, diag_open, objs)
     assert len(d_feed_open.food_changes) == 1
     assert d_feed_open.food_changes[0].entity_id == 3
 

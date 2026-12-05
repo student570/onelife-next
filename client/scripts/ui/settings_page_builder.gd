@@ -50,7 +50,8 @@ static func build_ui(page: SettingsPage) -> void:
 
 	# Group 2: Audio
 	var audio_v: VBoxContainer = make_group_box(opts_box, "音频设置")
-	page._mute_check = add_check(audio_v, "静音全部音效")
+	page._mute_check = add_check(audio_v, "静音全部音频")
+	_ce = page._mute_check.toggled.connect(page._on_mute_toggled)
 	var sfx_row: HBoxContainer = HBoxContainer.new()
 	audio_v.add_child(sfx_row)
 	page._sfx_lbl = UiTheme.make_label("音效音量: 100%", UiTheme.COLOR_CREAM, 13)

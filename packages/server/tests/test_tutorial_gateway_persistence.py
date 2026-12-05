@@ -248,6 +248,8 @@ async def _run_tutorial_gateway_e2e(tmp_path: Path) -> None:
     persistence.start()
 
     main_engine = _make_engine(tmp_path, bundle, persistence=persistence, name="main")
+    main_engine.account_store.upsert_account("learner@example.com", "k1")
+    main_engine.account_store.upsert_account("learner2@example.com", "k2")
     created_engines: list[TickEngine] = []
     completion_callbacks: list[Callable[..., None]] = []
 
@@ -261,7 +263,7 @@ async def _run_tutorial_gateway_e2e(tmp_path: Path) -> None:
 
             # 1. Tutorial login (tutorial_mode=1) -> isolated engine, zero main-world contamination
             c1 = await _WsTestClient.connect(port)
-            await c1.send_msg(_auth_pkt("learner@example.com", tutorial_mode=1))
+            await c1.send_msg(_auth_pkt("learner@example.com", "k1", tutorial_mode=1))
             auth1 = await c1.recv_server_msg()
             welcome1 = await c1.recv_server_msg()
             assert isinstance(auth1, AuthResult) and auth1.ok and not auth1.tutorial_done
@@ -286,7 +288,7 @@ async def _run_tutorial_gateway_e2e(tmp_path: Path) -> None:
 
             # 4. Concurrent second tutorial session (tutorial_mode=2)
             c2 = await _WsTestClient.connect(port)
-            await c2.send_msg(_auth_pkt("learner2@example.com", tutorial_mode=2))
+            await c2.send_msg(_auth_pkt("learner2@example.com", "k2", tutorial_mode=2))
             auth2 = await c2.recv_server_msg()
             welcome2 = await c2.recv_server_msg()
             assert isinstance(auth2, AuthResult) and auth2.ok is True
@@ -308,7 +310,7 @@ async def _run_tutorial_gateway_e2e(tmp_path: Path) -> None:
 
             # 5. Re-login to main world -> AuthResult.tutorial_done is True, is_tutorial is False
             c3 = await _WsTestClient.connect(port)
-            await c3.send_msg(_auth_pkt("learner@example.com"))
+            await c3.send_msg(_auth_pkt("learner@example.com", "k1"))
             auth3 = await c3.recv_server_msg()
             welcome3 = await c3.recv_server_msg()
             assert isinstance(auth3, AuthResult) and auth3.ok and auth3.tutorial_done
@@ -364,9 +366,9 @@ async def _run_soul_id_binding_e2e(tmp_path: Path) -> None:
             callbacks[0]()
             await c1.close()
 
-            accounts.upsert_account("alice@example.com", "secret-key", soul_id="soul_alice_99")
+            accounts.upsert_account("alice@example.com", "secret-key", soul_id="爱丽丝")
             c2 = await _WsTestClient.connect(port)
-            await c2.send_msg(_auth_pkt("soul_alice_99", "secret-key"))
+            await c2.send_msg(_auth_pkt("alice@example.com", "secret-key"))
             auth2, welcome2 = await c2.recv_server_msg(), await c2.recv_server_msg()
             assert isinstance(auth2, AuthResult) and auth2.ok and auth2.tutorial_done is True
             assert isinstance(welcome2, WelcomeSnapshot) and welcome2.tutorial_map == ""

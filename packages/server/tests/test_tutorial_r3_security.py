@@ -284,9 +284,18 @@ async def _run_tutorial_capacity_limit(tmp_path: Path) -> None:
     bundle = _make_bundle()
     persistence = PersistenceWorker(tmp_path / "cap.sqlite", flush_interval_sec=0.1)
     persistence.start()
+    cap_accounts = AccountStore(tmp_path / "cap_main.tsv", hash_keys=False)
+    for _em in (
+        "learner1@example.com",
+        "learner2@example.com",
+        "learner3@example.com",
+        "learner4@example.com",
+        "main@example.com",
+    ):
+        cap_accounts.upsert_account(_em, "k-tut")
     main_engine = TickEngine(
         world_bundle=bundle,
-        account_store=AccountStore(tmp_path / "cap_main.tsv"),
+        account_store=cap_accounts,
         persistence=persistence,
     )
     tut_engines: list[TickEngine] = []
@@ -300,13 +309,13 @@ async def _run_tutorial_capacity_limit(tmp_path: Path) -> None:
     try:
         async with anyio.create_task_group() as tg:
             port = await tg.start(gw.serve)
-            c1, _, w1 = await _login_ok(port, "learner1@example.com", tutorial_mode=1)
-            c2, _, w2 = await _login_ok(port, "learner2@example.com", tutorial_mode=2)
+            c1, _, w1 = await _login_ok(port, "learner1@example.com", "k-tut", tutorial_mode=1)
+            c2, _, w2 = await _login_ok(port, "learner2@example.com", "k-tut", tutorial_mode=2)
             assert w1.is_tutorial and w2.is_tutorial
 
             # 3rd tutorial connection must be rejected with SERVER_BUSY
             c3 = await _WsTestClient.connect(port)
-            await c3.send_msg(_auth_pkt("learner3@example.com", tutorial_mode=1))
+            await c3.send_msg(_auth_pkt("learner3@example.com", "k-tut", tutorial_mode=1))
             a3 = await c3.recv_server_msg()
             assert isinstance(a3, AuthResult) and a3.ok is False
             assert a3.error_code == AuthErrorCode.SERVER_BUSY
@@ -316,13 +325,13 @@ async def _run_tutorial_capacity_limit(tmp_path: Path) -> None:
             assert len(tut_engines) == 2
 
             # Main world login remains unaffected while tutorial capacity is full
-            c_main, _, wm = await _login_ok(port, "main@example.com", tutorial_mode=0)
+            c_main, _, wm = await _login_ok(port, "main@example.com", "k-tut", tutorial_mode=0)
             assert not wm.is_tutorial
 
             # Closing one tutorial session frees capacity for a new tutorial session
             await c1.close()
             await _wait_conn_count(gw, 2)
-            c4, _, w4 = await _login_ok(port, "learner4@example.com", tutorial_mode=1)
+            c4, _, w4 = await _login_ok(port, "learner4@example.com", "k-tut", tutorial_mode=1)
             assert w4.is_tutorial
 
             for client in (c2, c4, c_main):
@@ -400,16 +409,13 @@ async def _run_guest_no_mutual_kick(tmp_path: Path) -> None:
     try:
         async with anyio.create_task_group() as tg:
             port = await tg.start(gw.serve)
-            g1, _, _ = await _login_ok(port, "same_guest", tutorial_mode=1)
-            g2, _, _ = await _login_ok(port, "same_guest", tutorial_mode=2)
-            g3, _, _ = await _login_ok(port, "same_guest", tutorial_mode=0)
-            g4, _, _ = await _login_ok(port, "same_guest", tutorial_mode=0)
-            await anyio.sleep(0.1)
-            assert gw.connection_count() == 4
-            assert tut_engines[0].entities.count() == 1 and tut_engines[1].entities.count() == 1
-            assert main_engine.entities.count() == 2
-            for client in (g1, g2, g3, g4):
-                await client.close()
+            # Guest login is disabled: unauthenticated guest must be rejected
+            g1 = await _WsTestClient.connect(port)
+            await g1.send_msg(_auth_pkt("same_guest", "", tutorial_mode=1))
+            a1 = await g1.recv_server_msg()
+            assert isinstance(a1, AuthResult) and a1.ok is False
+            await g1.close()
+            assert main_engine.entities.count() == 0 and len(tut_engines) == 0
             await _wait_conn_count(gw, 0)
             tg.cancel_scope.cancel()
     finally:
@@ -458,8 +464,12 @@ async def _run_step_tutorial_skip_closing(tmp_path: Path) -> None:
     try:
         async with anyio.create_task_group() as tg:
             port = await tg.start(gw.serve)
-            c_main, _, _ = await _login_ok(port, "main_pending@example.com", tutorial_mode=0)
-            c_tut, _, _ = await _login_ok(port, "tut_step@example.com", tutorial_mode=1)
+            main_engine.account_store.upsert_account("main_pending@example.com", "k-step")
+            main_engine.account_store.upsert_account("tut_step@example.com", "k-step")
+            c_main, _, _ = await _login_ok(
+                port, "main_pending@example.com", "k-step", tutorial_mode=0
+            )
+            c_tut, _, _ = await _login_ok(port, "tut_step@example.com", "k-step", tutorial_mode=1)
 
             # Empty tutorial broadcast must NOT trigger dispatch_broadcast despite main pending
             gw.set_main_disconnect_deadline(anyio.current_time() + 60.0)

@@ -85,7 +85,7 @@ def _write_accounts_tsv(path: Path) -> None:
         "\n".join(
             [
                 "email\tpure_key\trole\tstatus\tcreated_at\tnote\tsoul_id",
-                "admin@test.local\tADMIN_KEY_123\tadmin\tactive\t0\t\tSOUL_ADMIN_1",
+                "admin@test.local\tADMIN_KEY_123\tadmin\tactive\t0\t\t管理",
                 "player1@test.local\tPLAYER_KEY_123\tplayer\tactive\t0\t\t",
                 "pending@test.local\tPENDING_KEY_123\tplayer\tpending\t0\t\t",
                 "banned@test.local\tBANNED_KEY_123\tplayer\tbanned\t0\t\t",
@@ -163,7 +163,7 @@ def test_require_local_auth_rejects_invalid_and_accepts_valid(tmp_path: Path) ->
             try:
                 cases = [
                     ("unknown@test.local", "ANY_KEY", "auth_failed"),
-                    ("player1@test.local", "", "auth_failed"),
+                    ("player1@test.local", "", "empty_key"),
                     ("player1@test.local", "WRONG_KEY", "auth_failed"),
                     ("pending@test.local", "PENDING_KEY_123", "auth_failed"),
                     ("banned@test.local", "BANNED_KEY_123", "auth_failed"),

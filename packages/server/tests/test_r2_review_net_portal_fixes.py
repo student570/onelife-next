@@ -382,7 +382,7 @@ def test_p2_account_tsv_header_and_reserved_email_rejection() -> None:
         "email\tk2\tplayer\tactive\t200\t\t",
     ]
     parsed2, _ = parse_accounts_tsv_lines(headerless)
-    assert "alice@example.com" in parsed2 and "email" in parsed2
+    assert list(parsed2.keys()) == ["alice@example.com"]
 
     store = AccountStore(require_local_auth=True)
     with pytest.raises(ValueError, match="reserved"):

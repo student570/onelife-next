@@ -78,23 +78,23 @@ def _obj(oid: int, name: str, **kw: object) -> ServerObjectDef:
 
 
 def test_account_store_privilege_guard_tsv_reload_and_admin_cap(tmp_path: Path) -> None:
-    """require_local_auth=False allows guests as PLAYER, rejects wrong key on registered."""
+    """Guest login is disabled; wrong key on registered account or soul_id is rejected."""
     tsv = tmp_path / "accounts.tsv"
     tsv.write_text(
         "email\tpure_key\trole\tstatus\tcreated_at\tnote\tsoul_id\n"
-        "adm@test.com\tkey1\tadmin\tactive\t1000\towner\tAdminSoul\n"
-        "p1@test.com\tkey2\tplayer\tactive\t1001\t\tAliceSoul\n",
+        "adm@test.com\tkey1\tadmin\tactive\t1000\towner\t管理魂\n"
+        "p1@test.com\tkey2\tplayer\tactive\t1001\t\t爱丽丝\n",
         encoding="utf-8",
     )
     # Default require_local_auth=False: unregistered guest allowed as PLAYER
     open_store = AccountStore(tsv, require_local_auth=False)
     guest = open_store.authenticate("unregistered_guest", "anything")
-    assert guest.ok and guest.role == RoleLevel.PLAYER and guest.soul_id is None
+    assert not guest.ok and guest.soul_id is None
     # Registered ADMIN or soul_id with wrong key MUST be rejected!
     assert not open_store.authenticate("adm@test.com", "wrong").ok
-    assert not open_store.authenticate("AdminSoul", "wrong").ok
-    assert not open_store.authenticate("AliceSoul", "wrong").ok
-    assert open_store.authenticate("AdminSoul", "key1").ok
+    assert not open_store.authenticate("管理魂", "wrong").ok
+    assert not open_store.authenticate("爱丽丝", "wrong").ok
+    assert open_store.authenticate("管理魂", "key1").ok
 
     # /ban persisted atomically to TSV and survives reload_if_changed()
     open_store.set_status("p1@test.com", "banned")
@@ -108,7 +108,7 @@ def test_account_store_privilege_guard_tsv_reload_and_admin_cap(tmp_path: Path) 
     with pytest.raises(ValueError, match="Maximum admin"):
         open_store.upsert_account("adm_over@test.com", "k", role=RoleLevel.ADMIN)
     with pytest.raises(ValueError, match="already bound"):
-        open_store.bind_soul_id("p1@test.com", "adminsoul")
+        open_store.bind_soul_id("p1@test.com", "管理魂")
 
 
 def test_admin_safety_bounds_spawn_timer_tp_aoi_and_ban_kick_cleanup(tmp_path: Path) -> None:
@@ -145,26 +145,26 @@ def test_admin_safety_bounds_spawn_timer_tp_aoi_and_ban_kick_cleanup(tmp_path: P
         ground_heat={0: 0.0},
     )
     store = AccountStore()
-    store.upsert_account("gm@test.com", "k", role=RoleLevel.ADMIN, soul_id="GMSoul")
-    store.upsert_account("u@test.com", "k", role=RoleLevel.PLAYER, soul_id="SecretSoul")
-    store.upsert_account("p2@test.com", "k", role=RoleLevel.PLAYER, soul_id="PartnerSoul")
+    store.upsert_account("gm@test.com", "k", role=RoleLevel.ADMIN, soul_id="主管理")
+    store.upsert_account("u@test.com", "k", role=RoleLevel.PLAYER, soul_id="密魂")
+    store.upsert_account("p2@test.com", "k", role=RoleLevel.PLAYER, soul_id="伙伴魂")
     worker = PersistenceWorker(tmp_path / "admin.sqlite", flush_interval_sec=5.0)
     persisted = worker.start()
     try:
         engine = TickEngine(
             world_bundle=bundle, persistence=worker, persisted_chunks=persisted, account_store=store
         )
-        gm, _ = engine.spawn_player_session(1, "gm", role=RoleLevel.ADMIN, soul_id="GMSoul")
+        gm, _ = engine.spawn_player_session(1, "gm", role=RoleLevel.ADMIN, soul_id="主管理")
         user, _ = engine.spawn_player_session(
-            2, "SecretSoul", role=RoleLevel.PLAYER, soul_id="SecretSoul", account_email="u@test.com"
+            2, "密魂", role=RoleLevel.PLAYER, soul_id="密魂", account_email="u@test.com"
         )
         partner, _ = engine.spawn_player_session(
-            3, "Partner", role=RoleLevel.PLAYER, soul_id="PartnerSoul", account_email="p2@test.com"
+            3, "Partner", role=RoleLevel.PLAYER, soul_id="伙伴魂", account_email="p2@test.com"
         )
         gm.food = user.food = partner.food = 18
 
         # Credential masking & single-life naming: born unnamed ("") and never leaks email/soul_id
-        assert "secretsoul" not in user.identifier.lower()
+        assert "密魂" not in user.identifier.lower()
         assert user.to_delta().name == ""
         assert user.to_delta().soul_id is None
 

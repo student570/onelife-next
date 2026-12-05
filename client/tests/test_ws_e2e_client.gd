@@ -18,8 +18,8 @@ var _start_ms: int = 0
 func _init() -> void:
 	var args: PackedStringArray = OS.get_cmdline_user_args()
 	var port: int = 8005
-	var identifier: String = "godot_e2e_bot"
-	var key: String = ""
+	var identifier: String = "godot_e2e_bot@test.local"
+	var key: String = "k_e2e"
 	var has_custom_dv: bool = false
 	var custom_dv: int = 441
 	for i: int in range(args.size()):

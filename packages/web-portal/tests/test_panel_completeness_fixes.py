@@ -132,8 +132,8 @@ def test_activation_tokens_online_issuance_and_field_compat(
 ) -> None:
     db_path = tmp_path / "portal.sqlite"
     store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
-    store.upsert_account("admin@test.com", "ADMKEY", role=RoleLevel.ADMIN, soul_id="AdminSoul")
-    store.upsert_account("player@test.com", "PLYKEY", role=RoleLevel.PLAYER, soul_id="PlayerSoul")
+    store.upsert_account("admin@test.com", "ADMKEY", role=RoleLevel.ADMIN, soul_id="管理")
+    store.upsert_account("player@test.com", "PLYKEY", role=RoleLevel.PLAYER, soul_id="玩家")
 
     worker = PersistenceWorker(db_path, flush_interval_sec=5.0)
     worker.start()
@@ -240,7 +240,7 @@ def test_activation_tokens_online_issuance_and_field_compat(
                     portal_port,
                     "POST",
                     "/api/activate",
-                    json_body={"token": issued_tok, "soulId": "InviteeSoul", "key": "INVKEY"},
+                    json_body={"token": issued_tok, "soulId": "受邀者", "key": "INVKEY"},
                 )
                 assert s_act == 200 and b_act.get("ok") is True
 

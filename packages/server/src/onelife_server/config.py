@@ -62,7 +62,7 @@ class ServerConfig(msgspec.Struct, frozen=True):
     seconds_per_year: float = 60.0
     base_hunger_interval_sec: float = 15.0
     accounts_tsv_path: Path | None = None
-    require_local_auth: bool = False
+    require_local_auth: bool = True
     eager_load_chunks: bool = False
     reconnect_grace_ms: int = 30_000
     idle_timeout_sec: float = 60.0
@@ -104,8 +104,8 @@ class ServerConfig(msgspec.Struct, frozen=True):
             raise ValueError("reconnect_grace_ms must be >= 0")
         if self.expected_data_version is not None and self.expected_data_version < 0:
             raise ValueError("expected_data_version must be >= 0 when explicitly set")
-        if self.require_local_auth and self.accounts_tsv_path is None:
-            raise ValueError("require_local_auth=True requires accounts_tsv_path to be configured")
+        if not self.require_local_auth:
+            raise ValueError("Guest login is disabled; require_local_auth must be True")
 
     def __repr__(self) -> str:
         parts: list[str] = []

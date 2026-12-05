@@ -166,7 +166,7 @@ def test_admin_commands_character_name_ban_and_vog_tp(tmp_path: Path) -> None:
     worker.start()
     tsv = tmp_path / "accounts.tsv"
     store = AccountStore(tsv, require_local_auth=False)
-    store.upsert_account("user@example.com", "key1", role=RoleLevel.PLAYER, soul_id="SOUL_U")
+    store.upsert_account("user@example.com", "key1", role=RoleLevel.PLAYER, soul_id="用户魂")
     persisted: dict[tuple[int, int], bytes] = {}
     clk = [2000.0]
     try:
@@ -179,7 +179,7 @@ def test_admin_commands_character_name_ban_and_vog_tp(tmp_path: Path) -> None:
         )
         _adm, _ = engine.spawn_player_session(1, "adm@example.com", role=RoleLevel.ADMIN)
         usr, _ = engine.spawn_player_session(
-            2, "user@example.com", account_email="user@example.com", soul_id="SOUL_U"
+            2, "user@example.com", account_email="user@example.com", soul_id="用户魂"
         )
         usr.character_name = "HERO"
 

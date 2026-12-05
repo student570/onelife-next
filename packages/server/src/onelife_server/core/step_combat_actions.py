@@ -12,7 +12,9 @@ from onelife_server.core.containers import (
 )
 from onelife_server.core.movement import is_tile_blocked
 from onelife_server.core.step_helpers import (
+    DEFAULT_INTERACT_DISTANCE,
     auto_decay_eta,
+    effective_deadly_distance,
     find_adjacent_empty_placement,
     has_wall_between,
     is_single_or_last_use,
@@ -66,7 +68,7 @@ def find_guarded_adjacent_empty_placement(
         for dx in (0, 1, -1):
             cand = (target_x + dx, target_y + dy)
             cand_dist = max(abs(cand[0] - player.x), abs(cand[1] - player.y))
-            if cand_dist > 2:
+            if cand_dist > DEFAULT_INTERACT_DISTANCE:
                 continue
             if cand_dist >= 1 and has_wall_between(
                 player.x, player.y, cand[0], cand[1], ctx.local_tiles, ctx.world_objects
@@ -192,10 +194,10 @@ def try_pvp_attack(
     if not (
         p.held_object_id > 0
         and actor_obj is not None
-        and actor_obj.deadly_distance > 0
+        and effective_deadly_distance(actor_obj) > 0
         and not _is_non_lethal_weapon(actor_obj)
         and p.age >= DEFAULT_ACTION_AGE
-        and cheb_dist <= actor_obj.deadly_distance
+        and cheb_dist <= effective_deadly_distance(actor_obj)
     ):
         return False
 

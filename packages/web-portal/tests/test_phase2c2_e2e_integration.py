@@ -174,8 +174,8 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
     db_path = tmp_path / "e2e_2c2.sqlite"
     tsv_path = tmp_path / "accounts.tsv"
     seed_store = AccountStore(tsv_path=tsv_path)
-    seed_store.upsert_account("admin@local", "ADMINPASS", role=RoleLevel.ADMIN, soul_id="AdminSoul")
-    seed_store.upsert_account("bob@local", "BOBPASS", role=RoleLevel.PLAYER, soul_id=None)
+    seed_store.upsert_account("admin@test.local", "ADMINPASS", role=RoleLevel.ADMIN, soul_id="管理")
+    seed_store.upsert_account("bob@test.local", "BOBPASS", role=RoleLevel.PLAYER, soul_id=None)
 
     ws_port = _free_tcp_port()
     admin_port = _free_tcp_port()
@@ -223,26 +223,26 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                 db_path=db_path,
                 admin_port=admin_port,
                 admin_token=admin_token,
-                activation_tokens={"act-alice": "alice@local"},
+                activation_tokens={"act-alice": "alice@test.local"},
             )
             async with anyio.create_task_group() as tg:
                 portal_port = int(await tg.start(portal.serve))
 
-                # 1. Activate alice@local with soulId=AliceSoul
+                # 1. Activate alice@test.local with soulId=爱丽丝
                 s, _, _ = await _http_req(
                     portal_port,
                     "POST",
                     "/api/activate",
-                    json_body={"token": "act-alice", "soulId": "AliceSoul", "key": "ALICEPASS"},
+                    json_body={"token": "act-alice", "soulId": "爱丽丝", "key": "ALICEPASS"},
                 )
                 assert s == 200
 
-                # 2. Bob logs into portal and binds BobSoul
+                # 2. Bob logs into portal and binds 鲍勃
                 s, hdrs, _ = await _http_req(
                     portal_port,
                     "POST",
                     "/api/portal/login",
-                    json_body={"identifier": "bob@local", "key": "BOBPASS"},
+                    json_body={"identifier": "bob@test.local", "key": "BOBPASS"},
                 )
                 assert s == 200
                 bob_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -251,7 +251,7 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                     "POST",
                     "/api/portal/bind-soul",
                     headers={"cookie": bob_cookie},
-                    json_body={"soulId": "BobSoul"},
+                    json_body={"soulId": "鲍勃"},
                 )
                 assert s == 200
 
@@ -260,8 +260,8 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                 bot_b = HeadlessBot("127.0.0.1", ws_port)
                 await bot_a.connect()
                 await bot_b.connect()
-                auth_a, wel_a = await bot_a.login("AliceSoul", key="ALICEPASS")
-                auth_b, wel_b = await bot_b.login("BobSoul", key="BOBPASS")
+                auth_a, wel_a = await bot_a.login("alice@test.local", key="ALICEPASS")
+                auth_b, wel_b = await bot_b.login("bob@test.local", key="BOBPASS")
                 assert auth_a.ok and wel_a is not None
                 assert auth_b.ok and wel_b is not None
 
@@ -282,7 +282,7 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                             bonded = True
                 assert bonded is True
 
-                # Wait for AliceSoul's old_age death (~7s at 0.15s/year)
+                # Wait for 爱丽丝's old_age death (~7s at 0.15s/year)
                 deadline_death = anyio.current_time() + 12.0
                 while anyio.current_time() < deadline_death and bot_a.death_summary is None:
                     with anyio.move_on_after(0.25):
@@ -301,24 +301,24 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                 s, _, lb = await _http_req(portal_port, "GET", "/api/portal/leaderboards?limit=10")
                 assert s == 200
                 longevity_souls = [x["soulId"] for x in lb["longevity"]]  # type: ignore[index]
-                assert "AliceSoul" in longevity_souls
+                assert "爱丽丝" in longevity_souls
                 bond_souls = [x["soulId"] for x in lb["bonds"]]  # type: ignore[index]
-                assert "AliceSoul" in bond_souls and "BobSoul" in bond_souls
+                assert "爱丽丝" in bond_souls and "鲍勃" in bond_souls
 
                 s, _, hist = await _http_req(
                     portal_port,
                     "GET",
-                    "/api/portal/history?soulId=AliceSoul&page=1&pageSize=10",
+                    "/api/portal/history?soulId=%E7%88%B1%E4%B8%BD%E4%B8%9D&page=1&pageSize=10",
                     headers={"cookie": bob_cookie},
                 )
                 assert s == 200 and hist["total"] >= 1  # type: ignore[operator]
 
-                # 5. Admin logs in and bans AliceSoul -> subsequent bot login rejected
+                # 5. Admin logs in and bans 爱丽丝 -> subsequent bot login rejected
                 s, hdrs, _ = await _http_req(
                     portal_port,
                     "POST",
                     "/api/admin/login",
-                    json_body={"identifier": "admin@local", "key": "ADMINPASS"},
+                    json_body={"identifier": "admin@test.local", "key": "ADMINPASS"},
                 )
                 assert s == 200
                 admin_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -327,13 +327,13 @@ def test_phase2c2_e2e_activate_bind_play_die_query_and_ban(tmp_path: Path) -> No
                     "POST",
                     "/api/accounts/status",
                     headers={"cookie": admin_cookie},
-                    json_body={"identifier": "AliceSoul", "status": "banned"},
+                    json_body={"identifier": "爱丽丝", "status": "banned"},
                 )
                 assert s == 200
 
                 bot_banned = HeadlessBot("127.0.0.1", ws_port)
                 await bot_banned.connect()
-                ban_auth, _ = await bot_banned.login("AliceSoul", key="ALICEPASS")
+                ban_auth, _ = await bot_banned.login("alice@test.local", key="ALICEPASS")
                 assert ban_auth.ok is False and ban_auth.error_code == "auth_failed"
                 await bot_banned.close()
 

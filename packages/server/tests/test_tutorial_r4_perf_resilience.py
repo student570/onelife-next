@@ -232,7 +232,8 @@ async def _run_shared_readonly_identity(tmp_path: Path) -> None:
     try:
         async with anyio.create_task_group() as tg:
             port = await tg.start(gw.serve)
-            c1, _, w1 = await _login_ok(port, "shared@example.com", tutorial_mode=1)
+            main_engine.account_store.upsert_account("shared@example.com", "k-shared")
+            c1, _, w1 = await _login_ok(port, "shared@example.com", "k-shared", tutorial_mode=1)
             assert w1.is_tutorial is True
             engines = gw.tutorial_engines_snapshot()
             assert len(engines) == 1
@@ -283,9 +284,14 @@ async def _run_step_exception_isolation(tmp_path: Path) -> None:
     try:
         async with anyio.create_task_group() as tg:
             port = await tg.start(gw.serve)
-            c_bad, _, _ = await _login_ok(port, "bad_tut@example.com", tutorial_mode=1)
-            c_good, _, _ = await _login_ok(port, "good_tut@example.com", tutorial_mode=2)
-            c_main, _, wm = await _login_ok(port, "main_alive@example.com", tutorial_mode=0)
+            main_engine.account_store.upsert_account("bad_tut@example.com", "k-iso")
+            main_engine.account_store.upsert_account("good_tut@example.com", "k-iso")
+            main_engine.account_store.upsert_account("main_alive@example.com", "k-iso")
+            c_bad, _, _ = await _login_ok(port, "bad_tut@example.com", "k-iso", tutorial_mode=1)
+            c_good, _, _ = await _login_ok(port, "good_tut@example.com", "k-iso", tutorial_mode=2)
+            c_main, _, wm = await _login_ok(
+                port, "main_alive@example.com", "k-iso", tutorial_mode=0
+            )
             assert not wm.is_tutorial and len(gw.tutorial_engines_snapshot()) == 2
 
             await gw.step_tutorial_engines(1000)
@@ -372,13 +378,11 @@ async def _run_guest_capacity_strict(tmp_path: Path) -> None:
     try:
         async with anyio.create_task_group() as tg:
             port = await tg.start(gw.serve)
-            g1, _, _ = await _login_ok(port, "guest_same", tutorial_mode=1)
-            g2 = await _WsTestClient.connect(port)
-            await g2.send_msg(_auth_pkt("guest_same", tutorial_mode=1))
-            a2 = await g2.recv_server_msg()
-            assert isinstance(a2, AuthResult) and a2.ok is False
-            assert a2.error_code == AuthErrorCode.SERVER_BUSY
-            await g2.close()
+            g1 = await _WsTestClient.connect(port)
+            await g1.send_msg(_auth_pkt("guest_same", "", tutorial_mode=1))
+            a1 = await g1.recv_server_msg()
+            assert isinstance(a1, AuthResult) and a1.ok is False
+            assert a1.error_code == "invalid_email"
             await g1.close()
             await _wait_conn_count(gw, 0)
             tg.cancel_scope.cancel()

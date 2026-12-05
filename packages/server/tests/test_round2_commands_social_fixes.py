@@ -210,7 +210,7 @@ def test_p1_ws_auth_reconnect_resends_pending_invite_and_blocks_non_admin_vog(
     engine, persistence, _clock = _make_tick_engine(tmp_path, now_sec=now_sec)
     try:
         alice, _ = engine.spawn_player_session(
-            1, "alice", role=RoleLevel.PLAYER, soul_id="s_alice", account_email="alice@example.com"
+            1, "alice", role=RoleLevel.PLAYER, soul_id="爱丽丝", account_email="alice@example.com"
         )
         alice.character_name, alice.age = "ALICE", 20.0
         bob, _ = engine.spawn_player_session(
@@ -264,7 +264,7 @@ def test_p1_ws_auth_reconnect_resends_pending_invite_and_blocks_non_admin_vog(
         bob.session_id = 2
 
         engine.account_store.upsert_account(
-            "alice@example.com", "secret", soul_id="s_alice", role=RoleLevel.PLAYER
+            "alice@example.com", "secret", soul_id="爱丽丝", role=RoleLevel.PLAYER
         )
         alice.vog_enabled = True
         engine.handle_player_disconnect(1)

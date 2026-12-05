@@ -257,7 +257,7 @@ class AdvancedWorldState:
             return False, "不能对自己执行诅咒或宽恕"
         if delta > 0:
             if not giver.soul_id:
-                return False, "游客账号无法使用诅咒功能，请先登录绑定灵魂账号"
+                return False, "未绑定灵魂的账号无法使用诅咒功能，请先绑定灵魂名称"
             if target.disconnected_at_ms > 0:
                 return False, "不能诅咒已断线离线的玩家"
             if max(abs(giver.x - target.x), abs(giver.y - target.y)) > CURSE_MAX_DISTANCE:

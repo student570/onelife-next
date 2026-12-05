@@ -151,7 +151,7 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
         )
         p1, _ = eng.spawn_player_session(1, "hunter")
         p1.held_object_id = 487
-        eng.enqueue_command(1, TileAction(seq=1, action="drop", x=2, y=0))
+        eng.enqueue_command(1, TileAction(seq=1, action="drop", x=1, y=0))
         eng.enqueue_command(1, SayChat(text="/happy"))
         out1 = eng.step_once()
         # Home marker synced in PlayerStatsUpdate & emote synced in EntityDelta
@@ -160,7 +160,7 @@ def test_cross_end_stats_entity_delta_animal_cross_chunk_and_use_move(tmp_path: 
             for raw in out1.per_session_packets.get(1, ())
             if isinstance((m := decode_server_msg(raw)), PlayerStatsUpdate)
         ]
-        assert any(m.has_home and m.home_x == 2 and m.home_y == 0 for m in stats_msgs)
+        assert any(m.has_home and m.home_x == 1 and m.home_y == 0 for m in stats_msgs)
         assert p1.to_delta().emote == "happy"
 
         # Interactive `use` with move=6 pushes boar 2 tiles east (clear path at y=1)

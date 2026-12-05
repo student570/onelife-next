@@ -343,6 +343,12 @@ def _spawn_test_server(tmp_path: Path) -> tuple[subprocess.Popen[str], int, int]
     w.enqueue_chunk_snapshot((0, 0), seed.encode_chunk((0, 0)))
     w.shutdown_and_flush()
 
+    accounts_tsv = tmp_path / "accounts_3a.tsv"
+    accounts_tsv.write_text(
+        "email\tpure_key\trole\tstatus\tcreated_at\tnote\tsoul_id\n"
+        "godot_e2e_bot@test.local\tk_e2e\tplayer\tactive\t0\t\t测试\n",
+        encoding="utf-8",
+    )
     ws_port = _free_tcp_port()
     admin_port = _free_tcp_port()
     proc = subprocess.Popen(
@@ -365,6 +371,8 @@ def _spawn_test_server(tmp_path: Path) -> tuple[subprocess.Popen[str], int, int]
             str(admin_port),
             "--tick-hz",
             "20",
+            "--accounts-tsv",
+            str(accounts_tsv),
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

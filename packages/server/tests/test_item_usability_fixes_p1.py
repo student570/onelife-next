@@ -226,11 +226,11 @@ def test_p1_5_target_use_distance_snowman_at_distance_4() -> None:
     t_idx = build_transition_index(rules)
     p = PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=2407, age=20.0)
 
-    # Distance 4 succeeds
+    # Non-weapon target use_distance=4 is capped to adjacent interaction (dist <= 1)
     d_ok = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=4, y=0)),),
+        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=1, y=0)),),
         players={1: p},
-        tiles={(4, 0): TileSnapshot(object_id=2414)},
+        tiles={(1, 0): TileSnapshot(object_id=2414)},
         world_objects=objs,
         now_ms=1000,
         transition_index=t_idx,
@@ -240,18 +240,19 @@ def test_p1_5_target_use_distance_snowman_at_distance_4() -> None:
     assert len(d_ok.tile_changes) == 1
     assert d_ok.tile_changes[0].new_object_id == 2415
 
-    # Distance 5 rejected
-    d_far = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=2, action="use", x=5, y=0)),),
-        players={1: p},
-        tiles={(5, 0): TileSnapshot(object_id=2414)},
-        world_objects=objs,
-        now_ms=1000,
-        transition_index=t_idx,
-        world_bundle=bundle,
-        rng=_rng(1),
-    )
-    assert len(d_far.tile_changes) == 0
+    # Distance 2 and 4 rejected (no remote non-weapon interaction)
+    for seq_i, dist_x in ((2, 2), (3, 4)):
+        d_far = evaluate_tick_commands(
+            commands=(SimInputCommand(1, 1, TileAction(seq=seq_i, action="use", x=dist_x, y=0)),),
+            players={1: p},
+            tiles={(dist_x, 0): TileSnapshot(object_id=2414)},
+            world_objects=objs,
+            now_ms=1000,
+            transition_index=t_idx,
+            world_bundle=bundle,
+            rng=_rng(1),
+        )
+        assert len(d_far.tile_changes) == 0
 
 
 def test_p1_6_write_metadata_signs_and_aged_graves() -> None:

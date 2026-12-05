@@ -19,7 +19,7 @@ PORTAL_I18N_JS: str = """
     };
     const BOND_ZH = {
       lover: '恋人',
-      bestie: '挚友',
+      bestie: '朋友',
       bro: '兄弟',
       family: '家人'
     };
@@ -40,7 +40,9 @@ PORTAL_I18N_JS: str = """
       invalid_or_expired_token: '激活令牌无效或已过期，请联系管理员重新签发',
       player_auth_required: '请先登录后再继续操作',
       account_inactive_or_missing: '账号不存在或已被停用/封禁',
-      bind_soul_failed: '灵魂 ID 绑定失败，可能已被占用或格式不合法',
+      invalid_soul_id: '灵魂名称必须为 2～4 个简体汉字',
+      bind_soul_failed: '灵魂名称绑定失败，可能已被占用或格式不合法'
+        + '（灵魂名称必须为 2～4 个简体汉字）',
       bind_soul_unavailable: '灵魂绑定服务暂时不可用，请稍后重试',
       soul_already_bound: '该灵魂 ID 已被其他账号绑定',
       admin_upstream_unreachable: '无法连接游戏服务器，请稍后再试',

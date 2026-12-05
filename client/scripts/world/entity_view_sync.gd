@@ -145,6 +145,7 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 	else:
 		ev.body_view.position = Vector2.ZERO
 	ev.body_view.scale = Vector2(ev._age_scale, ev._age_scale)
+	ev.body_view.set_contact_shadow_suppressed(carried_by > 0 or mount_oid > 0)
 	ev.body_view.set_facing_flipped(ev._last_flipped)
 	ev.body_view.set_object(obj_id, asset_loader, false, render_age, false, false)
 	if (obj_id != ev._anchor_oid or ev.body_view.rebuild_generation != ev._anchor_gen) and asset_loader != null:
@@ -171,16 +172,19 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 			ev._name_label.visible = false
 
 	var held_id: int = HudStatsBinder.safe_int(ed, "held_object_id", 0)
-	if held_id != ev._cached_held_id or ev._last_flipped != ev._cached_held_flipped:
+	if held_id != ev._cached_held_id:
 		ev._cached_held_id = held_id
-		ev._cached_held_flipped = ev._last_flipped
 		if held_id > 0:
 			ev.held_view.visible = true
 			ev.held_view.set_object(held_id, asset_loader, false, -1.0, false, true)
 			ev._held_offset = Vector2.ZERO
 			ev._has_held_offset = false
+			ev._held_in_hand = false
 			if asset_loader != null:
 				var hdef: Dictionary = asset_loader.resolve_object(held_id)
+				var htags_v: Variant = hdef.get("tags", {})
+				var htags: Dictionary = htags_v if htags_v is Dictionary else {}
+				ev._held_in_hand = bool(htags.get("held_in_hand", hdef.get("held_in_hand", false)))
 				var hox: float = HudStatsBinder.safe_float(hdef, "held_offset_x", 0.0)
 				var hoy: float = HudStatsBinder.safe_float(hdef, "held_offset_y", 0.0)
 				if hox != 0.0 or hoy != 0.0:
@@ -193,6 +197,8 @@ static func update_from_delta(ev: EntityView, ed: Dictionary, asset_loader: Asse
 			ev._cached_held_anim = {}
 			ev._held_offset = Vector2.ZERO
 			ev._has_held_offset = false
+			ev._held_in_hand = false
+	ev._cached_held_flipped = ev._last_flipped
 	ev.held_view.set_facing_flipped(ev._last_flipped)
 	ev._sync_held_position(ev._last_flipped)
 	ev._update_held_contained(
@@ -236,6 +242,7 @@ static func sync_carried_pose(ev: EntityView, carrier: EntityView) -> void:
 		return
 	ev.position = carrier.position + Vector2(0.0, 0.5)
 	ev._last_flipped = carrier._last_flipped
+	ev.body_view.set_contact_shadow_suppressed(true)
 	ev.body_view.set_facing_flipped(ev._last_flipped)
 	ev.body_view.position = carrier.get_carry_anchor_local()
 	if ev.held_view != null:

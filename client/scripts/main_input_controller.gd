@@ -218,16 +218,16 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 			if ClientSettings.get_int("eKeyForRightClick", 0) == 1:
 				if vp != null:
 					var m_tile: Vector2i = main.world_view.screen_to_tile(vp.get_mouse_position())
-					main._handle_right_click(base_tile, m_tile)
+					main._handle_right_click(cur, m_tile)
 			elif is_instance_valid(main.ws_client):
-				var _ok: bool = main.ws_client.send_tile_action("pickup", base_tile.x, base_tile.y)
+				var _ok: bool = main.ws_client.send_tile_action("pickup", cur.x, cur.y)
 				main.world_view.play_local_action_feedback("pickup", 0)
 		KEY_Q:
 			if main._vog_active:
 				return
 			main._clear_click_path()
 			if is_instance_valid(main.ws_client):
-				var _ok: bool = main.ws_client.send_tile_action("drop", base_tile.x, base_tile.y)
+				var _ok: bool = main.ws_client.send_tile_action("drop", cur.x, cur.y)
 				main.world_view.play_local_action_feedback("drop", 0)
 		KEY_F:
 			if main._vog_active:
@@ -239,9 +239,9 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 			if HudStatsBinder.safe_int(hdef, "food_value", 0) > 0:
 				main._pending_eat_oid = held_id
 				if is_instance_valid(main.ws_client):
-					var _ok: bool = main.ws_client.send_tile_action("eat", base_tile.x, base_tile.y)
+					var _ok: bool = main.ws_client.send_tile_action("eat", cur.x, cur.y)
 			else:
-				var f_target: Vector2i = main._find_f_key_target(base_tile, ed, hdef)
+				var f_target: Vector2i = main._find_f_key_target(cur, ed, hdef)
 				if is_instance_valid(main.ws_client):
 					var _ok: bool = main.ws_client.send_tile_action("use", f_target.x, f_target.y)
 				main.world_view.play_local_action_feedback("use", held_id)
@@ -250,7 +250,7 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 				return
 			main._clear_click_path()
 			if is_instance_valid(main.ws_client):
-				var _ok: bool = main.ws_client.send_tile_action("swap", base_tile.x, base_tile.y)
+				var _ok: bool = main.ws_client.send_tile_action("swap", cur.x, cur.y)
 				main.world_view.play_local_action_feedback("swap", 0)
 		KEY_M:
 			if main._vog_active:
@@ -259,10 +259,10 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 			var ed_m: Dictionary = main.world_view.get_local_entity_data()
 			if is_instance_valid(main.ws_client):
 				if HudStatsBinder.safe_int(ed_m, "mounted_object_id", 0) > 0:
-					var dismount_tile: Vector2i = main._find_dismount_target_tile(base_tile)
+					var dismount_tile: Vector2i = main._find_dismount_target_tile(cur)
 					var _ok: bool = main.ws_client.send_tile_action("dismount", dismount_tile.x, dismount_tile.y)
 				else:
-					var mount_tile: Vector2i = main._find_mount_target_tile(base_tile)
+					var mount_tile: Vector2i = main._find_mount_target_tile(cur)
 					var _ok: bool = main.ws_client.send_tile_action("mount", mount_tile.x, mount_tile.y)
 		KEY_T:
 			if kev.shift_pressed and main._has_last_hover_tile and is_instance_valid(main.hud) and is_instance_valid(main.hud.recipe_panel):

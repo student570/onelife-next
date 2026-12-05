@@ -212,7 +212,7 @@ def test_activate_5xx_preserves_token_and_200_consumes_it(tmp_path: Path) -> Non
                 portal_port,
                 "POST",
                 "/api/activate",
-                json_body={"token": "act-once", "soulId": "HeroSoul", "key": "SECRET1"},
+                json_body={"token": "act-once", "soulId": "英雄", "key": "SECRET1"},
             )
             assert s1 == 503 and b1.get("error") == "persistence_backpressure"
 
@@ -221,16 +221,16 @@ def test_activate_5xx_preserves_token_and_200_consumes_it(tmp_path: Path) -> Non
                 portal_port,
                 "POST",
                 "/api/activate",
-                json_body={"token": "act-once", "soulId": "HeroSoul", "key": "SECRET1"},
+                json_body={"token": "act-once", "soulId": "英雄", "key": "SECRET1"},
             )
-            assert s2 == 200 and b2.get("ok") is True and b2.get("soulId") == "HeroSoul"
+            assert s2 == 200 and b2.get("ok") is True and b2.get("soulId") == "英雄"
 
             # Third attempt with same token must fail with 400
             s3, _, b3 = await _http_req(
                 portal_port,
                 "POST",
                 "/api/activate",
-                json_body={"token": "act-once", "soulId": "HeroSoul", "key": "SECRET1"},
+                json_body={"token": "act-once", "soulId": "英雄", "key": "SECRET1"},
             )
             assert s3 == 400 and b3.get("error") == "invalid_or_expired_token"
 

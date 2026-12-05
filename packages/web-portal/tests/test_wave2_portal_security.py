@@ -205,7 +205,7 @@ def test_p1_4_per_identifier_login_rate_limit_across_multiple_ips(tmp_path: Path
     worker = PersistenceWorker(db_path, flush_interval_sec=0.05)
     worker.start()
     store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
-    store.upsert_account("target@test.local", "REAL_SECRET", role=RoleLevel.PLAYER, soul_id="Tgt")
+    store.upsert_account("target@test.local", "REAL_SECRET", role=RoleLevel.PLAYER, soul_id="目标")
 
     async def _run() -> None:
         admin_srv = InternalAdminServer(
@@ -265,8 +265,8 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
     worker = PersistenceWorker(db_path, flush_interval_sec=0.05)
     worker.start()
     store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
-    store.upsert_account("admin@test.local", "ADM_KEY", role=RoleLevel.ADMIN, soul_id="AdmSoul")
-    store.upsert_account("alice@test.local", "ALICE_KEY", role=RoleLevel.PLAYER, soul_id="AliceS")
+    store.upsert_account("admin@test.local", "ADM_KEY", role=RoleLevel.ADMIN, soul_id="管理")
+    store.upsert_account("alice@test.local", "ALICE_KEY", role=RoleLevel.PLAYER, soul_id="爱丽丝")
     store.upsert_account("bob@test.local", "BOB_KEY", role=RoleLevel.PLAYER)
 
     async def _run() -> None:
@@ -325,7 +325,7 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
                 portal_port,
                 "POST",
                 "/api/accounts/update",
-                json_body={"email": "AliceS", "note": "canon_updated"},
+                json_body={"email": "爱丽丝", "note": "canon_updated"},
                 headers={"cookie": admin_cookie},
             )
             assert st_upd == 200 and b_upd.get("ok") is True
@@ -357,7 +357,7 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
                 portal_port,
                 "POST",
                 "/api/portal/bind-soul",
-                json_body={"soulId": "AliceS"},
+                json_body={"soulId": "爱丽丝"},
                 headers={"cookie": bob_cookie},
             )
             assert st_dup == 400 and b_dup == {"error": "bind_soul_failed"}
@@ -367,7 +367,7 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
                 portal_port,
                 "POST",
                 "/api/portal/bind-soul",
-                json_body={"soulId": "BobSoul"},
+                json_body={"soulId": "鲍勃"},
                 headers={"cookie": bob_cookie},
             )
             assert st_ok == 200 and b_ok.get("ok") is True
@@ -377,7 +377,7 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
                 portal_port,
                 "POST",
                 "/api/portal/bind-soul",
-                json_body={"soulId": "BobSoul2"},
+                json_body={"soulId": "鲍勃二"},
                 headers={"cookie": bob_cookie},
             )
             assert st_again == 409 and b_again == {"error": "bind_soul_failed"}
@@ -385,7 +385,7 @@ def test_p1_3_p1_5_p2_7_portal_update_by_soul_audit_503_revoke_and_bind_soul(
                 portal_port,
                 "POST",
                 "/api/portal/bind-soul",
-                json_body={"soulId": "BobSoul3"},
+                json_body={"soulId": "鲍勃三"},
                 headers={"cookie": bob_cookie},
             )
             assert st_rl == 429 and b_rl.get("error") == "rate_limited"

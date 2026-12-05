@@ -151,7 +151,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
     db_path = tmp_path / "portal.sqlite"
     tsv_path = tmp_path / "accounts.tsv"
     store = AccountStore(tsv_path=tsv_path, require_local_auth=True)
-    store.upsert_account("admin@local", "ADMINKEY", role=RoleLevel.ADMIN, soul_id="AdminSoul")
+    store.upsert_account("admin@test.local", "ADMINKEY", role=RoleLevel.ADMIN, soul_id="管理")
 
     worker = PersistenceWorker(db_path, flush_interval_sec=0.1)
     worker.start()
@@ -176,7 +176,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                     admin_token="secret-internal-tok",  # noqa: S106
                     player_session_secret="player-secret-123",  # noqa: S106
                     admin_session_secret="admin-secret-456",  # noqa: S106
-                    activation_tokens={"tok-1": "newbie@local"},
+                    activation_tokens={"tok-1": "newbie@test.local"},
                 )
                 portal_port = int(await tg.start(portal_srv.serve))
 
@@ -196,15 +196,15 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                     portal_port,
                     "POST",
                     "/api/activate",
-                    json_body={"token": "tok-1", "soulId": "NewSoul", "key": "PLAYERKEY"},
+                    json_body={"token": "tok-1", "soulId": "新灵魂", "key": "PLAYERKEY"},
                 )
-                assert s == 200 and body["soulId"] == "NewSoul"
+                assert s == 200 and body["soulId"] == "新灵魂"
                 # Re-using one-time token fails
                 s, _, _ = await _http_req(
                     portal_port,
                     "POST",
                     "/api/activate",
-                    json_body={"token": "tok-1", "soulId": "OtherSoul"},
+                    json_body={"token": "tok-1", "soulId": "他灵魂"},
                 )
                 assert s == 400
 
@@ -213,7 +213,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                     portal_port,
                     "POST",
                     "/api/portal/login",
-                    json_body={"identifier": "NewSoul", "key": "PLAYERKEY"},
+                    json_body={"identifier": "新灵魂", "key": "PLAYERKEY"},
                 )
                 assert s == 200
                 player_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -237,7 +237,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                     portal_port,
                     "POST",
                     "/api/admin/login",
-                    json_body={"identifier": "admin@local", "key": "ADMINKEY"},
+                    json_body={"identifier": "admin@test.local", "key": "ADMINKEY"},
                 )
                 assert s == 200
                 admin_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -251,7 +251,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                 # Cross-signing attempt: signing admin cookie with player secret fails
                 _, forged = issue_session_cookie(
                     kind="admin",
-                    subject="admin@local",
+                    subject="admin@test.local",
                     secret="player-secret-123",  # noqa: S106
                 )
                 s, _, _ = await _http_req(
@@ -266,7 +266,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                         "POST",
                         "/api/accounts/create",
                         headers={"cookie": admin_cookie},
-                        json_body={"email": f"adm{idx}@local", "key": "K", "role": "admin"},
+                        json_body={"email": f"adm{idx}@test.local", "key": "K", "role": "admin"},
                     )
                     assert s == 200
                 # 6th admin rejected
@@ -275,7 +275,7 @@ def test_internal_admin_and_web_portal_cookie_isolation_and_contracts(tmp_path: 
                     "POST",
                     "/api/accounts/create",
                     headers={"cookie": admin_cookie},
-                    json_body={"email": "adm_extra@local", "key": "K", "role": "admin"},
+                    json_body={"email": "adm_extra@test.local", "key": "K", "role": "admin"},
                 )
                 assert s == 400
 

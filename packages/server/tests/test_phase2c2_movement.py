@@ -122,12 +122,12 @@ def test_movement_pure_speed_and_rate_limiting() -> None:
 def test_tick_engine_bro_speed_bonus_and_account_email_sanitization(tmp_path: Path) -> None:
     tsv_path = tmp_path / "accounts.tsv"
     store = AccountStore(tsv_path=tsv_path, require_local_auth=True)
-    store.upsert_account("alice_legacy", "KEY1", role=RoleLevel.PLAYER, soul_id=None)
-    store.bind_soul_id("alice_legacy", "SoulA")
+    store.upsert_account("alice_legacy@example.com", "KEY1", role=RoleLevel.PLAYER, soul_id=None)
+    store.bind_soul_id("alice_legacy@example.com", "甲魂")
     # Verify upsert_account and bind_soul_id both wrote back to TSV
     reloaded = AccountStore(tsv_path=tsv_path, require_local_auth=True)
-    rec = reloaded.get_by_identifier("alice_legacy")
-    assert rec is not None and rec.soul_id == "SoulA"
+    rec = reloaded.get_by_identifier("alice_legacy@example.com")
+    assert rec is not None and rec.soul_id == "甲魂"
 
     worker = PersistenceWorker(tmp_path / "move.sqlite", flush_interval_sec=5.0)
     persisted = worker.start()
@@ -141,7 +141,7 @@ def test_tick_engine_bro_speed_bonus_and_account_email_sanitization(tmp_path: Pa
             account_store=store,
         )
         ent_a, _ = engine.spawn_player_session(
-            1, "alice_legacy", soul_id="SoulA", account_email="alice_legacy"
+            1, "alice_legacy", soul_id="甲魂", account_email="alice_legacy"
         )
         # account_email without '@' is still sanitized from public display name
         assert ent_a.identifier == "PLAYER_1"

@@ -88,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--require-local-auth",
         action="store_true",
-        help="Require active account and matching key in accounts.tsv",
+        default=True,
+        help="Always enabled: require active email account and matching key",
     )
     args = parser.parse_args(argv)
 
@@ -110,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
             seconds_per_year=args.seconds_per_year,
             base_hunger_interval_sec=args.base_hunger_interval_sec,
             accounts_tsv_path=args.accounts_tsv,
-            require_local_auth=args.require_local_auth,
+            require_local_auth=True,
         )
         runtime = ServerRuntime(config)
         anyio.run(runtime.run)

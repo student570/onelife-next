@@ -232,6 +232,7 @@ func _test_fix3_stale_entity_pending_use_cleared_when_target_leaves() -> void:
 
 	# Player finishes walking to (4,0), click path is empty, but target walked away to (10,0)
 	m._click_path_queue.clear()
+	m._in_flight_steps.clear()
 	_set_entities(wv, Vector2i(4, 0), 200, [], 0, [{"entity_id": 9, "x": 10.0, "y": 0.0, "age": 20.0, "name": "Runner"}])
 	m._has_predicted_tile = false
 	ws.sent_actions.clear()

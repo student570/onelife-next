@@ -64,7 +64,7 @@ def _find_guarded_adjacent_empty_placement(
         for dx in (0, 1, -1):
             cand = (target_x + dx, target_y + dy)
             cand_dist = max(abs(cand[0] - player.x), abs(cand[1] - player.y))
-            if cand_dist > 2:
+            if cand_dist > 1:
                 continue
             if cand_dist >= 1 and has_wall_between(
                 player.x, player.y, cand[0], cand[1], ctx.local_tiles, ctx.world_objects
@@ -96,9 +96,10 @@ def handle_drop_baby(
     msg: TileAction,
 ) -> None:
     """Set down a carried baby onto the target tile (or carrier tile if blocked)."""
-    baby_id = p.held_player_id
+    if max(abs(msg.x - p.x), abs(msg.y - p.y)) > 1:
+        return
+    baby_id, drop_x, drop_y = p.held_player_id, msg.x, msg.y
     baby = ctx.local_players.get(baby_id)
-    drop_x, drop_y = msg.x, msg.y
     if (drop_x, drop_y) != (p.x, p.y) and has_wall_between(
         p.x, p.y, drop_x, drop_y, ctx.local_tiles, ctx.world_objects
     ):
@@ -311,8 +312,9 @@ def handle_drop_object(
     tile: TileSnapshot,
 ) -> None:
     """Handle dropping a held object (floor, transition-drop, or standard ground drop)."""
-    cur_obj = tile.object_id
-    dropped_id = p.held_object_id
+    if max(abs(msg.x - p.x), abs(msg.y - p.y)) > 1:
+        return
+    cur_obj, dropped_id = tile.object_id, p.held_object_id
     dropped_obj = ctx.world_objects.get(dropped_id)
     if is_never_drop(dropped_obj):
         return

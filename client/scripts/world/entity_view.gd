@@ -6,7 +6,7 @@ const SLOT_DRAW_ORDER: Array[String] = ["s2", "p", "b", "t", "s", "h"]
 const CLOTHING_SLOT_CODES: Array[String] = ["h", "t", "b", "s", "s2", "p"]
 const LAYER_SCALE: float = 48.0 / 128.0
 const BASE_STEP_INTERVAL_SEC: float = 0.25
-const DEFAULT_HELD_OFFSET: Vector2 = Vector2(14.0, -6.0)
+const DEFAULT_HELD_OFFSET: Vector2 = Vector2(10.0, -26.0)
 const DEFAULT_MOUNT_OFFSET_Y: float = -20.0
 const EMOTE_ALIASES: Dictionary = EntityViewBadges.EMOTE_ALIASES
 const EMOTE_VISUALS: Dictionary = EntityViewBadges.EMOTE_VISUALS
@@ -41,6 +41,7 @@ var _age_scale: float = 1.0
 var _mount_offset_y: float = 0.0
 var _held_offset: Vector2 = Vector2.ZERO
 var _has_held_offset: bool = false
+var _held_in_hand: bool = false
 
 var _has_cached_name: bool = false
 var _cached_name: String = ""

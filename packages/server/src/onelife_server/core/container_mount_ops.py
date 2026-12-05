@@ -303,7 +303,7 @@ def _find_adjacent_dismount_coord(
                 continue
             cand = (target_x + dx, target_y + dy)
             cand_dist = max(abs(cand[0] - p.x), abs(cand[1] - p.y))
-            if cand_dist > 2:
+            if cand_dist > 1:
                 continue
             if cand_dist >= 1 and has_wall_between(
                 p.x, p.y, cand[0], cand[1], local_tiles, world_objects

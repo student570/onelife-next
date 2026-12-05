@@ -17,17 +17,17 @@ def test_r5_e2_ban_by_post_login_soul_id_kicks_online_player(tmp_path: Path) -> 
     """Banning an account by a soul_id bound after login must still kick the online player."""
     store = AccountStore(tmp_path / "accounts.json")
     store.upsert_account(
-        "admin@example.com", "admin-key-1234", role=RoleLevel.ADMIN, soul_id="SOUL_ADM"
+        "admin@example.com", "admin-key-1234", role=RoleLevel.ADMIN, soul_id="管理魂"
     )
     store.upsert_account(
-        "victim@example.com", "victim-key-1234", role=RoleLevel.PLAYER, soul_id="SOUL_NEW"
+        "victim@example.com", "victim-key-1234", role=RoleLevel.PLAYER, soul_id="新魂"
     )
 
     entities = EntityTable()
     admin = entities.spawn_player(
-        1, "Admin", role=RoleLevel.ADMIN, soul_id="SOUL_ADM", account_email="admin@example.com"
+        1, "Admin", role=RoleLevel.ADMIN, soul_id="管理魂", account_email="admin@example.com"
     )
-    # Victim logged in before binding SOUL_NEW, so entity.soul_id is None
+    # Victim logged in before binding 新魂, so entity.soul_id is None
     victim = entities.spawn_player(
         2, "Victim", role=RoleLevel.PLAYER, soul_id=None, account_email="victim@example.com"
     )
@@ -36,7 +36,7 @@ def test_r5_e2_ban_by_post_login_soul_id_kicks_online_player(tmp_path: Path) -> 
     kicked_offline: list[int] = []
     dirty, kicked_sids = handle_admin_command(
         admin,
-        "/ban SOUL_NEW",
+        "/ban 新魂",
         entities=entities,
         grid=None,  # type: ignore[arg-type]
         timing_wheel=None,  # type: ignore[arg-type]
@@ -59,7 +59,7 @@ def test_r5_e3_key_rotation_upsert_kicks_active_sessions(tmp_path: Path) -> None
     """Key rotation via /internal/accounts/upsert must invoke kick_account_fn."""
     store = AccountStore(tmp_path / "accounts.json")
     store.upsert_account(
-        "user@example.com", "old-key-123456", role=RoleLevel.PLAYER, soul_id="SOUL_U"
+        "user@example.com", "old-key-123456", role=RoleLevel.PLAYER, soul_id="用户魂"
     )
     pw = PersistenceWorker(tmp_path / "world.db")
     pw.start()
@@ -81,6 +81,6 @@ def test_r5_e3_key_rotation_upsert_kicks_active_sessions(tmp_path: Path) -> None
         assert res is not None
         status, resp = res
         assert status == 200 and resp.get("ok") is True
-        assert ("user@example.com", "SOUL_U") in kicked
+        assert ("user@example.com", "用户魂") in kicked
     finally:
         pw.shutdown_and_flush()

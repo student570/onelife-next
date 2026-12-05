@@ -56,10 +56,12 @@ var _quit_confirm_pending: bool = false
 var _suppress_live_signals: bool = false
 var _last_emitted_sfx: float = -1.0
 var _last_emitted_music_vol: float = -1.0
+var _live_mute_emitted: bool = false
 var _live_sfx_emitted: bool = false
 var _live_music_off_emitted: bool = false
 var _live_music_vol_emitted: bool = false
 var _live_hover_emitted: bool = false
+var _initial_muted: bool = false
 var _initial_sfx_vol: float = 1.0
 var _initial_music_off: bool = false
 var _initial_music_vol: float = 1.0
@@ -87,6 +89,13 @@ func _selected_value(opt: OptionButton, values: Array[int], fallback: int) -> in
 func _on_fullscreen_toggled(toggled_on: bool) -> void:
 	if _bl_check != null:
 		_bl_check.disabled = toggled_on
+
+
+func _on_mute_toggled(toggled_on: bool) -> void:
+	if _suppress_live_signals:
+		return
+	_live_mute_emitted = true
+	mute_changed.emit(toggled_on)
 
 
 func _on_sfx_slider_changed(v: float) -> void:
@@ -218,12 +227,14 @@ func open_panel(in_game: bool = false, show_fps: bool = false, show_ping: bool =
 	_music_lbl.text = "音乐音量: %d%%" % roundi(mus * 100.0)
 	_manifest_edit.text = ClientSettings.get_string("updateManifestUrl", "")
 	_disconnect_btn.visible = in_game
+	_initial_muted = _mute_check.button_pressed
 	_initial_sfx_vol = sfx
 	_initial_music_off = _music_off_check.button_pressed
 	_initial_music_vol = mus
 	_initial_hover_hi = _hover_hi_check.button_pressed
 	_last_emitted_sfx = -1.0
 	_last_emitted_music_vol = -1.0
+	_live_mute_emitted = false
 	_live_sfx_emitted = false
 	_live_music_off_emitted = false
 	_live_music_vol_emitted = false
@@ -245,6 +256,8 @@ func close_panel(force: bool = false) -> void:
 		_set_hint("检测到未保存的设置变更，再次点击“确认放弃?”将丢弃修改。")
 		return
 	if has_unsaved_changes():
+		if _live_mute_emitted:
+			mute_changed.emit(_initial_muted)
 		if _live_sfx_emitted:
 			sfx_volume_changed.emit(_initial_sfx_vol)
 		if _live_music_off_emitted:

@@ -179,7 +179,7 @@ def test_bug03_portal_ban_kicks_online_session_and_bug05_bug06_sqlite(tmp_path: 
     clk = [100.0]
     try:
         store = AccountStore()
-        store.upsert_account("bad@example.com", "KEY1", soul_id="BADSOUL")
+        store.upsert_account("bad@example.com", "KEY1", soul_id="坏魂")
         eng = TickEngine(
             world_bundle=bundle,
             persistence=worker,
@@ -188,7 +188,7 @@ def test_bug03_portal_ban_kicks_online_session_and_bug05_bug06_sqlite(tmp_path: 
             account_store=store,
         )
         ent, _ = eng.spawn_player_session(
-            1, "bad_player", soul_id="BADSOUL", account_email="bad@example.com"
+            1, "bad_player", soul_id="坏魂", account_email="bad@example.com"
         )
         import time
 
@@ -250,7 +250,7 @@ def test_bug09_stretch_bug10_age_bug11_portal_meta_bug12_single_lookup(tmp_path:
     clk = [100.0]
     try:
         store = AccountStore()
-        store.upsert_account("alice@example.com", "KEY1", soul_id="ALICE")
+        store.upsert_account("alice@example.com", "KEY1", soul_id="爱丽丝")
         eng = TickEngine(
             world_bundle=bundle,
             persistence=worker,
@@ -295,7 +295,7 @@ def test_bug09_stretch_bug10_age_bug11_portal_meta_bug12_single_lookup(tmp_path:
         )
         assert res_g is not None
         st_g, resp_g = res_g
-        assert st_g == 200 and resp_g["account"]["soulId"] == "ALICE"  # type: ignore[index]
+        assert st_g == 200 and resp_g["account"]["soulId"] == "爱丽丝"  # type: ignore[index]
     finally:
         worker.shutdown_and_flush()
 

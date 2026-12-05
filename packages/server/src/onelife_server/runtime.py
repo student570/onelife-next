@@ -64,7 +64,7 @@ class ServerRuntime:
 
         account_store = AccountStore(
             tsv_path=self._config.accounts_tsv_path,
-            require_local_auth=self._config.require_local_auth,
+            require_local_auth=True,
             hash_keys=True,
         )
         persisted_chunks = await anyio.to_thread.run_sync(self._persistence.start)

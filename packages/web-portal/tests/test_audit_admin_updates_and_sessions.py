@@ -83,10 +83,10 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
     db_path = tmp_path / "audit_sess.sqlite"
     tsv_path = tmp_path / "accounts.tsv"
     store = AccountStore(tsv_path=tsv_path, require_local_auth=True)
-    store.upsert_account("boss@local", "BOSSKEY", role=RoleLevel.ADMIN, soul_id="BossSoul")
-    store.upsert_account("subadmin@local", "SUBKEY", role=RoleLevel.ADMIN, soul_id="SubSoul")
+    store.upsert_account("boss@test.local", "BOSSKEY", role=RoleLevel.ADMIN, soul_id="主管理")
+    store.upsert_account("subadmin@test.local", "SUBKEY", role=RoleLevel.ADMIN, soul_id="副管理")
     store.upsert_account(
-        "alice@local", "ALICEKEY", role=RoleLevel.PLAYER, soul_id="AliceSoul", note="vip"
+        "alice@test.local", "ALICEKEY", role=RoleLevel.PLAYER, soul_id="爱丽丝", note="vip"
     )
 
     worker = PersistenceWorker(db_path, flush_interval_sec=0.05)
@@ -120,7 +120,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     portal_port,
                     "POST",
                     "/api/admin/login",
-                    json_body={"identifier": "boss@local", "key": "BOSSKEY"},
+                    json_body={"identifier": "boss@test.local", "key": "BOSSKEY"},
                 )
                 assert s == 200
                 boss_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -129,7 +129,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     portal_port,
                     "POST",
                     "/api/admin/login",
-                    json_body={"identifier": "subadmin@local", "key": "SUBKEY"},
+                    json_body={"identifier": "subadmin@test.local", "key": "SUBKEY"},
                 )
                 assert s == 200
                 sub_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -138,7 +138,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     portal_port,
                     "POST",
                     "/api/portal/login",
-                    json_body={"identifier": "alice@local", "key": "ALICEKEY"},
+                    json_body={"identifier": "alice@test.local", "key": "ALICEKEY"},
                 )
                 assert s == 200
                 alice_cookie_v0 = hdrs["set-cookie"].split(";", 1)[0]
@@ -149,12 +149,12 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     "POST",
                     "/api/accounts/update",
                     headers={"cookie": boss_cookie},
-                    json_body={"email": "alice@local", "status": "banned"},
+                    json_body={"email": "alice@test.local", "status": "banned"},
                 )
                 assert s == 200
                 upd_acc = cast(dict[str, object], upd_ban["account"])
                 assert upd_acc["status"] == "banned"
-                assert upd_acc["soulId"] == "AliceSoul"
+                assert upd_acc["soulId"] == "爱丽丝"
                 assert upd_acc["note"] == "vip"
 
                 # Unban alice without password -> old pre-ban cookie MUST STILL be revoked
@@ -163,7 +163,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     "POST",
                     "/api/accounts/update",
                     headers={"cookie": boss_cookie},
-                    json_body={"email": "alice@local", "status": "active"},
+                    json_body={"email": "alice@test.local", "status": "active"},
                 )
                 assert s == 200
                 s, _, _ = await _http_req(
@@ -179,7 +179,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     portal_port,
                     "POST",
                     "/api/portal/login",
-                    json_body={"identifier": "alice@local", "key": "ALICEKEY"},
+                    json_body={"identifier": "alice@test.local", "key": "ALICEKEY"},
                 )
                 assert s == 200
                 alice_cookie_v1 = hdrs["set-cookie"].split(";", 1)[0]
@@ -193,11 +193,11 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     "POST",
                     "/api/accounts/update",
                     headers={"cookie": boss_cookie},
-                    json_body={"email": "alice@local", "key": "ALICEKEY_NEW"},
+                    json_body={"email": "alice@test.local", "key": "ALICEKEY_NEW"},
                 )
                 assert s == 200
                 pw_acc = cast(dict[str, object], upd_pw["account"])
-                assert pw_acc["soulId"] == "AliceSoul"
+                assert pw_acc["soulId"] == "爱丽丝"
                 assert pw_acc["note"] == "vip"
 
                 # Old v1 session is immediately kicked after password change
@@ -211,7 +211,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     portal_port,
                     "POST",
                     "/api/portal/login",
-                    json_body={"identifier": "alice@local", "key": "ALICEKEY_NEW"},
+                    json_body={"identifier": "alice@test.local", "key": "ALICEKEY_NEW"},
                 )
                 assert s == 200
                 alice_cookie_v2 = hdrs["set-cookie"].split(";", 1)[0]
@@ -226,7 +226,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                     "POST",
                     "/api/accounts/update",
                     headers={"cookie": boss_cookie},
-                    json_body={"email": "subadmin@local", "key": "SUBKEY", "role": "player"},
+                    json_body={"email": "subadmin@test.local", "key": "SUBKEY", "role": "player"},
                 )
                 assert s == 200
                 s, _, _ = await _http_req(
@@ -256,7 +256,7 @@ def test_admin_audit_actor_partial_update_and_session_revocation(tmp_path: Path)
                 items = cast(list[dict[str, object]], audit_resp["items"])
                 assert len(items) >= 4
                 for item in items:
-                    assert item.get("actor") == "boss@local"
+                    assert item.get("actor") == "boss@test.local"
 
                 tg.cancel_scope.cancel()
 
@@ -295,20 +295,20 @@ def test_admin_partial_update_omits_key_for_supporting_upstream(tmp_path: Path) 
                 if target == "/internal/auth/verify":
                     resp: dict[str, object] = {
                         "ok": True,
-                        "email": "boss@local",
+                        "email": "boss@test.local",
                         "role": "admin",
-                        "soulId": "BossSoul",
+                        "soulId": "主管理",
                     }
                 elif target == "/internal/accounts/get":
                     ident = str(payload.get("identifier", ""))
-                    if ident == "boss@local":
+                    if ident == "boss@test.local":
                         resp = {
                             "ok": True,
                             "account": {
-                                "email": "boss@local",
+                                "email": "boss@test.local",
                                 "role": "admin",
                                 "status": "active",
-                                "soulId": "BossSoul",
+                                "soulId": "主管理",
                                 "note": "",
                             },
                         }
@@ -316,10 +316,10 @@ def test_admin_partial_update_omits_key_for_supporting_upstream(tmp_path: Path) 
                         resp = {
                             "ok": True,
                             "account": {
-                                "email": "bob@local",
+                                "email": "bob@test.local",
                                 "role": "player",
                                 "status": "active",
-                                "soulId": "BobSoul",
+                                "soulId": "鲍勃",
                                 "note": "old-note",
                             },
                         }
@@ -359,7 +359,7 @@ def test_admin_partial_update_omits_key_for_supporting_upstream(tmp_path: Path) 
                 portal_port,
                 "POST",
                 "/api/admin/login",
-                json_body={"identifier": "boss@local", "key": "BOSS"},
+                json_body={"identifier": "boss@test.local", "key": "BOSS"},
             )
             assert s == 200
             boss_cookie = hdrs["set-cookie"].split(";", 1)[0]
@@ -370,7 +370,7 @@ def test_admin_partial_update_omits_key_for_supporting_upstream(tmp_path: Path) 
                 "POST",
                 "/api/accounts/update",
                 headers={"cookie": boss_cookie},
-                json_body={"email": "bob@local", "note": "new-note"},
+                json_body={"email": "bob@test.local", "note": "new-note"},
             )
             assert s == 200
             tg.cancel_scope.cancel()
@@ -378,7 +378,7 @@ def test_admin_partial_update_omits_key_for_supporting_upstream(tmp_path: Path) 
     anyio.run(_scenario)
     assert len(received_upserts) == 1
     assert "key" not in received_upserts[0]
-    assert received_upserts[0]["actor"] == "boss@local"
+    assert received_upserts[0]["actor"] == "boss@test.local"
     assert received_upserts[0]["note"] == "new-note"
     assert received_upserts[0]["partial"] is True
     assert "soulId" not in received_upserts[0]

@@ -13,8 +13,13 @@ from pathlib import Path
 from onelife_schema import RoleLevel
 
 MAX_ADMIN_ACCOUNTS: int = 5
+MAX_EMAIL_LEN: int = 254
 VALID_ACCOUNT_STATUSES: frozenset[str] = frozenset({"active", "banned", "pending", "disabled"})
-_SOUL_ID_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff-]{2,16}$")
+EMAIL_ERROR_MSG: str = "请输入有效的邮箱地址"
+EMPTY_KEY_ERROR_MSG: str = "请输入账号密钥"
+SOUL_ID_ERROR_MSG: str = "灵魂名称必须为 2～4 个简体汉字"
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_SOUL_ID_RE = re.compile(r"^[\u4e00-\u9fff]{2,4}$")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PLACEHOLDER_KEY_PREFIX = "REPLACE_WITH_"
 _SCRYPT_PREFIX = "scrypt$"
@@ -24,6 +29,29 @@ _SCRYPT_P = 1
 _SCRYPT_DKLEN = 32
 _DUMMY_KEY = "dummy_constant_time_key_value"
 _DUMMY_SCRYPT_SALT = b"onelife_dummy_st"
+
+
+def is_valid_email(value: str) -> bool:
+    """Return True if value is a well-formed email without whitespace or control chars."""
+    if not value or len(value) > MAX_EMAIL_LEN or _CONTROL_CHARS_RE.search(value):
+        return False
+    if value != value.strip() or not _EMAIL_RE.match(value):
+        return False
+    local, domain = value.rsplit("@", 1)
+    if not local or len(local) > 64 or "@" in local:
+        return False
+    return not (domain.startswith(".") or domain.endswith(".") or ".." in domain)
+
+
+def is_valid_soul_id(value: str) -> bool:
+    """Return True iff value is 2..4 simplified Chinese characters (CJK Unified + GB2312)."""
+    if not _SOUL_ID_RE.match(value):
+        return False
+    try:
+        value.encode("gb2312")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def fsync_dir(dir_path: Path) -> None:

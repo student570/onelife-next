@@ -103,23 +103,23 @@ func _init() -> void:
 	_ce = url_edit.text_submitted.connect(func(_t: String) -> void: submit_login())
 	vbox.add_child(url_edit)
 
-	# Account identifier
-	vbox.add_child(UiTheme.make_label("账号邮箱 / 灵魂 ID", UiTheme.COLOR_MUTED, 12))
+	# Account email
+	vbox.add_child(UiTheme.make_label("账号邮箱", UiTheme.COLOR_MUTED, 12))
 	id_edit = LineEdit.new()
 	id_edit.text = resolve_default_identifier()
-	id_edit.placeholder_text = "账号邮箱或灵魂 ID（如 player1）"
+	id_edit.placeholder_text = "请输入邮箱地址（如 player@example.com）"
 	_ce = id_edit.text_submitted.connect(func(_t: String) -> void: submit_login())
 	vbox.add_child(id_edit)
 
 	# Secret key + show/hide toggle
-	vbox.add_child(UiTheme.make_label("登录密钥", UiTheme.COLOR_MUTED, 12))
+	vbox.add_child(UiTheme.make_label("账号密钥", UiTheme.COLOR_MUTED, 12))
 	var key_row: HBoxContainer = HBoxContainer.new()
 	key_row.add_theme_constant_override("separation", 6)
 	vbox.add_child(key_row)
 
 	key_edit = LineEdit.new()
 	key_edit.secret = true
-	key_edit.placeholder_text = "输入登录密钥（开发服可留空）"
+	key_edit.placeholder_text = "请输入账号密钥"
 	key_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_ce = key_edit.text_submitted.connect(func(_t: String) -> void: submit_login())
 	key_row.add_child(key_edit)
@@ -249,9 +249,9 @@ static func resolve_default_identifier() -> String:
 	var cfg: ConfigFile = ConfigFile.new()
 	if cfg.load(LOGIN_PREFS_PATH) == OK:
 		var saved_id: String = str(cfg.get_value("login", "identifier", "")).strip_edges()
-		if saved_id != "":
+		if is_valid_email(saved_id):
 			return saved_id
-	return "player1"
+	return ""
 
 
 static func save_login_prefs(url: String, identifier: String) -> void:
@@ -272,20 +272,48 @@ static func is_valid_ws_url(url: String) -> bool:
 	return false
 
 
+static func is_valid_email(raw: String) -> bool:
+	if raw == "" or raw.length() > 254:
+		return false
+	for i: int in range(raw.length()):
+		var code: int = raw.unicode_at(i)
+		if code <= 32 or code == 127:
+			return false
+	var parts: PackedStringArray = raw.split("@", true)
+	if parts.size() != 2:
+		return false
+	var local: String = parts[0]
+	var domain: String = parts[1]
+	if local == "" or local.length() > 64 or domain == "":
+		return false
+	if not domain.contains(".") or domain.begins_with(".") or domain.ends_with(".") or domain.contains(".."):
+		return false
+	return true
+
+
+func _validate_login_inputs(url: String, identifier: String, key: String) -> bool:
+	if not is_valid_ws_url(url):
+		set_login_feedback("服务器地址无效，必须以 ws:// 或 wss:// 开头", true)
+		return false
+	if not is_valid_email(identifier):
+		set_login_feedback("请输入有效的邮箱地址", true)
+		return false
+	if key == "":
+		set_login_feedback("请输入账号密钥", true)
+		return false
+	return true
+
+
 func submit_login() -> void:
 	if login_btn != null and login_btn.disabled:
 		return
 	var url: String = url_edit.text.strip_edges() if url_edit != null else ""
 	var identifier: String = id_edit.text.strip_edges() if id_edit != null else ""
-	if not is_valid_ws_url(url):
-		set_login_feedback("服务器地址无效，必须以 ws:// 或 wss:// 开头", true)
-		return
-	if identifier == "":
-		set_login_feedback("请输入账号邮箱或灵魂 ID", true)
+	var key: String = key_edit.text.strip_edges() if key_edit != null else ""
+	if not _validate_login_inputs(url, identifier, key):
 		return
 	_pending_url = url
 	_pending_identifier = identifier
-	var key: String = key_edit.text.strip_edges() if key_edit != null else ""
 	set_login_busy(true)
 	set_login_feedback("正在连接服务端...", false)
 	login_requested.emit(_pending_url, _pending_identifier, key)
@@ -313,15 +341,11 @@ func submit_tutorial() -> void:
 		return
 	var url: String = url_edit.text.strip_edges() if url_edit != null else ""
 	var identifier: String = id_edit.text.strip_edges() if id_edit != null else ""
-	if not is_valid_ws_url(url):
-		set_login_feedback("服务器地址无效，必须以 ws:// 或 wss:// 开头", true)
-		return
-	if identifier == "":
-		set_login_feedback("请输入账号邮箱或灵魂 ID", true)
+	var key: String = key_edit.text.strip_edges() if key_edit != null else ""
+	if not _validate_login_inputs(url, identifier, key):
 		return
 	_pending_url = url
 	_pending_identifier = identifier
-	var key: String = key_edit.text.strip_edges() if key_edit != null else ""
 	set_login_busy(true)
 	set_login_feedback("正在进入新手教程...", false)
 	tutorial_requested.emit(_pending_url, _pending_identifier, key)

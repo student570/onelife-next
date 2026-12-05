@@ -45,6 +45,7 @@ func _make_mock_loader() -> AssetBundleLoader:
 			"id": 200,
 			"base_name": "Bow",
 			"use_distance": 5,
+			"deadly_distance": 5,
 			"layers": [],
 			"tags": {},
 		},
@@ -233,9 +234,9 @@ func _test_movement_prediction_hunt_and_fkey() -> void:
 	main_node.set("_last_move_dir", Vector2i(1, 0))
 	var f_melee: Vector2i = main_node.call("_find_f_key_target", Vector2i(0, 0), {"facing": 1}, {})
 	_assert(f_melee == Vector2i(1, 0), "KEY_F with empty underfoot must target 1 tile ahead")
-	wv.apply_chunk_delta({"chunk_x": 0, "chunk_y": 0, "tiles": [{"x": 1, "y": 0, "object_id": 0}, {"x": 4, "y": 0, "object_id": 100}]})
+	wv.apply_chunk_delta({"chunk_x": 0, "chunk_y": 0, "tiles": [{"x": 1, "y": 0, "object_id": 0}, {"x": 3, "y": 0, "object_id": 100}]})
 	var f_ranged: Vector2i = main_node.call("_find_f_key_target", Vector2i(0, 0), {"facing": 1}, loader.resolve_object(200))
-	_assert(f_ranged == Vector2i(4, 0), "KEY_F with ranged weapon (use_distance=5) must detect target at (4,0)")
+	_assert(f_ranged == Vector2i(3, 0), "KEY_F with ranged weapon (use_distance=5) must cap range and detect target at (3,0)")
 
 	# Camera2D smoothing enabled for smooth local tracking
 	_assert(wv._camera.position_smoothing_enabled, "Camera2D position_smoothing_enabled must be true")

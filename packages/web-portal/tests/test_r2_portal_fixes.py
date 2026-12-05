@@ -33,8 +33,8 @@ def test_r2_portal_create_account_409_and_min_version_cache_cap(tmp_path: Path) 
 
     # 2. /api/accounts/create forwards createOnly=True and returns 409 on duplicate email
     store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
-    store.upsert_account("admin@test.com", "adminkey", role=RoleLevel.ADMIN, soul_id="AdminSoul")
-    store.upsert_account("dup@test.com", "origkey", role=RoleLevel.PLAYER, soul_id="DupSoul")
+    store.upsert_account("admin@test.com", "adminkey", role=RoleLevel.ADMIN, soul_id="管理")
+    store.upsert_account("dup@test.com", "origkey", role=RoleLevel.PLAYER, soul_id="重名")
     worker = PersistenceWorker(db_path, flush_interval_sec=5.0)
     worker.start()
     try:

@@ -10,15 +10,18 @@ from onelife_schema import PlayerMove, ServerObjectDef, ServerWorldBundle, TileA
 from onelife_server.core.step_drop_actions import handle_drop_baby, handle_drop_object
 from onelife_server.core.step_food_actions import handle_eat_ground, handle_eat_held, handle_feed
 from onelife_server.core.step_helpers import (
+    DEFAULT_INTERACT_DISTANCE,
     absorb_overflow_into_container_with_subs,
     auto_decay_eta,
     consume_held_food_id,
+    effective_ranged_use_distance,
     find_adjacent_empty_placement,
     has_wall_between,
     is_single_or_last_use,
     is_wall_tile,
     normalize_sub_contents,
     resolve_cross_end_metadata,
+    side_access_interact_distance,
     tile_floor_speed_mult,
     would_trap_player,
 )
@@ -108,23 +111,11 @@ def evaluate_tick_commands(
             getattr(target_obj_pre, "side_access", False)
         )
 
-        max_dist = 2
-        if msg.action == "use":
-            if p.held_object_id in world_objects:
-                held_pre = world_objects[p.held_object_id]
-                max_dist = max(max_dist, held_pre.use_distance, held_pre.deadly_distance)
-            if target_obj_pre is not None:
-                max_dist = max(max_dist, target_obj_pre.use_distance)
-        if is_side_access and target_obj_pre is not None and p.y == msg.y:
-            max_dist = max(
-                max_dist,
-                1
-                + max(
-                    0,
-                    target_obj_pre.left_blocking_radius,
-                    target_obj_pre.right_blocking_radius,
-                ),
-            )
+        max_dist = DEFAULT_INTERACT_DISTANCE
+        if msg.action == "use" and p.held_object_id in world_objects:
+            max_dist = max(max_dist, effective_ranged_use_distance(world_objects[p.held_object_id]))
+        if is_side_access and target_obj_pre is not None:
+            max_dist = max(max_dist, side_access_interact_distance(p, msg.y, target_obj_pre))
         cheb_dist = max(abs(msg.x - p.x), abs(msg.y - p.y))
         if msg.action not in _SELF_ONLY_ACTIONS:
             if cheb_dist > max_dist:

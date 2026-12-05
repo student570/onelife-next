@@ -343,7 +343,7 @@ def test_fix5_activation_token_issue_audit_visible_and_sorted_in_api_audit(
     """Issuing an activation token appears in GET /api/audit merged and sorted newest-first."""
     db_path = tmp_path / "audit_merge.sqlite"
     store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
-    store.upsert_account("boss@test.local", "BOSS_KEY", role=RoleLevel.ADMIN, soul_id="Boss")
+    store.upsert_account("boss@test.local", "BOSS_KEY", role=RoleLevel.ADMIN, soul_id="首领")
     worker = PersistenceWorker(db_path, flush_interval_sec=0.05)
     worker.start()
 

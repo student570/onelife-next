@@ -71,7 +71,7 @@ func _process(_delta: float) -> bool:
 	var knife_def: Dictionary = m.asset_loader.resolve_object(560)
 	var bow_def: Dictionary = m.asset_loader.resolve_object(152)
 	_assert(MainItemHelpers.get_entity_trigger_distance(knife_def) == 1, "1a: knife deadly_distance=1 must yield trigger_distance=1")
-	_assert(MainItemHelpers.get_entity_trigger_distance(bow_def) == 5, "1b: bow deadly_distance=5 must yield trigger_distance=5")
+	_assert(MainItemHelpers.get_entity_trigger_distance(bow_def) == 3, "1b: bow deadly_distance=5 must cap trigger_distance at 3")
 
 	# Enemy at (2, 0) (dist=2), player at (0, 0) holding Knife (#560) -> must walk, NOT swing in place
 	HelperScript.set_entity(wv, Vector2i(0, 0), 560, [], 0, [], [{"entity_id": 22, "x": 2.0, "y": 0.0, "facing": 1, "age": 20.0, "name": "Target"}])
@@ -85,6 +85,7 @@ func _process(_delta: float) -> bool:
 	_assert(str(m._pending_use.get("kind", "")) == "entity_left_click" and int(m._pending_use.get("target_eid", 0)) == 22, "1e: knife at dist=2 must queue pending entity_left_click")
 
 	# Once player reaches (1, 0) (dist=1), try_execute_pending_use must fire attack
+	HelperScript.set_entity(wv, Vector2i(1, 0), 560, [], 0, [], [{"entity_id": 22, "x": 2.0, "y": 0.0, "facing": 1, "age": 20.0, "name": "Target"}])
 	m._predicted_tile = Vector2i(1, 0)
 	m._has_predicted_tile = true
 	var fired: bool = m._try_execute_pending_use()

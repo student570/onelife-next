@@ -1,6 +1,8 @@
 class_name MainItemHelpers
 extends RefCounted
 ## Object capability checks, target tile pickers, and clothing/container helpers for OneLifeMain.
+const DEFAULT_INTERACT_DISTANCE: int = 1
+const MAX_RANGED_WEAPON_DISTANCE: int = 3
 
 
 static func resolve_left_click_action(main: OneLifeMain, held_id: int, target_oid: int) -> String:
@@ -168,7 +170,7 @@ static func get_deadly_distance(obj_def: Dictionary) -> int:
 	if d <= 0:
 		var tags: Dictionary = obj_def.get("tags", {}) if obj_def.get("tags", {}) is Dictionary else {}
 		d = int(tags.get("deadly_distance", 0))
-	return maxi(0, d)
+	return clampi(d, 0, MAX_RANGED_WEAPON_DISTANCE)
 
 
 static func is_deadly_weapon(obj_def: Dictionary) -> bool:
@@ -188,23 +190,19 @@ static func is_deadly_weapon(obj_def: Dictionary) -> bool:
 
 static func get_entity_trigger_distance(hdef: Dictionary) -> int:
 	if is_deadly_weapon(hdef):
-		return maxi(1, get_deadly_distance(hdef))
-	return 2
+		return clampi(get_deadly_distance(hdef), 1, MAX_RANGED_WEAPON_DISTANCE)
+	return DEFAULT_INTERACT_DISTANCE
 
-
-static func get_max_interact_distance(
-	loader: AssetBundleLoader, held_id: int, target_oid: int, allow_use_range: bool = true
-) -> int:
-	var max_d: int = 2
+static func get_max_interact_distance(loader: AssetBundleLoader, held_id: int, target_oid: int, allow_use_range: bool = true) -> int:
+	var max_d: int = DEFAULT_INTERACT_DISTANCE
 	if loader == null:
 		return max_d
 	if allow_use_range and held_id > 0:
-		var hdef: Dictionary = loader.resolve_object(held_id)
-		max_d = maxi(max_d, maxi(HudStatsBinder.safe_int(hdef, "use_distance", 1), get_deadly_distance(hdef)))
+		var deadly_d: int = get_deadly_distance(loader.resolve_object(held_id))
+		if deadly_d > DEFAULT_INTERACT_DISTANCE:
+			max_d = maxi(max_d, deadly_d)
 	if target_oid > 0:
 		var tdef: Dictionary = loader.resolve_object(target_oid)
-		if allow_use_range:
-			max_d = maxi(max_d, HudStatsBinder.safe_int(tdef, "use_distance", 1))
 		if is_object_side_access(tdef):
 			var ttags: Dictionary = tdef.get("tags", {}) if tdef.get("tags", {}) is Dictionary else {}
 			var left_r: int = maxi(0, HudStatsBinder.safe_int(tdef, "left_blocking_radius", HudStatsBinder.safe_int(ttags, "left_blocking_radius", 0)))
@@ -360,11 +358,10 @@ static func find_f_key_target(main: OneLifeMain, cur: Vector2i, ed: Dictionary, 
 		return cur
 	var facing_sign: int = -1 if int(ed.get("facing", 1)) < 0 else 1
 	var dir: Vector2i = main._last_move_dir if main._last_move_dir != Vector2i.ZERO else Vector2i(facing_sign, 0)
-	var use_dist: int = int(hdef.get("use_distance", 1))
 	var deadly_dist: int = get_deadly_distance(hdef) if is_deadly_weapon(hdef) else 0
 	var wants_entity: bool = deadly_dist > 0 or int(hdef.get("food_value", 0)) > 0 or is_healing_item(hdef)
-	var scan_dist: int = maxi(use_dist, deadly_dist)
-	if scan_dist > 2:
+	var scan_dist: int = maxi(DEFAULT_INTERACT_DISTANCE, deadly_dist)
+	if scan_dist > DEFAULT_INTERACT_DISTANCE:
 		var best_tile: Vector2i = cur
 		var best_score: int = 999999
 		for dy: int in range(-scan_dist, scan_dist + 1):

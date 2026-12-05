@@ -40,7 +40,16 @@ from onelife_server.auth.account_crypto import (
     _SOUL_ID_RE as _SOUL_ID_RE,  # pyright: ignore[reportPrivateUsage]
 )
 from onelife_server.auth.account_crypto import (
+    EMAIL_ERROR_MSG as EMAIL_ERROR_MSG,
+)
+from onelife_server.auth.account_crypto import (
+    EMPTY_KEY_ERROR_MSG as EMPTY_KEY_ERROR_MSG,
+)
+from onelife_server.auth.account_crypto import (
     MAX_ADMIN_ACCOUNTS as MAX_ADMIN_ACCOUNTS,
+)
+from onelife_server.auth.account_crypto import (
+    SOUL_ID_ERROR_MSG as SOUL_ID_ERROR_MSG,
 )
 from onelife_server.auth.account_crypto import (
     VALID_ACCOUNT_STATUSES as VALID_ACCOUNT_STATUSES,
@@ -50,6 +59,12 @@ from onelife_server.auth.account_crypto import (
 )
 from onelife_server.auth.account_crypto import (
     hash_account_key as hash_account_key,
+)
+from onelife_server.auth.account_crypto import (
+    is_valid_email as is_valid_email,
+)
+from onelife_server.auth.account_crypto import (
+    is_valid_soul_id as is_valid_soul_id,
 )
 from onelife_server.auth.account_crypto import (
     reject_control_chars as _reject_control_chars,
@@ -106,11 +121,12 @@ class AccountStore:
         self,
         tsv_path: Path | None = None,
         *,
-        require_local_auth: bool = False,
+        require_local_auth: bool = True,
         hash_keys: bool = True,
     ) -> None:
         self._tsv_path = tsv_path
-        self._require_local_auth = require_local_auth
+        # Guest login is permanently disabled; local email + key auth is always required.
+        self._require_local_auth = bool(require_local_auth) or True
         self._hash_keys = hash_keys
         self._lock = threading.RLock()
         self._by_email: dict[str, AccountRecord] = {}
@@ -176,6 +192,8 @@ class AccountStore:
                 raise ValueError("email cannot be reserved header name 'email'")
             if norm_email.startswith("#"):
                 raise ValueError("email cannot start with '#'")
+            if not is_valid_email(norm_email):
+                raise ValueError(EMAIL_ERROR_MSG)
             norm_status = status.strip().lower()
             if norm_status not in VALID_ACCOUNT_STATUSES:
                 raise ValueError(f"invalid account status: {status!r}")
@@ -189,7 +207,7 @@ class AccountStore:
                     raise ValueError("invalid or placeholder account key")
                 stored_key = existing.key
             else:
-                if not key or key.startswith(_PLACEHOLDER_KEY_PREFIX):
+                if not key or not key.strip() or key.startswith(_PLACEHOLDER_KEY_PREFIX):
                     raise ValueError("invalid or placeholder account key")
                 _reject_control_chars("key", key)
                 stored_key = (
@@ -278,8 +296,8 @@ class AccountStore:
             )
 
     def _validate_soul_id(self, soul_id: str, *, owner_email: str) -> None:
-        if not _SOUL_ID_RE.match(soul_id):
-            raise ValueError("soul_id must be 2..16 valid characters")
+        if not is_valid_soul_id(soul_id):
+            raise ValueError(SOUL_ID_ERROR_MSG)
         existing_owner = self._email_by_soul_lower.get(soul_id.lower())
         if existing_owner is not None and existing_owner != owner_email:
             raise ValueError(f"soul_id {soul_id!r} is already bound")
@@ -298,6 +316,8 @@ class AccountStore:
             norm_email = email.strip().lower()
             if not norm_email:
                 raise ValueError("email cannot be empty")
+            if not is_valid_email(norm_email):
+                raise ValueError(EMAIL_ERROR_MSG)
             existing = self._by_email.get(norm_email)
             if existing is not None and existing.status != "pending":
                 raise AccountExistsError("account_already_exists")
@@ -402,31 +422,40 @@ class AccountStore:
             return rec
 
     def authenticate(self, identifier: str, key: str) -> AuthDecision:
+        raw_id = identifier.strip() if identifier else ""
+        if not raw_id or _CONTROL_CHARS_RE.search(identifier):
+            _run_dummy_scrypt(key or "")
+            _const_time_eq(_DUMMY_KEY, key or "")
+            return AuthDecision(ok=False, error_code="invalid_email", message=EMAIL_ERROR_MSG)
+        if not key or not key.strip() or _CONTROL_CHARS_RE.search(key):
+            _run_dummy_scrypt(key or "")
+            _const_time_eq(_DUMMY_KEY, key or "")
+            return AuthDecision(ok=False, error_code="empty_key", message=EMPTY_KEY_ERROR_MSG)
+
+        norm_lower = raw_id.lower()
+        is_email = is_valid_email(norm_lower)
+        is_soul = (not is_email) and is_valid_soul_id(raw_id)
+        if not is_email and not is_soul:
+            _run_dummy_scrypt(key)
+            _const_time_eq(_DUMMY_KEY, key)
+            return AuthDecision(ok=False, error_code="invalid_email", message=EMAIL_ERROR_MSG)
+
         with self._lock:
             self.reload_if_changed()
-            rec = self._get_by_identifier_unlocked(identifier)
-            if rec is None:
-                use_scrypt_dummy = self._hash_keys or any(
-                    a.key.startswith(_SCRYPT_PREFIX) for a in self._by_email.values()
-                )
-                rec_snapshot: tuple[str, str, RoleLevel, str, str | None] | None = None
-            else:
-                use_scrypt_dummy = False
-                rec_snapshot = (rec.email, rec.key, rec.role, rec.status, rec.soul_id)
+            rec = (
+                self._by_email.get(norm_lower)
+                if is_email
+                else self._get_by_identifier_unlocked(raw_id)
+            )
+            rec_snapshot: tuple[str, str, RoleLevel, str, str | None] | None = (
+                (rec.email, rec.key, rec.role, rec.status, rec.soul_id) if rec is not None else None
+            )
 
         if rec_snapshot is None:
-            if use_scrypt_dummy or self._require_local_auth:
-                _run_dummy_scrypt(key)
+            _run_dummy_scrypt(key)
             _const_time_eq(_DUMMY_KEY, key)
-            if self._require_local_auth:
-                return AuthDecision(
-                    ok=False, error_code="auth_failed", message="Invalid account or key"
-                )
             return AuthDecision(
-                ok=True,
-                role=RoleLevel.PLAYER,
-                soul_id=None,
-                canonical_email="",
+                ok=False, error_code="auth_failed", message="Invalid account or key"
             )
 
         rec_email, rec_key, rec_role, rec_status, rec_soul_id = rec_snapshot

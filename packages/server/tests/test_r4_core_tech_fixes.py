@@ -176,7 +176,10 @@ def test_r4_fix1_dismount_generic_drop_transition_and_move() -> None:
     d1 = _step(_act("dismount", 6, 5), p1, {}, objs, now_ms=10_000, bundle=b, t_idx=ti)
     assert not d1.tile_changes and d1.system_hints
 
-    d2 = _step(_act("dismount", 7, 5, seq=2), p1, {}, objs, now_ms=10_000, bundle=b, t_idx=ti)
+    d_far = _step(_act("dismount", 7, 5, seq=2), p1, {}, objs, now_ms=10_000, bundle=b, t_idx=ti)
+    assert not d_far.tile_changes
+
+    d2 = _step(_act("dismount", 4, 5, seq=3), p1, {}, objs, now_ms=10_000, bundle=b, t_idx=ti)
     tc = d2.tile_changes[0]
     assert tc.new_object_id == 4654 and tc.contained_ids == (50,) and tc.decay_eta_ms == 130_000
 

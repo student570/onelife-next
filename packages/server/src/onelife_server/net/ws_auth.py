@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib
-import secrets
 import time
 from collections.abc import Awaitable, Callable
 from typing import cast
@@ -29,6 +28,12 @@ from onelife_schema import (
 )
 from wsproto.frame_protocol import CloseReason
 
+from onelife_server.auth.account_crypto import (
+    _CONTROL_CHARS_RE,  # pyright: ignore[reportPrivateUsage]
+    EMAIL_ERROR_MSG,
+    EMPTY_KEY_ERROR_MSG,
+    is_valid_email,
+)
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import PersistenceWorker
 from onelife_server.world.broadcaster import encode_chunk_batches_bounded
@@ -289,6 +294,26 @@ async def handle_unauthenticated_login(
             close_reason=CloseReason.TRY_AGAIN_LATER,
         )
 
+    norm_email = msg.identifier.strip().lower()
+    if not norm_email or _CONTROL_CHARS_RE.search(msg.identifier) or not is_valid_email(norm_email):
+        limiter.record_failure(peer_ip, msg.identifier)
+        return await _reject_login(
+            ws_send=ws_send,
+            send_close_bounded=send_close_bounded,
+            error_code="invalid_email",
+            message=EMAIL_ERROR_MSG,
+            close_reason=CloseReason.POLICY_VIOLATION,
+        )
+    if not msg.key or not msg.key.strip() or _CONTROL_CHARS_RE.search(msg.key):
+        limiter.record_failure(peer_ip, msg.identifier)
+        return await _reject_login(
+            ws_send=ws_send,
+            send_close_bounded=send_close_bounded,
+            error_code="empty_key",
+            message=EMPTY_KEY_ERROR_MSG,
+            close_reason=CloseReason.POLICY_VIOLATION,
+        )
+
     if not persistence.can_accept_event():
         return await _reject_login(
             ws_send=ws_send,
@@ -315,11 +340,11 @@ async def handle_unauthenticated_login(
 
     try:
         auth_dec = await anyio.to_thread.run_sync(
-            tick_engine.authenticate_login, msg.identifier, msg.key
+            tick_engine.authenticate_login, norm_email, msg.key
         )
     finally:
         limiter.release_inflight(peer_ip)
-    if not auth_dec.ok:
+    if not auth_dec.ok or not auth_dec.canonical_email:
         fail_count, backoff_sec = limiter.record_failure(peer_ip, msg.identifier)
         _log.warning(
             "ws_login_auth_failed",
@@ -340,22 +365,11 @@ async def handle_unauthenticated_login(
         )
 
     limiter.reset(peer_ip, msg.identifier)
-    account_key = (auth_dec.canonical_email or auth_dec.soul_id or msg.identifier).strip().lower()
+    account_key = auth_dec.canonical_email.strip().lower()
     is_done_fn: object = getattr(persistence, "is_tutorial_completed", None)
     tutorial_done = bool(is_done_fn(account_key)) if callable(is_done_fn) and account_key else False
     is_tutorial = msg.tutorial_mode in (1, 2) and spawn_tutorial_fn is not None
-
-    spawn_identifier = (msg.identifier or "").strip() or "player"
-    if (
-        not is_tutorial
-        and not tick_engine.account_store.require_local_auth
-        and auth_dec.canonical_email == ""
-    ):
-        detached = tick_engine.entities.find_disconnected_by_account(
-            soul_id=None, account_email="", identifier=spawn_identifier.strip()
-        )
-        if detached is not None:
-            spawn_identifier = f"guest_{session_id}_{secrets.token_hex(4)}"
+    spawn_identifier = account_key
 
     try:
         if is_tutorial and spawn_tutorial_fn is not None:
@@ -388,7 +402,7 @@ async def handle_unauthenticated_login(
             close_reason=CloseReason.TRY_AGAIN_LATER,
         )
 
-    if on_auth_account is not None and bool(auth_dec.canonical_email or auth_dec.soul_id):
+    if on_auth_account is not None:
         on_auth_account(session_id, account_key, auth_dec.soul_id)
     snapshot_tick = active_engine.tick_count
     try:
@@ -458,12 +472,7 @@ async def handle_unauthenticated_login(
                     if _is_stale_entity_delta(pending_pkt, snapshot_tick):
                         continue
                     await _enqueue_with_timeout(send_stream, pending_pkt)
-    except (
-        TimeoutError,
-        anyio.WouldBlock,
-        anyio.ClosedResourceError,
-        anyio.BrokenResourceError,
-    ):
+    except (TimeoutError, anyio.WouldBlock, anyio.ClosedResourceError, anyio.BrokenResourceError):
         await _flush_terminal_pending_packets(pending_post_auth_packets, ws_send)
         active_engine.handle_player_disconnect(session_id, force_drop=is_tutorial)
         return False
@@ -476,11 +485,8 @@ async def handle_unauthenticated_login(
 
 
 def resolve_tutorial_factory() -> Callable[..., TickEngine]:
-    raw: object = getattr(
-        importlib.import_module("onelife_server.world.tutorial_ops"),
-        "create_tutorial_engine",
-        None,
-    )
+    mod = importlib.import_module("onelife_server.world.tutorial_ops")
+    raw: object = getattr(mod, "create_tutorial_engine", None)
     if not callable(raw):
         raise RuntimeError("tutorial_ops.create_tutorial_engine is unavailable")
     return cast(Callable[..., TickEngine], raw)

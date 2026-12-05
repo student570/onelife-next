@@ -424,12 +424,12 @@ def test_09_pvp_projectile_drop_searches_target_8_neighbors_beyond_dist_2() -> N
     bundle = _bundle(objs, (_rule(80, 0, 81, 82, last_use_actor=True),))
     t_idx = build_transition_index(bundle.transitions)
     attacker = PlayerSnapshot(1, 0, 0, 1, held_object_id=80, age=20.0)
-    victim = PlayerSnapshot(2, 4, 0, 1, held_object_id=0, age=20.0)
-    guard = _CoordDenyGuard(denied={(5, 0)})
+    victim = PlayerSnapshot(2, 3, 0, 1, held_object_id=0, age=20.0)
+    guard = _CoordDenyGuard(denied={(4, 0)})
     d = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=4, y=0)),),
+        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=3, y=0)),),
         players={1: attacker, 2: victim},
-        tiles={(4, 0): TileSnapshot(object_id=83)},
+        tiles={(3, 0): TileSnapshot(object_id=83)},
         world_objects=objs,
         now_ms=1000,
         transition_index=t_idx,
@@ -440,8 +440,8 @@ def test_09_pvp_projectile_drop_searches_target_8_neighbors_beyond_dist_2() -> N
     assert len(d.tile_changes) == 1
     tc = d.tile_changes[0]
     assert tc.new_object_id == 82
-    assert (tc.x, tc.y) != (4, 0) and (tc.x, tc.y) != (5, 0)
-    assert max(abs(tc.x - 4), abs(tc.y - 0)) == 1
+    assert (tc.x, tc.y) != (3, 0) and (tc.x, tc.y) != (4, 0)
+    assert max(abs(tc.x - 3), abs(tc.y - 0)) == 1
 
 
 def test_10_handle_take_self_tile_locked_or_unpickupable_falls_back_to_mounted_and_worn() -> None:

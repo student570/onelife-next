@@ -26,10 +26,13 @@ from onelife_server.core.step_combat_actions import (
     try_pvp_attack,
 )
 from onelife_server.core.step_helpers import (
+    DEFAULT_INTERACT_DISTANCE,
     absorb_overflow_into_container_with_subs,
     auto_decay_eta,
+    effective_ranged_use_distance,
     normalize_sub_contents,
     resolve_cross_end_metadata,
+    side_access_interact_distance,
     would_trap_player,
 )
 from onelife_server.core.step_types import (
@@ -128,26 +131,26 @@ def handle_use(
         return
 
     eff_target_obj = ctx.world_objects.get(tile.floor_id) if used_floor_target else target_obj
-    target_use_dist = eff_target_obj.use_distance if eff_target_obj is not None else 0
-    side_access_dist = (
-        1 + max(0, eff_target_obj.left_blocking_radius, eff_target_obj.right_blocking_radius)
-        if (eff_target_obj is not None and eff_target_obj.side_access and p.y == msg.y)
-        else 0
-    )
+    side_access_dist = side_access_interact_distance(p, msg.y, eff_target_obj)
     if outcome.is_default_trans:
-        if cheb_dist > max(2, target_use_dist, side_access_dist):
+        if cheb_dist > max(DEFAULT_INTERACT_DISTANCE, side_access_dist):
             return
     else:
-        is_animal_use = not used_floor_target and (
-            is_animal_target(ctx.transition_index, cur_obj, target_obj) or outcome.move != 0
+        is_ranged_use_target = not used_floor_target and (
+            cur_obj == 0
+            or is_animal_target(ctx.transition_index, cur_obj, target_obj)
+            or outcome.move != 0
         )
-        if not is_animal_use:
-            eff_actor_obj = (
-                ctx.world_objects.get(p.mounted_object_id) if used_mount_actor else actor_obj
-            )
-            actor_use_dist = eff_actor_obj.use_distance if eff_actor_obj is not None else 0
-            if cheb_dist > max(2, actor_use_dist, target_use_dist, side_access_dist):
-                return
+        eff_actor_obj = (
+            ctx.world_objects.get(p.mounted_object_id) if used_mount_actor else actor_obj
+        )
+        actor_range = (
+            effective_ranged_use_distance(eff_actor_obj)
+            if is_ranged_use_target
+            else DEFAULT_INTERACT_DISTANCE
+        )
+        if cheb_dist > max(DEFAULT_INTERACT_DISTANCE, actor_range, side_access_dist):
+            return
 
     new_actor_obj = ctx.world_objects.get(outcome.new_actor) if outcome.new_actor > 0 else None
     new_actor_is_mount = new_actor_obj is not None and can_mount_object(

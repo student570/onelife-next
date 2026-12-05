@@ -85,7 +85,7 @@ _HELP_SECTIONS: dict[str, str] = {
     ),
     "社交": (
         "【社交与羁绊指令】\n"
-        "  /invite <lover|bestie|bro|family> [名] — 发起恋人/挚友/兄弟/家人邀约\n"
+        "  /invite <lover|bestie|bro|family> [名] — 发起恋人/朋友/兄弟/家人邀约\n"
         "  /accept / /decline — 接受或拒绝收到的邀约\n"
         "  /rel — 查看当前所有社交羁绊\n"
         "  /unrel [名] — 解除与指定或最近伙伴的关系\n"

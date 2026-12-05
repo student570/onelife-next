@@ -144,10 +144,10 @@ async def test_r5_e4_e5_modules_filter_and_bind_soul_whitelist(tmp_path: Path) -
                 return 200, {
                     "ok": True,
                     "email": "p@example.com",
-                    "soulId": "SOUL_OK",
+                    "soulId": "明月",
                     "account": {
                         "email": "p@example.com",
-                        "soulId": "SOUL_OK",
+                        "soulId": "明月",
                         "role": "player",
                         "status": "active",
                         "note": "SECRET ADMIN NOTE",
@@ -216,7 +216,7 @@ async def test_r5_e4_e5_modules_filter_and_bind_soul_whitelist(tmp_path: Path) -
         mods = cast(list[dict[str, object]], body_m["modules"])
         assert [m["id"] for m in mods] == ["m1"]
 
-        payload = b'{"soulId":"SOUL_OK"}'
+        payload = b'{"soulId":"\xe6\x98\x8e\xe6\x9c\x88"}'
         req_bind = (
             b"POST /api/portal/bind-soul HTTP/1.1\r\n"
             b"Host: 127.0.0.1:" + str(bound_port).encode() + b"\r\n"
@@ -232,7 +232,7 @@ async def test_r5_e4_e5_modules_filter_and_bind_soul_whitelist(tmp_path: Path) -
         assert "note" not in acc and "createdAtMs" not in acc
         assert acc == {
             "email": "p@example.com",
-            "soulId": "SOUL_OK",
+            "soulId": "明月",
             "role": "player",
             "status": "active",
         }

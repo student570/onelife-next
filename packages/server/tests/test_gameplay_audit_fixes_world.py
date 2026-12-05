@@ -229,28 +229,38 @@ def test_09_open_door_no_los_or_reach_block() -> None:
     """Issue 9 [P2]: Open door (wall_layer=True, blocks_walking=False) does not block LOS/reach."""
     open_door = _obj(100, "Open Door", wall_layer=True, blocks_walking=False)
     closed_door = _obj(101, "Closed Door", wall_layer=True, blocks_walking=True)
-    berry = _obj(31, "Berry")
-    objs = {100: open_door, 101: closed_door, 31: berry}
+    bow = _obj(152, "Bow", deadly_distance=3, use_distance=3)
+    empty_bow = _obj(151, "Empty Bow")
+    wolf = _obj(31, "Wolf", permanent=True, deadly_distance=1)
+    shot_wolf = _obj(32, "Shot Wolf", permanent=True)
+    objs = {100: open_door, 101: closed_door, 152: bow, 151: empty_bow, 31: wolf, 32: shot_wolf}
+    rules = (_rule(152, 31, 151, 32),)
+    bundle = _bundle(objs, rules)
+    t_idx = build_transition_index(rules)
 
-    # Through open door at (1, 0), player at (0, 0) CAN pick up berry at (2, 0)
+    # Through open door at (1, 0), player at (0, 0) CAN shoot wolf at (2, 0) within bow range
     d_open = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="pickup", x=2, y=0)),),
-        players={1: PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=0)},
+        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=2, y=0)),),
+        players={1: PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=152)},
         tiles={(1, 0): TileSnapshot(object_id=100), (2, 0): TileSnapshot(object_id=31)},
         world_objects=objs,
         now_ms=1000,
+        transition_index=t_idx,
+        world_bundle=bundle,
     )
-    assert len(d_open.held_changes) == 1 and d_open.held_changes[0].new_held_object_id == 31
+    assert len(d_open.tile_changes) == 1 and d_open.tile_changes[0].new_object_id == 32
 
-    # Through closed door at (1, 0), player at (0, 0) CANNOT pick up berry at (2, 0)
+    # Through closed door at (1, 0), player at (0, 0) CANNOT shoot wolf at (2, 0)
     d_closed = evaluate_tick_commands(
-        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="pickup", x=2, y=0)),),
-        players={1: PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=0)},
+        commands=(SimInputCommand(1, 1, TileAction(seq=1, action="use", x=2, y=0)),),
+        players={1: PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=152)},
         tiles={(1, 0): TileSnapshot(object_id=101), (2, 0): TileSnapshot(object_id=31)},
         world_objects=objs,
         now_ms=1000,
+        transition_index=t_idx,
+        world_bundle=bundle,
     )
-    assert not d_closed.held_changes
+    assert not d_closed.tile_changes
 
 
 def test_10_side_access_and_mount_max_pickup_age() -> None:

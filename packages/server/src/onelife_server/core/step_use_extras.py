@@ -14,9 +14,11 @@ from onelife_server.core.containers import (
     transform_container_contents_with_subs,
 )
 from onelife_server.core.step_helpers import (
+    DEFAULT_INTERACT_DISTANCE,
     auto_decay_eta,
     is_single_or_last_use,
     normalize_sub_contents,
+    side_access_interact_distance,
 )
 from onelife_server.core.step_types import (
     AuditEventDelta,
@@ -171,14 +173,8 @@ def try_use_on_contained(
     ):
         return False
 
-    actor_use_dist = actor_obj.use_distance if actor_obj is not None else 0
-    target_use_dist = target_obj.use_distance
-    side_access_dist = (
-        1 + max(0, target_obj.left_blocking_radius, target_obj.right_blocking_radius)
-        if (target_obj.side_access and p.y == msg.y)
-        else 0
-    )
-    if cheb_dist > max(2, actor_use_dist, target_use_dist, side_access_dist):
+    side_access_dist = side_access_interact_distance(p, msg.y, target_obj)
+    if cheb_dist > max(DEFAULT_INTERACT_DISTANCE, side_access_dist):
         return False
 
     indices = candidate_slot_indices(len(tile.contained_ids), msg.slot_index)

@@ -32,7 +32,7 @@ PORTAL_HTML: str = f"""<!doctype html>
     <div id="bindSoulBox" class="mod-item" style="display:none">
       <h3>绑定灵魂 ID</h3>
       <div class="row">
-        <input id="bindSoulInput" placeholder="输入要绑定的灵魂ID">
+        <input id="bindSoulInput" placeholder="输入 2～4 个简体汉字作为灵魂名称">
         <button onclick="bindSoul()">绑定灵魂 ID</button>
       </div>
       <div id="bindMsg" class="msg"></div>
@@ -180,8 +180,8 @@ PORTAL_HTML: str = f"""<!doctype html>
         return;
       }}
       const soulId = document.getElementById('bindSoulInput').value.trim();
-      if (!soulId) {{
-        document.getElementById('bindMsg').textContent = '请输入灵魂 ID';
+      if (!/^[\u4e00-\u9fff]{{2,4}}$/.test(soulId)) {{
+        document.getElementById('bindMsg').textContent = '灵魂名称必须为 2～4 个简体汉字';
         return;
       }}
       const [s, d] = await api('/api/portal/bind-soul', {{
@@ -403,7 +403,7 @@ ACTIVATE_HTML: str = f"""<!doctype html>
   <div class="card">
     <div class="row">
       <input id="tok" placeholder="激活令牌 token">
-      <input id="soul" placeholder="灵魂 ID">
+      <input id="soul" placeholder="灵魂名称（2～4 个简体汉字）">
       <input id="key" type="password" placeholder="设置登录密钥">
       <button onclick="activate()">激活绑定</button>
     </div>
@@ -425,6 +425,11 @@ ACTIVATE_HTML: str = f"""<!doctype html>
     bindEnter(['tok', 'soul', 'key'], activate);
     async function activate() {{
       const resBox = document.getElementById('res');
+      const soulVal = document.getElementById('soul').value.trim();
+      if (!/^[\u4e00-\u9fff]{{2,4}}$/.test(soulVal)) {{
+        resBox.textContent = '灵魂名称必须为 2～4 个简体汉字';
+        return;
+      }}
       let r;
       try {{
         r = await fetch(BASE + '/api/activate', {{

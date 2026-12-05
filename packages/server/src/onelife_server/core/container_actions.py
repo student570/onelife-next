@@ -23,6 +23,10 @@ from onelife_server.core.container_wear_ops import (
     try_put_worn,
     try_take_worn,
 )
+from onelife_server.core.step_helpers import (
+    DEFAULT_INTERACT_DISTANCE,
+    side_access_interact_distance,
+)
 from onelife_server.core.step_types import (
     AuditEventDelta,
     ClothingChangedDelta,
@@ -60,6 +64,15 @@ def apply_container_wear_mount_action(
 ) -> bool:
     """Handle `put`/`take`/`put_worn`/`take_worn`/`wear`/`unwear`/`mount`/`dismount`."""
     cur_obj = tile.object_id
+    if msg.action in ("put", "take", "mount", "dismount"):
+        target_obj = world_objects.get(cur_obj) if cur_obj > 0 else None
+        max_c_dist = (
+            DEFAULT_INTERACT_DISTANCE
+            if msg.action == "dismount"
+            else max(DEFAULT_INTERACT_DISTANCE, side_access_interact_distance(p, msg.y, target_obj))
+        )
+        if max(abs(msg.x - p.x), abs(msg.y - p.y)) > max_c_dist:
+            return False
 
     if (
         msg.action == "put_worn"

@@ -53,13 +53,13 @@ def test_p0_1_non_ascii_keys_no_typeerror_in_account_store(tmp_path: Path) -> No
     tsv = tmp_path / "accounts.tsv"
     tsv.write_text(
         "email\tpure_key\trole\tstatus\tcreated_at\tnote\tsoul_id\n"
-        "plain@test.local\tPLAIN_KEY\tplayer\tactive\t1000\t\tPlainSoul\n"
-        "bad@test.local\tscrypt$bad$fmt\tplayer\tactive\t1000\t\tBadSoul\n"
-        "placeholder@test.local\tREPLACE_WITH_KEY\tplayer\tactive\t1000\t\tPhSoul\n",
+        "plain@test.local\tPLAIN_KEY\tplayer\tactive\t1000\t\t明文魂\n"
+        "bad@test.local\tscrypt$bad$fmt\tplayer\tactive\t1000\t\t坏魂\n"
+        "placeholder@test.local\tREPLACE_WITH_KEY\tplayer\tactive\t1000\t\t占位魂\n",
         encoding="utf-8",
     )
     store = AccountStore(tsv, require_local_auth=True)
-    store.upsert_account("utf8@test.local", "密码🔑密钥", role=RoleLevel.PLAYER, soul_id="UtfSoul")
+    store.upsert_account("utf8@test.local", "密码🔑密钥", role=RoleLevel.PLAYER, soul_id="字符魂")
 
     assert verify_account_key("PLAIN_KEY", "非ASCII🔑") is False
     assert verify_account_key("REPLACE_WITH_KEY", "非ASCII🔑") is False
@@ -128,7 +128,7 @@ def test_p0_1_ws_gateway_connection_exception_does_not_crash_server(tmp_path: Pa
     worker = PersistenceWorker(tmp_path / "ws_iso.sqlite", flush_interval_sec=0.05)
     persisted = worker.start()
     store = AccountStore(require_local_auth=True)
-    store.upsert_account("ok@test.local", "GOOD_KEY", role=RoleLevel.PLAYER, soul_id="OkSoul")
+    store.upsert_account("ok@test.local", "GOOD_KEY", role=RoleLevel.PLAYER, soul_id="正常魂")
     engine = TickEngine(
         world_bundle=_minimal_bundle(),
         persistence=worker,
@@ -225,21 +225,21 @@ def test_p1_2_default_hash_keys_and_scrypt_prefix_bypass_blocked(tmp_path: Path)
     """AccountStore defaults to hash_keys=True and hashes external 'scrypt$...' strings."""
     tsv = tmp_path / "hashed.tsv"
     store = AccountStore(tsv, require_local_auth=True)
-    rec = store.upsert_account("alice@test.local", "SECRET_PASS_123", soul_id="AliceSoul")
+    rec = store.upsert_account("alice@test.local", "SECRET_PASS_123", soul_id="爱丽丝")
     assert rec.key.startswith("scrypt$")
     assert "SECRET_PASS_123" not in tsv.read_text(encoding="utf-8")
     assert store.authenticate("alice@test.local", "SECRET_PASS_123").ok is True
 
     # Passing a pre-crafted 'scrypt$...' string externally MUST still be hashed
     crafted_hash = hash_account_key("inner_secret")
-    rec_ext = store.upsert_account("mallory@test.local", crafted_hash, soul_id="MalSoul")
+    rec_ext = store.upsert_account("mallory@test.local", crafted_hash, soul_id="恶意魂")
     assert rec_ext.key != crafted_hash
     assert store.authenticate("mallory@test.local", "inner_secret").ok is False
     assert store.authenticate("mallory@test.local", crafted_hash).ok is True
 
     # Explicit key_is_hashed=True preserves a pre-hashed scrypt string without double-hashing
     rec_pre = store.upsert_account(
-        "prehashed@test.local", crafted_hash, key_is_hashed=True, soul_id="PreSoul"
+        "prehashed@test.local", crafted_hash, key_is_hashed=True, soul_id="预哈希"
     )
     assert rec_pre.key == crafted_hash
     assert store.authenticate("prehashed@test.local", "inner_secret").ok is True
@@ -252,19 +252,19 @@ def test_p1_3_get_by_email_and_prevent_soul_id_key_cloning(tmp_path: Path) -> No
     try:
         store = AccountStore(tmp_path / "accounts.tsv", require_local_auth=True)
         orig = store.upsert_account(
-            "victim@test.local", "VICTIM_SECRET", role=RoleLevel.ADMIN, soul_id="VictimSoul"
+            "victim@test.local", "VICTIM_SECRET", role=RoleLevel.ADMIN, soul_id="受害魂"
         )
         assert store.get_by_email("victim@test.local") is not None
-        assert store.get_by_email("VictimSoul") is None
+        assert store.get_by_email("受害魂") is None
 
         ctx = AdminRouteContext(account_store=store, persistence=worker)
         # Attempt to upsert using soul_id as email with empty key
-        body = json.dumps({"email": "VictimSoul", "key": "", "role": "admin"}).encode("utf-8")
+        body = json.dumps({"email": "受害魂", "key": "", "role": "admin"}).encode("utf-8")
         res = dispatch_internal_admin_route("POST", "/internal/accounts/upsert", body, ctx)
         assert res is not None
         st, payload = res
         assert st == 400 and payload.get("error") == "email_and_key_required"
-        assert store.get_by_email("victimsoul") is None
+        assert store.get_by_email("受害魂") is None
 
         # Updating existing email with empty key preserves existing hashed key atomically
         upd_body = json.dumps(
@@ -273,7 +273,7 @@ def test_p1_3_get_by_email_and_prevent_soul_id_key_cloning(tmp_path: Path) -> No
                 "key": "",
                 "role": "admin",
                 "status": "active",
-                "soulId": "VictimSoul",
+                "soulId": "受害魂",
                 "note": "updated_note",
             }
         ).encode("utf-8")
@@ -294,7 +294,8 @@ def test_p1_6_ws_large_chunked_message_allowed_and_tiny_fragments_blocked(tmp_pa
     """Large single frames split over >32 TCP chunks succeed; >32 tiny fragments are rejected."""
     worker = PersistenceWorker(tmp_path / "ws_frag.sqlite", flush_interval_sec=0.05)
     persisted = worker.start()
-    store = AccountStore(require_local_auth=False)
+    store = AccountStore(require_local_auth=True, hash_keys=False)
+    store.upsert_account("bigmsg@test.local", "k")
     engine = TickEngine(
         world_bundle=_minimal_bundle(),
         persistence=worker,
@@ -327,7 +328,12 @@ def test_p1_6_ws_large_chunked_message_allowed_and_tiny_fragments_blocked(tmp_pa
                 c1.receive_data(await s1.receive(4096))
                 list(c1.events())
                 login_pkt = encode_msg(
-                    AuthLogin(protocol_version=1, data_version=441, identifier="bigmsg", key="k")
+                    AuthLogin(
+                        protocol_version=1,
+                        data_version=441,
+                        identifier="bigmsg@test.local",
+                        key="k",
+                    )
                 )
                 await s1.send(c1.send(wsproto.events.BytesMessage(data=login_pkt)))
                 # Wait for AuthResult(ok=True)

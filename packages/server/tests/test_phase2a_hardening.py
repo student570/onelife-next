@@ -97,6 +97,7 @@ def test_ws_gateway_malformed_bytes_isolated_from_server(tmp_path: Path) -> None
             persistence=worker,
             persisted_chunks=persisted,
         )
+        engine.account_store.upsert_account("healthy_bot@example.com", "botkey")
         gw = WSGateway(
             host="127.0.0.1",
             port=0,
@@ -144,7 +145,7 @@ def test_ws_gateway_malformed_bytes_isolated_from_server(tmp_path: Path) -> None
                 # 3. Server remains healthy and accepts normal HeadlessBot
                 bot = HeadlessBot("127.0.0.1", port)
                 await bot.connect()
-                auth, welcome = await bot.login("healthy_bot")
+                auth, welcome = await bot.login("healthy_bot@example.com", key="botkey")
                 assert auth.ok is True and welcome is not None
                 assert engine.entities.count() == 1
                 await bot.close()
@@ -264,9 +265,10 @@ def test_ws_gateway_duplicate_auth_login_rejected(tmp_path: Path) -> None:
         try:
             async with anyio.create_task_group() as tg:
                 port = int(await tg.start(gw.serve))
+                engine.account_store.upsert_account("alice@example.com", "alicekey")
                 bot = HeadlessBot("127.0.0.1", port)
                 await bot.connect()
-                auth, _ = await bot.login("alice")
+                auth, _ = await bot.login("alice@example.com", key="alicekey")
                 assert auth.ok is True
                 assert engine.entities.count() == 1
 
@@ -275,8 +277,8 @@ def test_ws_gateway_duplicate_auth_login_rejected(tmp_path: Path) -> None:
                     AuthLogin(
                         protocol_version=PROTOCOL_VERSION,
                         data_version=437,
-                        identifier="alice",
-                        key="",
+                        identifier="alice@example.com",
+                        key="alicekey",
                     )
                 )
                 closed = False

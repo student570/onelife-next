@@ -26,6 +26,7 @@ def _obj(
     *,
     blocks_walking: bool = False,
     use_distance: int = 1,
+    deadly_distance: int = 0,
     speed_mult: float = 1.0,
     floor: bool = False,
     containable: bool = True,
@@ -52,7 +53,7 @@ def _obj(
         food_value=0,
         speed_mult=speed_mult,
         clothing="n",
-        deadly_distance=0,
+        deadly_distance=deadly_distance,
         use_distance=use_distance,
         num_slots=0,
         slot_size=1.0,
@@ -94,8 +95,8 @@ def test_swap_preserves_floor_and_ranged_use_and_collision() -> None:
         10: _obj(10, "Stone"),
         20: _obj(20, "Stick"),
         30: _obj(30, "Wall", blocks_walking=True),
-        40: _obj(40, "Bow", use_distance=4),
-        50: _obj(50, "Deer"),
+        40: _obj(40, "Bow", use_distance=5, deadly_distance=3),
+        50: _obj(50, "Deer", deadly_distance=1),
         51: _obj(51, "Dead Deer"),
         60: _obj(60, "Road", speed_mult=1.5, floor=True),
     }
@@ -132,6 +133,7 @@ def test_swap_preserves_floor_and_ranged_use_and_collision() -> None:
     tiles = {
         (0, 0): TileSnapshot(object_id=20, floor_id=60),
         (1, 0): TileSnapshot(object_id=30),
+        (3, 0): TileSnapshot(object_id=50, floor_id=60),
         (4, 0): TileSnapshot(object_id=50, floor_id=60),
     }
 
@@ -159,10 +161,20 @@ def test_swap_preserves_floor_and_ranged_use_and_collision() -> None:
     )
     assert d_move.moves == ()
 
-    # 3. Ranged use (distance 4) succeeds with Bow (use_distance=4) and preserves floor_id=60
+    # 3. Ranged use (distance 3) succeeds with Bow (deadly_distance=3) and preserves floor_id=60
     p_bow = PlayerSnapshot(entity_id=1, x=0, y=0, facing=1, held_object_id=40, age=20.0)
-    d_use = evaluate_tick_commands(
+    d_use_far = evaluate_tick_commands(
         commands=(SimInputCommand(1, 1, TileAction(seq=3, action="use", x=4, y=0)),),
+        players={1: p_bow},
+        tiles=tiles,
+        world_objects=objs,
+        now_ms=1200,
+        transition_index=tidx,
+        world_bundle=bundle,
+    )
+    assert d_use_far.tile_changes == ()
+    d_use = evaluate_tick_commands(
+        commands=(SimInputCommand(1, 1, TileAction(seq=4, action="use", x=3, y=0)),),
         players={1: p_bow},
         tiles=tiles,
         world_objects=objs,

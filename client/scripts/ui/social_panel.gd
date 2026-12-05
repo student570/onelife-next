@@ -5,7 +5,7 @@ extends Control
 const BOND_TYPES: Array[String] = ["lover", "bestie", "bro", "family"]
 const BOND_LABELS: Dictionary = {
 	"lover": "恋人",
-	"bestie": "挚友",
+	"bestie": "朋友",
 	"bro": "兄弟",
 	"family": "家人",
 }

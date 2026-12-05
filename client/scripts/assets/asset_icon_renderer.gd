@@ -3,6 +3,35 @@ class_name AssetIconRenderer
 extends RefCounted
 ## Multi-layer object icon collector, compositor, and LRU icon cache helper for AssetBundleLoader.
 
+static var _placeholder_icon: Texture2D = null
+
+
+static func get_placeholder_icon() -> Texture2D:
+	if _placeholder_icon != null:
+		return _placeholder_icon
+	var img: Image = Image.create(28, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.35, 0.30, 0.24, 0.22))
+	_placeholder_icon = ImageTexture.create_from_image(img)
+	return _placeholder_icon
+
+
+static func get_cached_object_icon(
+	icon_cache: Dictionary,
+	object_id: int,
+	size: int,
+	icon_base_size: int,
+) -> Texture2D:
+	if object_id <= 0:
+		return null
+	var icon_size: int = maxi(icon_base_size, size)
+	var cache_key: String = "%d:%d" % [object_id, icon_size]
+	if icon_cache.has(cache_key):
+		var cached: Variant = icon_cache[cache_key]
+		if cached is Texture2D:
+			var ctex: Texture2D = cached
+			return ctex
+	return null
+
 
 static func store_icon_cache(icon_cache: Dictionary, max_entries: int, cache_key: String, tex: Texture2D) -> void:
 	if icon_cache.has(cache_key):
@@ -48,23 +77,33 @@ static func collect_icon_layers(
 		var raw_img: Image = tex.get_image()
 		if raw_img == null or raw_img.is_empty():
 			continue
-		var dup_v: Variant = raw_img.duplicate()
-		if not (dup_v is Image):
-			continue
-		var img: Image = dup_v
-		if img.is_compressed():
-			var _dec_err: Error = img.decompress()
-		if img.has_mipmaps():
-			img.clear_mipmaps()
-		if img.get_format() != Image.FORMAT_RGBA8:
-			img.convert(Image.FORMAT_RGBA8)
-		var raw_w: int = img.get_width()
-		var raw_h: int = img.get_height()
-		var used: Rect2i = img.get_used_rect()
-		if used.size.x <= 0 or used.size.y <= 0:
-			continue
-		if used.position.x != 0 or used.position.y != 0 or used.size.x != raw_w or used.size.y != raw_h:
-			img = img.get_region(used)
+		var img: Image = null
+		var raw_w: int = raw_img.get_width()
+		var raw_h: int = raw_img.get_height()
+		var used: Rect2i = Rect2i()
+		if not raw_img.is_compressed() and raw_img.get_format() == Image.FORMAT_RGBA8:
+			used = raw_img.get_used_rect()
+			if used.size.x <= 0 or used.size.y <= 0:
+				continue
+			img = raw_img.get_region(used)
+			if img.has_mipmaps():
+				img.clear_mipmaps()
+		else:
+			var dup_v: Variant = raw_img.duplicate()
+			if not (dup_v is Image):
+				continue
+			img = dup_v
+			if img.is_compressed():
+				var _dec_err: Error = img.decompress()
+			if img.has_mipmaps():
+				img.clear_mipmaps()
+			if img.get_format() != Image.FORMAT_RGBA8:
+				img.convert(Image.FORMAT_RGBA8)
+			used = img.get_used_rect()
+			if used.size.x <= 0 or used.size.y <= 0:
+				continue
+			if used.position.x != 0 or used.position.y != 0 or used.size.x != raw_w or used.size.y != raw_h:
+				img = img.get_region(used)
 		var sprite_scale: float = loader.get_sprite_scale(sid)
 		var inv_scale: float = (1.0 / sprite_scale) if (sprite_scale > 0.0 and absf(sprite_scale - 1.0) > 0.01) else 1.0
 		var lw0: float = float(used.size.x) * inv_scale

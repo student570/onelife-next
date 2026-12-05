@@ -11,10 +11,11 @@ from onelife_schema import RoleLevel
 
 from onelife_server.auth.account_crypto import (
     _CONTROL_CHARS_RE,  # pyright: ignore[reportPrivateUsage]
-    _SOUL_ID_RE,  # pyright: ignore[reportPrivateUsage]
     MAX_ADMIN_ACCOUNTS,
     VALID_ACCOUNT_STATUSES,
     fsync_dir,
+    is_valid_email,
+    is_valid_soul_id,
     parse_role,
 )
 from onelife_server.observability.logging import get_logger
@@ -70,7 +71,7 @@ def write_accounts_tsv_atomic(
 def parse_accounts_tsv_lines(
     lines: Sequence[str],
 ) -> tuple[dict[str, ParsedAccountTuple], dict[str, str]]:
-    """Parse 7-column accounts.tsv lines with admin cap and soul_id uniqueness enforcement."""
+    """Parse 7-column accounts.tsv lines with admin cap, email, and soul_id enforcement."""
     new_by_email: dict[str, ParsedAccountTuple] = {}
     new_by_soul: dict[str, str] = {}
     admins = 0
@@ -90,6 +91,9 @@ def parse_accounts_tsv_lines(
             continue
         email = parts[0].strip().lower()
         if not email or email.startswith("#") or (is_first_content_line and email == "email"):
+            continue
+        if not is_valid_email(email):
+            _log.warning("accounts_tsv_invalid_email", line_no=line_no, email=email)
             continue
         prev_rec = new_by_email.pop(email, None)
         if prev_rec is not None:
@@ -124,7 +128,7 @@ def parse_accounts_tsv_lines(
         note = parts[5].strip() if len(parts) > 5 else ""
         soul = parts[6].strip() if len(parts) > 6 and parts[6].strip() else None
         if soul is not None:
-            if not _SOUL_ID_RE.match(soul):
+            if not is_valid_soul_id(soul):
                 _log.warning(
                     "accounts_tsv_invalid_soul_id",
                     line_no=line_no,

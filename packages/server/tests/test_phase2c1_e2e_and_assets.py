@@ -115,28 +115,35 @@ def _wait_for_health(host: str, port: int, timeout_sec: float = 10.0) -> dict[st
 
 
 def _spawn_server(
-    world_path: Path, db_path: Path, ws_port: int, admin_port: int
+    world_path: Path,
+    db_path: Path,
+    ws_port: int,
+    admin_port: int,
+    accounts_tsv: Path | None = None,
 ) -> subprocess.Popen[str]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "onelife_server.cli",
+        "--world",
+        str(world_path),
+        "--db",
+        str(db_path),
+        "--ws-host",
+        "127.0.0.1",
+        "--ws-port",
+        str(ws_port),
+        "--admin-host",
+        "127.0.0.1",
+        "--admin-port",
+        str(admin_port),
+        "--tick-hz",
+        "20",
+    ]
+    if accounts_tsv is not None:
+        cmd.extend(["--accounts-tsv", str(accounts_tsv)])
     return subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "onelife_server.cli",
-            "--world",
-            str(world_path),
-            "--db",
-            str(db_path),
-            "--ws-host",
-            "127.0.0.1",
-            "--ws-port",
-            str(ws_port),
-            "--admin-host",
-            "127.0.0.1",
-            "--admin-port",
-            str(admin_port),
-            "--tick-hz",
-            "20",
-        ],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -160,7 +167,13 @@ def test_phase2c1_e2e_chat_social_and_admin_rejection(tmp_path: Path) -> None:
     db_path = tmp_path / "world_2c1.sqlite"
     ws_port = _free_tcp_port()
     admin_port = _free_tcp_port()
-    proc = _spawn_server(world_path, db_path, ws_port, admin_port)
+    acc_tsv = tmp_path / "acc_2c1.tsv"
+    acc_tsv.write_text(
+        "eve_bot@test.local\tk_obs\tplayer\tactive\t0\t\t\n"
+        "ada_bot@test.local\tk_obs\tplayer\tactive\t0\t\t\n",
+        encoding="utf-8",
+    )
+    proc = _spawn_server(world_path, db_path, ws_port, admin_port, accounts_tsv=acc_tsv)
 
     async def _run() -> None:
         bot1 = HeadlessBot("127.0.0.1", ws_port)
@@ -168,8 +181,8 @@ def test_phase2c1_e2e_chat_social_and_admin_rejection(tmp_path: Path) -> None:
         await bot1.connect()
         await bot2.connect()
         try:
-            _, w1 = await bot1.login("eve_bot")
-            await bot2.login("ada_bot")
+            _, w1 = await bot1.login("eve_bot@test.local", key="k_obs")
+            await bot2.login("ada_bot@test.local", key="k_obs")
             assert w1 is not None
 
             # Non-admin /tp rejected

@@ -144,7 +144,7 @@ def test_p1_1_partial_account_update_avoids_rmw_toctou(tmp_path: Path) -> None:
             "BobKey123!",
             role=schema.RoleLevel.ADMIN,
             status="active",
-            soul_id="BobSoul",
+            soul_id="鲍勃",
             note="initial",
         )
         ctx = AdminRouteContext(account_store=store, persistence=worker)
@@ -163,7 +163,7 @@ def test_p1_1_partial_account_update_avoids_rmw_toctou(tmp_path: Path) -> None:
             "updated",
             schema.RoleLevel.ADMIN,
             "active",
-            "BobSoul",
+            "鲍勃",
         )
         assert store.authenticate("bob@example.com", "BobKey123!").ok is True
 
@@ -210,9 +210,7 @@ def test_p1_1_partial_account_update_avoids_rmw_toctou(tmp_path: Path) -> None:
         assert sent["partial"] is True and sent["note"] == "portal-note"
         assert "role" not in sent and "status" not in sent and "soulId" not in sent
         rec2 = store.get_by_email("bob@example.com")
-        assert (
-            rec2 is not None and rec2.role == schema.RoleLevel.ADMIN and rec2.soul_id == "BobSoul"
-        )
+        assert rec2 is not None and rec2.role == schema.RoleLevel.ADMIN and rec2.soul_id == "鲍勃"
     finally:
         worker.shutdown_and_flush()
 
