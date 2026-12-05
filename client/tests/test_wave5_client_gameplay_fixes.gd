@@ -55,6 +55,7 @@ func _run_all() -> void:
 
 
 func _make_env() -> Dictionary:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var m: OneLifeMain = OneLifeMain.new()
 	root.add_child(m)
 	var ws: MockWS = MockWS.new()

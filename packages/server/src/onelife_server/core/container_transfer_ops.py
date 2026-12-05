@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 import msgspec
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TileAction
 
+from onelife_server.core import containers as _ct
 from onelife_server.core._r5_helpers import reject_back_access
 from onelife_server.core.container_mount_ops import try_put_mounted, try_take_mounted
 from onelife_server.core.container_wear_ops import (
@@ -110,6 +111,7 @@ def _replace_held(
     c_ids: _I = (),
     c_etas: _I = (),
     eta: int = 0,
+    meta_id: int = 0,
 ) -> PlayerSnapshot:
     spd = compute_effective_speed_mult(objs, dict(p.clothing_slots), p.mounted_object_id, oid)
     return msgspec.structs.replace(
@@ -119,7 +121,7 @@ def _replace_held(
         held_contained_etas_ms=c_etas,
         held_decay_eta_ms=eta,
         held_decay_time_stretch=1.0,
-        held_metadata_id=0,
+        held_metadata_id=meta_id,
         held_contained_sub_ids=(),
         held_contained_sub_etas_ms=(),
         speed_mult=spd,
@@ -162,19 +164,10 @@ def _set_ground_box(
     tiles[coord] = TileSnapshot(
         oid, ids, etas, t.decay_eta_ms, t.metadata_id, t.decay_time_stretch, t.floor_id, sids, setas
     )
-    t_args = (
-        coord[0],
-        coord[1],
-        oid,
-        t.decay_eta_ms,
-        t.decay_time_stretch,
-        ids,
-        etas,
-        t.metadata_id,
-    )
+    a = (coord[0], coord[1], oid, t.decay_eta_ms, t.decay_time_stretch, ids, etas, t.metadata_id)
     deltas.append(
         TileChangedDelta(
-            *t_args, floor_id=t.floor_id, contained_sub_ids=sids, contained_sub_etas_ms=setas
+            *a, floor_id=t.floor_id, contained_sub_ids=sids, contained_sub_etas_ms=setas
         )
     )
 
@@ -252,6 +245,10 @@ def handle_put(
                 c_obj.slot_time_stretch,
             )
             n_sids, n_setas = _append_subs(*sub_a, *sub_b)
+            gk = ("ground", coord[0], coord[1])
+            _ct.append_contained_metadata_id(
+                gk, cur_obj, tile.contained_ids, p.held_object_id, p.held_metadata_id
+            )
             box = (coord, tile, cur_obj, nc_ids, nc_etas, n_sids, n_setas)
             _set_ground_box(*box, local_tiles, tile_changes)
             local_players[p.entity_id] = _replace_held(p, world_objects, 0)
@@ -291,6 +288,10 @@ def handle_put(
                 i_obj.slot_time_stretch,
             )
             nh_sids, nh_setas = _append_subs(*h_a, *h_b)
+            hk = ("held", p.entity_id, 0)
+            _ct.append_contained_metadata_id(
+                hk, p.held_object_id, p.held_contained_ids, cur_obj, tile.metadata_id
+            )
             local_tiles[coord] = TileSnapshot(object_id=0, floor_id=tile.floor_id)
             tile_changes.append(TileChangedDelta(msg.x, msg.y, 0, floor_id=tile.floor_id))
             _set_held_box(p, nh_ids, nh_etas, nh_sids, nh_setas, local_players, held_changes)
@@ -371,12 +372,8 @@ def handle_take(
             return False
         if is_tile_blocked(msg.x, msg.y, local_tiles, world_objects):
             return False
-        hp = (
-            p.held_contained_ids,
-            p.held_contained_etas_ms,
-            p.held_contained_sub_ids,
-            p.held_contained_sub_etas_ms,
-        )
+        hp = (p.held_contained_ids, p.held_contained_etas_ms, p.held_contained_sub_ids)
+        hp = (*hp, p.held_contained_sub_etas_ms)
         t_id, t_eta, t_sids, t_setas, nh_ids, nh_etas, nh_sids, nh_setas = _pop_slot(
             *hp, msg.slot_index, now_ms, held_obj.slot_time_stretch
         )
@@ -401,21 +398,14 @@ def handle_take(
             t_sids, t_setas, _, _, placed_ov = transform_container_contents_with_subs(
                 world_objects, t_id, placed_id, t_sids, t_setas, (), (), now_ms
             )
-        local_tiles[coord] = TileSnapshot(placed_id, t_sids, t_setas, u_eta, 0, 1.0, tile.floor_id)
-        td = TileChangedDelta(
-            msg.x,
-            msg.y,
-            placed_id,
-            u_eta,
-            1.0,
-            t_sids,
-            t_setas,
-            overflow_drops=placed_ov,
-            floor_id=tile.floor_id,
-            move_mode=move_mode,
-            desired_move_dist=desired_move_dist,
-            actor_entity_id=p.entity_id,
+        hk = ("held", p.entity_id, 0)
+        tm = _ct.pop_contained_metadata_id(
+            hk, p.held_object_id, p.held_contained_ids, msg.slot_index
         )
+        pm = tm if placed_id == t_id else 0
+        local_tiles[coord] = TileSnapshot(placed_id, t_sids, t_setas, u_eta, pm, 1.0, tile.floor_id)
+        a = (msg.x, msg.y, placed_id, u_eta, 1.0, t_sids, t_setas, pm, placed_ov, tile.floor_id)
+        td = TileChangedDelta(*a, move_mode, desired_move_dist, actor_entity_id=p.entity_id)
         tile_changes.append(td)
         _set_held_box(p, nh_ids, nh_etas, nh_sids, nh_setas, local_players, held_changes)
         audit_events.append(
@@ -438,25 +428,25 @@ def handle_take(
         if reject_back_access(c_obj, p.entity_id, p.y, msg.y, system_hints):
             return False
         if c_obj is not None and not c_obj.slots_locked:
-            tp = (
-                tile.contained_ids,
-                tile.contained_decay_etas_ms,
-                tile.contained_sub_ids,
-                tile.contained_sub_etas_ms,
-            )
+            tp = (tile.contained_ids, tile.contained_decay_etas_ms, tile.contained_sub_ids)
+            tp = (*tp, tile.contained_sub_etas_ms)
             t_id, t_eta, t_sids, t_setas, nc_ids, nc_etas, n_sids, n_setas = _pop_slot(
                 *tp, msg.slot_index, now_ms, c_obj.slot_time_stretch
             )
             if can_pickup_ground_object(t_id, p.age, world_objects):
+                gk = ("ground", coord[0], coord[1])
+                tm = _ct.pop_contained_metadata_id(gk, cur_obj, tile.contained_ids, msg.slot_index)
                 u_eta = unstretch_eta_on_remove(
                     t_eta, now_ms, c_obj.slot_time_stretch
                 ) or auto_decay_eta_fn(t_id)
                 args = (coord, tile, cur_obj, nc_ids, nc_etas, n_sids, n_setas)
                 _set_ground_box(*args, local_tiles, tile_changes)
                 local_players[p.entity_id] = _replace_held(
-                    p, world_objects, t_id, t_sids, t_setas, u_eta
+                    p, world_objects, t_id, t_sids, t_setas, u_eta, tm
                 )
-                held_changes.append(HeldChangedDelta(p.entity_id, t_id, t_sids, t_setas, u_eta))
+                held_changes.append(
+                    HeldChangedDelta(p.entity_id, t_id, t_sids, t_setas, u_eta, held_metadata_id=tm)
+                )
                 audit_events.append(
                     AuditEventDelta("container_take", now_ms, p.entity_id, msg.x, msg.y, t_id)
                 )

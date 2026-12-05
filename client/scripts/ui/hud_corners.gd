@@ -1,6 +1,6 @@
 class_name HudCorners
 extends RefCounted
-## Builder helpers for HudPanel corner cards and modular sub-panels.
+## Builder and viewport-layout helpers for HudPanel corner cards and modular sub-panels.
 
 
 static func make_corner(
@@ -59,6 +59,19 @@ static func add_tr_btn(parent: HBoxContainer, label_txt: String, cb: Callable) -
 	var _ce: int = btn.pressed.connect(cb)
 	parent.add_child(btn)
 	return btn
+
+
+static func _make_tooltip_card_style() -> StyleBoxFlat:
+	var sb: StyleBoxFlat = StyleBoxFlat.new()
+	sb.bg_color = Color(0.095, 0.070, 0.052, 0.84)
+	sb.border_color = Color(0.851, 0.608, 0.220, 0.55)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(5)
+	sb.content_margin_left = 8.0
+	sb.content_margin_right = 8.0
+	sb.content_margin_top = 1.0
+	sb.content_margin_bottom = 1.0
+	return sb
 
 
 static func build_all_corners(hud: HudPanel, th: Theme) -> void:
@@ -159,18 +172,27 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._bc_v.grow_horizontal = Control.GROW_DIRECTION_BOTH
 	hud._bc_v.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	hud._bc_v.add_theme_constant_override("separation", 0)
-	hud._bc_v.offset_left = -150.0
-	hud._bc_v.offset_right = 150.0
+	hud._bc_v.offset_left = -270.0
+	hud._bc_v.offset_right = 270.0
 	hud._bc_v.offset_top = -40.0
-	hud._bc_v.offset_bottom = -6.0
+	hud._bc_v.offset_bottom = -4.0
 	hud._bc_v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(hud._bc_v)
+	hud._tooltip_panel = PanelContainer.new()
+	hud._tooltip_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud._tooltip_panel.visible = false
+	hud._tooltip_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud._tooltip_panel.add_theme_stylebox_override("panel", _make_tooltip_card_style())
+	hud._bc_v.add_child(hud._tooltip_panel)
 	hud._tooltip_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 13)
 	hud._tooltip_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud._tooltip_lbl.clip_text = true
 	hud._tooltip_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	hud._tooltip_lbl.visible = false
-	hud._bc_v.add_child(hud._tooltip_lbl)
+	var _ce_tip: int = hud._tooltip_lbl.visibility_changed.connect(
+		func() -> void: hud._tooltip_panel.visible = hud._tooltip_lbl.visible and hud._tooltip_lbl.text != ""
+	)
+	hud._tooltip_panel.add_child(hud._tooltip_lbl)
 	hud._last_ate_lbl = UiTheme.make_label("", UiTheme.COLOR_CREAM, 11)
 	hud._last_ate_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud._last_ate_lbl.clip_text = true
@@ -213,6 +235,47 @@ static func build_all_corners(hud: HudPanel, th: Theme) -> void:
 	hud._hint_lbl = make_clip_label(HudPanel.HINTS[0], UiTheme.COLOR_CREAM, 12)
 	hud._hint_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud._hint_panel.add_child(hud._hint_lbl)
+
+
+static func adapt_layout_to_viewport(hud: HudPanel, vp_size: Vector2) -> void:
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return
+	if hud.equipment_bar != null:
+		hud.equipment_bar.adapt_to_viewport(vp_size)
+	if hud.compass_widget != null:
+		hud.compass_widget.adapt_to_viewport(vp_size)
+	if hud.social_panel != null:
+		hud.social_panel.adapt_to_viewport(vp_size)
+	if hud.chat_panel != null:
+		hud.chat_panel.adapt_to_viewport(vp_size)
+	if hud.recipe_panel != null:
+		hud.recipe_panel.adapt_to_viewport(vp_size)
+	if hud.settings_page != null:
+		hud.settings_page.adapt_to_viewport(vp_size)
+	if hud.tutorial_banner != null:
+		hud.tutorial_banner.adapt_to_viewport(vp_size)
+	if hud.keybinds_modal != null:
+		hud.keybinds_modal.adapt_to_viewport(vp_size)
+	if hud.death_modal != null:
+		hud.death_modal.adapt_to_viewport(vp_size)
+	if hud._hint_panel != null:
+		var hint_w: float = minf(520.0, maxf(240.0, vp_size.x - 40.0))
+		hud._hint_panel.offset_left = -hint_w * 0.5
+		hud._hint_panel.offset_right = hint_w * 0.5
+	if hud._bc_v != null:
+		if vp_size.x < 1100.0:
+			var chat_right: float = minf(360.0, vp_size.x * 0.36)
+			var half_narrow: float = minf(270.0, maxf(120.0, vp_size.x * 0.5 - maxf(chat_right, 312.0) - 8.0))
+			hud._bc_v.offset_left = -half_narrow
+			hud._bc_v.offset_right = half_narrow
+			hud._bc_v.offset_top = -208.0
+			hud._bc_v.offset_bottom = -172.0
+		else:
+			var half_wide: float = minf(270.0, maxf(150.0, vp_size.x * 0.5 - 350.0))
+			hud._bc_v.offset_left = -half_wide
+			hud._bc_v.offset_right = half_wide
+			hud._bc_v.offset_top = -40.0
+			hud._bc_v.offset_bottom = -4.0
 
 
 static func build_modular_panels(hud: HudPanel, th: Theme) -> void:

@@ -11,6 +11,40 @@ from collections.abc import Mapping
 
 from onelife_schema import ServerObjectDef
 
+from onelife_server.core.container_slot_meta import (
+    ContainerMetaKey as ContainerMetaKey,
+)
+from onelife_server.core.container_slot_meta import (
+    append_contained_metadata_id as append_contained_metadata_id,
+)
+from onelife_server.core.container_slot_meta import (
+    clear_contained_metadata_store as clear_contained_metadata_store,
+)
+from onelife_server.core.container_slot_meta import (
+    get_contained_metadata_ids as get_contained_metadata_ids,
+)
+from onelife_server.core.container_slot_meta import (
+    move_contained_metadata_ids as move_contained_metadata_ids,
+)
+from onelife_server.core.container_slot_meta import (
+    pop_contained_metadata_id as pop_contained_metadata_id,
+)
+from onelife_server.core.container_slot_meta import (
+    set_contained_metadata_ids as set_contained_metadata_ids,
+)
+from onelife_server.core.container_slot_meta import (
+    swap_contained_metadata_ids as swap_contained_metadata_ids,
+)
+from onelife_server.core.container_slot_meta import (
+    sync_transformed_container_metadata as sync_transformed_container_metadata,
+)
+from onelife_server.core.container_slot_meta import (
+    sync_use_action_container_metadata as sync_use_action_container_metadata,
+)
+from onelife_server.core.container_slot_meta import (
+    update_slot_oid_metadata as update_slot_oid_metadata,
+)
+
 
 def extract_cont_tags(obj: ServerObjectDef) -> frozenset[str]:
     """Return normalized container compatibility tags (e.g. `contFoodDish`, `contLabDish`)."""
@@ -169,7 +203,7 @@ def resolve_wear_slot(
 _NON_MOUNTABLE_RIDEABLE_IDS: frozenset[int] = frozenset({4735, 4960, 4963})
 
 
-def can_mount_object(obj: ServerObjectDef, *, allow_permanent: bool = False) -> bool:
+def can_mount_object(obj: ServerObjectDef, *, allow_permanent: bool = True) -> bool:
     """Return True if object can be mounted as a movable, non-food rideable."""
     if obj.id in _NON_MOUNTABLE_RIDEABLE_IDS:
         return False
@@ -178,6 +212,8 @@ def can_mount_object(obj: ServerObjectDef, *, allow_permanent: bool = False) -> 
     if obj.permanent and not allow_permanent:
         return False
     if not math.isfinite(obj.speed_mult) or obj.speed_mult <= 0.0:
+        return False
+    if obj.blocks_walking and obj.speed_mult <= 1.0 and obj.num_slots <= 0:
         return False
     if obj.food_value > 0:
         return False

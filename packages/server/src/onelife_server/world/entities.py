@@ -112,6 +112,8 @@ class PlayerEntity:
     env_cache_indoor_r: float = 0.0
     env_cache_ground_heat: float = 0.0
     env_cache_nearby_heat: float = 0.0
+    last_sys_hint_text: str = ""
+    last_sys_hint_ms: int = 0
 
     def reset_sync_caches(self) -> None:
         """Clear visibility and stats throttling caches on session detach/reattach."""
@@ -127,6 +129,8 @@ class PlayerEntity:
         self.last_sent_dying = False
         self.last_sent_fever = False
         self.env_cache_ms = -1
+        self.last_sys_hint_text = ""
+        self.last_sys_hint_ms = 0
 
     def to_delta(self, *, now_ms: int | None = None) -> EntityDelta:
         is_bleeding = (

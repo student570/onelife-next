@@ -47,6 +47,7 @@ func _fail(msg: String) -> bool:
 	return false
 
 func _test_wrapups() -> bool:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
 	var main_node: Node = packed.instantiate()
 	root.add_child(main_node)

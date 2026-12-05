@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import signal
 import socket
@@ -40,6 +41,12 @@ def _free_tcp_port() -> int:
         return int(s.getsockname()[1])
 
 
+def _godot_no_auto_assets_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["ONELIFE_ASSETS_DIR"] = "none"
+    return env
+
+
 def test_godot_phase3b3_ui_panels() -> None:
     godot = _find_godot()
     proc = subprocess.run(
@@ -53,6 +60,7 @@ def test_godot_phase3b3_ui_panels() -> None:
         ],
         capture_output=True,
         text=True,
+        env=_godot_no_auto_assets_env(),
         timeout=30,
     )
     assert proc.returncode == 0, f"Godot Phase 3B-3 UI test failed:\n{proc.stdout}\n{proc.stderr}"

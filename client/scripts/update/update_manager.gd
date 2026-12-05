@@ -20,6 +20,7 @@ const MAX_MANIFEST_BYTES: int = 8 * 1024 * 1024
 const MAX_DOWNLOAD_FILE_BYTES: int = 512 * 1024 * 1024
 
 static var _local_data_version: int = 0
+static var _base_assets_root: String = "res://assets"
 
 var _http: HTTPRequest = null
 var _busy: bool = false
@@ -67,6 +68,15 @@ static func load_local_manifest() -> Dictionary:
 
 static func set_local_data_version(ver: int) -> void:
 	_local_data_version = maxi(0, ver)
+
+
+static func set_base_assets_root(path: String) -> void:
+	var trimmed: String = path.strip_edges()
+	_base_assets_root = trimmed if trimmed != "" else "res://assets"
+
+
+static func get_base_assets_root() -> String:
+	return _base_assets_root
 
 
 static func evaluate_updates_guard(cmdline_override: Variant = null, env_no_override: Variant = null, env_enable_override: Variant = null, is_dev_override: int = -1, base_ver_override: String = "", local_manifest_path: String = LOCAL_MANIFEST_PATH, local_data_version: int = -1) -> Dictionary:
@@ -119,7 +129,7 @@ static func make_backup_filename(idx: int, rel: String) -> String:
 
 
 static func _write_local_manifest_atomic(meta: Dictionary, target_path: String = LOCAL_MANIFEST_PATH) -> Error:
-	return UpdateFileOps.write_local_manifest_atomic(meta, target_path)
+	return UpdateFileOps.write_local_manifest_atomic(meta, target_path, _local_data_version)
 
 
 static func _remove_dir_recursive_abs(abs_dir: String) -> void:
@@ -134,8 +144,23 @@ static func _resolve_local_pck_sha256(local_pck_path: String, cur_ver: String) -
 	return UpdateDeltaPlanner.resolve_local_pck_sha256(local_pck_path, ACTIVE_PCK_PATH, cur_ver)
 
 
-static func compute_delta_plan(manifest: Dictionary, local_version: String = "", local_engine: String = "", platform_key: String = "", base_assets_root: String = "res://assets", overlay_assets_root: String = OVERLAY_ASSETS_DIR, local_pck_path: String = ACTIVE_PCK_PATH) -> Dictionary:
-	return UpdateDeltaPlanner.compute_delta_plan(manifest, local_version, local_engine, platform_key, base_assets_root, overlay_assets_root, local_pck_path, ACTIVE_PCK_PATH, LOCAL_MANIFEST_PATH)
+static func compute_delta_plan(manifest: Dictionary, local_version: String = "", local_engine: String = "", platform_key: String = "", base_assets_root: String = "", overlay_assets_root: String = OVERLAY_ASSETS_DIR, local_pck_path: String = ACTIVE_PCK_PATH) -> Dictionary:
+	var eff_base: String = base_assets_root.strip_edges() if base_assets_root.strip_edges() != "" else _base_assets_root
+	var plan: Dictionary = UpdateDeltaPlanner.compute_delta_plan(manifest, local_version, local_engine, platform_key, eff_base, overlay_assets_root, local_pck_path, ACTIVE_PCK_PATH, LOCAL_MANIFEST_PATH)
+	var manifest_dv: int = int(manifest.get("data_version", 0))
+	if manifest_dv > 0:
+		plan["data_version"] = manifest_dv
+	return plan
+
+
+static func _is_version_advance_plan(plan: Dictionary, latest_ver: String) -> bool:
+	if latest_ver == "" or bool(plan.get("engine_upgrade_required", false)):
+		return false
+	if bool(plan.get("needs_update", false)) or bool(plan.get("has_update", false)) or bool(plan.get("forced", false)):
+		return true
+	if plan.has("needs_update") or plan.has("has_update"):
+		return false
+	return compare_semver(get_local_client_version(), latest_ver) < 0
 
 
 func _disconnect_http_callback() -> void:
@@ -216,9 +241,6 @@ func start_incremental_update(plan: Dictionary) -> void:
 	if not (files_raw is Array):
 		update_failed.emit("无效的更新计划")
 		return
-	if _http == null:
-		update_failed.emit("HTTP 客户端未初始化")
-		return
 	var files_arr: Array = files_raw
 	_download_queue.clear()
 	for entry_v: Variant in files_arr:
@@ -226,7 +248,19 @@ func start_incremental_update(plan: Dictionary) -> void:
 			var entry: Dictionary = entry_v
 			_download_queue.append(entry)
 	if _download_queue.is_empty():
+		if _is_version_advance_plan(plan, latest_ver):
+			var meta: Dictionary = UpdateFileOps.build_local_manifest_meta(plan, LOCAL_MANIFEST_PATH, _local_data_version)
+			var eff_dv: int = int(meta.get("data_version", 0))
+			var wm_err: Error = UpdateFileOps.write_local_manifest_atomic(meta, LOCAL_MANIFEST_PATH, eff_dv)
+			if wm_err != OK:
+				update_failed.emit("写入本地版本清单失败 (错误码 %d)" % wm_err)
+				return
+			if eff_dv > 0:
+				_local_data_version = eff_dv
 		update_completed.emit(false)
+		return
+	if _http == null:
+		update_failed.emit("HTTP 客户端未初始化")
 		return
 	var stage_dir: String = STAGING_DIR.path_join(latest_ver).simplify_path()
 	if not is_path_under_staging(stage_dir):
@@ -280,23 +314,11 @@ func _download_next_file() -> void:
 		_abort_update("发起下载失败 (%s, 错误码 %d)" % [rel, req_err])
 
 
-func _on_request_completed_with_seq(
-	result: int,
-	response_code: int,
-	headers: PackedStringArray,
-	body: PackedByteArray,
-	req_seq: int
-) -> void:
+func _on_request_completed_with_seq(result: int, response_code: int, headers: PackedStringArray, body: PackedByteArray, req_seq: int) -> void:
 	_on_request_completed(result, response_code, headers, body, req_seq)
 
 
-func _on_request_completed(
-	result: int,
-	response_code: int,
-	_headers: PackedStringArray,
-	body: PackedByteArray,
-	req_seq: int = -1
-) -> void:
+func _on_request_completed(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray, req_seq: int = -1) -> void:
 	if req_seq >= 0 and req_seq != _active_request_seq:
 		return
 	if not _busy or _mode == "":
@@ -355,17 +377,13 @@ func _on_request_completed(
 
 
 func _apply_staged_files() -> void:
-	var res: Dictionary = UpdateFileOps.apply_staged_files(
-		_staged_files,
-		_active_plan,
-		ACTIVE_PCK_PATH,
-		OVERLAY_ASSETS_DIR,
-		BACKUP_DIR,
-		LOCAL_MANIFEST_PATH
-	)
+	var res: Dictionary = UpdateFileOps.apply_staged_files(_staged_files, _active_plan, ACTIVE_PCK_PATH, OVERLAY_ASSETS_DIR, BACKUP_DIR, LOCAL_MANIFEST_PATH, _local_data_version)
 	if not bool(res.get("ok", false)):
 		_abort_update(str(res.get("error", "应用更新失败")))
 		return
+	var plan_dv: int = int(_active_plan.get("data_version", 0))
+	if plan_dv > 0:
+		_local_data_version = plan_dv
 	var has_pck: bool = bool(res.get("has_pck", false))
 	_reset_update_state(true)
 	update_completed.emit(has_pck)

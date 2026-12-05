@@ -28,6 +28,10 @@ class MockWS:
 		return true
 
 
+func _init() -> void:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
+
+
 func _process(_delta: float) -> bool:
 	if _done:
 		return true
@@ -168,9 +172,12 @@ func _test_mount_and_held_container_slots() -> void:
 	h_sub1.gui_input.emit(click_ev)
 	_assert(ws.sent_actions.size() == 1 and int(ws.sent_actions[0].get("slot_index", -1)) == 3 and int(ws.sent_actions[0].get("x", -99)) == 1 and int(ws.sent_actions[0].get("y", -99)) == 0, "2: occupied cur tile must fallback to adjacent empty tile with raw_idx=3")
 
-	# Occupy all 4 adjacent tiles -> no action sent, hint shown
+	# Occupy all 8 adjacent tiles -> no action sent, hint shown
 	ws.sent_actions.clear()
-	for adj: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+	for adj: Vector2i in [
+		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
+		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
+	]:
 		m.world_view._tiles[adj] = {"object_id": 99}
 	h_sub1.gui_input.emit(click_ev)
 	_assert(ws.sent_actions.is_empty(), "2: no empty tile around must not send take")

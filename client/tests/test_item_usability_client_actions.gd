@@ -17,6 +17,7 @@ func _process(_delta: float) -> bool:
 		return true
 	_done = true
 
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var env: Dictionary = Helper.create_test_env(root)
 	var m: OneLifeMain = env["main"]
 	var spy: Helper.SpyWSClient = env["spy"]

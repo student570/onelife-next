@@ -75,6 +75,18 @@ static func build_ui(page: SettingsPage) -> void:
 	page._hover_hi_check = add_check(ctrl_v, "悬停物体高亮提示")
 	_ce = page._hover_hi_check.toggled.connect(page._on_hover_hi_toggled)
 	page._tut_check = add_check(ctrl_v, "启用新手教程提示")
+	var tut_row: HBoxContainer = HBoxContainer.new()
+	tut_row.add_theme_constant_override("separation", 8)
+	ctrl_v.add_child(tut_row)
+	page._tut_status_lbl = UiTheme.make_label("新手教程状态: 未完成", UiTheme.COLOR_MUTED, 12)
+	page._tut_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tut_row.add_child(page._tut_status_lbl)
+	page._replay_tut_btn = UiTheme.make_button("重玩教程 1")
+	_ce = page._replay_tut_btn.pressed.connect(func() -> void: page._on_replay_tutorial_pressed(1))
+	tut_row.add_child(page._replay_tut_btn)
+	page._replay_tut2_btn = UiTheme.make_button("重玩教程 2")
+	_ce = page._replay_tut2_btn.pressed.connect(func() -> void: page._on_replay_tutorial_pressed(2))
+	tut_row.add_child(page._replay_tut2_btn)
 	page._nochat_check = add_check(ctrl_v, "屏蔽玩家聊天")
 	page._hideui_check = add_check(ctrl_v, "隐藏游戏 HUD")
 

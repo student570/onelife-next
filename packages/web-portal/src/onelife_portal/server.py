@@ -355,13 +355,14 @@ class WebPortalServer:
     ) -> None:
         raw_target = request.target.decode("ascii", errors="replace")
         raw_path, _, query_str = raw_target.partition("?")
+        method = request.method.decode("ascii", errors="replace").upper()
+        is_head = method == "HEAD"
         path = normalize_and_validate_path(raw_path)
         if path is None:
-            await send_json(stream, conn, 400, {"error": "invalid_path"})
+            await send_json(stream, conn, 400, {"error": "invalid_path"}, head_only=is_head)
             return
 
         qs = parse_qs(query_str)
-        method = request.method.decode("ascii", errors="replace").upper()
 
         headers: dict[str, str] = {}
         cookie_parts: list[str] = []
@@ -385,27 +386,35 @@ class WebPortalServer:
         )
         cookie_hdr = "; ".join(cookie_parts)
 
-        if method == "GET" and path in ("/portal", "/admin/portal"):
-            await send_html(stream, conn, 200, PORTAL_HTML)
+        if method in ("GET", "HEAD") and path in ("/portal", "/admin/portal"):
+            await send_html(stream, conn, 200, PORTAL_HTML, head_only=is_head)
             return
-        if method == "GET" and path in ("/activate", "/admin/activate"):
-            await send_html(stream, conn, 200, ACTIVATE_HTML)
+        if method in ("GET", "HEAD") and path in ("/activate", "/admin/activate"):
+            await send_html(stream, conn, 200, ACTIVATE_HTML, head_only=is_head)
             return
-        if method == "GET" and path == "/":
+        if method in ("GET", "HEAD") and path == "/":
             await send_redirect(stream, conn, "/portal")
             return
-        if method == "GET" and path == "/admin":
-            await send_html(stream, conn, 200, ADMIN_HTML)
+        if method in ("GET", "HEAD") and path == "/admin":
+            await send_html(stream, conn, 200, ADMIN_HTML, head_only=is_head)
             return
-        if method == "GET" and path in ("/health", "/admin/health"):
+        if method in ("GET", "HEAD") and path in ("/health", "/admin/health"):
             db_status = await anyio.to_thread.run_sync(self._check_db_health)
             if db_status == "ok":
-                await send_json(stream, conn, 200, {"status": "ok", "db": "ok"})
+                await send_json(stream, conn, 200, {"status": "ok", "db": "ok"}, head_only=is_head)
             else:
-                await send_json(stream, conn, 503, {"status": "degraded", "db": db_status})
+                await send_json(
+                    stream, conn, 503, {"status": "degraded", "db": db_status}, head_only=is_head
+                )
             return
 
         api_path = path[6:] if path.startswith("/admin/api/") else path
+        if is_head:
+            if api_path.startswith("/api/"):
+                await send_json(stream, conn, 405, {"error": "method_not_allowed"}, head_only=True)
+            else:
+                await send_json(stream, conn, 404, {"error": "not_found"}, head_only=True)
+            return
 
         if method in ("POST", "PUT", "PATCH", "DELETE"):
             if not is_same_origin(headers):

@@ -230,6 +230,8 @@ def test_naming_usage_and_errors_do_not_leak_to_public_chat(tmp_path: Path) -> N
         p2, _ = engine.spawn_player_session(2, "p2")
         p1.age = 20.0
         p2.x = p1.x + 20
+        clk[0] += 0.05
+        engine.step_once()
 
         engine.enqueue_command(1, SayChat(text="I AM "))
         engine.enqueue_command(1, SayChat(text="YOU ARE CHILD"))

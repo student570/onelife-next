@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 import msgspec
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TileAction
 
+from onelife_server.core import containers as _ct
 from onelife_server.core.container_worn_transitions import try_worn_clothing_transition
 from onelife_server.core.containers import (
     can_put_in_container,
@@ -105,6 +106,10 @@ def try_put_worn(
             )
             stretched_eta = stretch_eta_on_put(raw_eta, now_ms, worn_obj.slot_time_stretch)
             cur_slot_etas = align_etas(cur_slot_ids, cc_etas_map.get(slot_key, ()))
+            wk = ("worn", p.entity_id, slot_key)
+            _ct.append_contained_metadata_id(
+                wk, worn_oid, cur_slot_ids, p.held_object_id, p.held_metadata_id
+            )
             cc_map[slot_key] = (*cur_slot_ids, p.held_object_id)
             cc_etas_map[slot_key] = (*cur_slot_etas, stretched_eta)
             ordered_cc, ordered_cc_etas = ordered_clothing_contained(c_map, cc_map, cc_etas_map)
@@ -218,6 +223,10 @@ def try_take_worn(
             )
             if unstretched_eta <= 0:
                 unstretched_eta = auto_decay_eta_fn(taken_id)
+            wk = ("worn", p.entity_id, slot_key)
+            t_meta = _ct.pop_contained_metadata_id(
+                wk, worn_oid, cur_slot_ids, len(cur_slot_ids) - 1
+            )
             rem_ids = cur_slot_ids[:-1]
             rem_etas = tuple(aligned_etas[:-1])
             if rem_ids:
@@ -237,7 +246,7 @@ def try_take_worn(
                 held_contained_etas_ms=(),
                 held_decay_eta_ms=unstretched_eta,
                 held_decay_time_stretch=1.0,
-                held_metadata_id=0,
+                held_metadata_id=t_meta,
                 held_contained_sub_ids=(),
                 held_contained_sub_etas_ms=(),
                 clothing_contained_ids=ordered_cc,
@@ -250,7 +259,7 @@ def try_take_worn(
                     taken_id,
                     new_held_decay_eta_ms=unstretched_eta,
                     new_held_decay_time_stretch=1.0,
-                    held_metadata_id=0,
+                    held_metadata_id=t_meta,
                 )
             )
             clothing_changes.append(
@@ -341,6 +350,10 @@ def handle_wear(
         eta_map[slot_key] = new_worn_eta
     else:
         eta_map.pop(slot_key, None)
+    hk, wk = ("held", p.entity_id, 0), ("worn", p.entity_id, slot_key)
+    _ct.swap_contained_metadata_ids(
+        hk, p.held_object_id, p.held_contained_ids, wk, prev_worn, prev_worn_contained
+    )
     if p.held_contained_ids:
         cc_map[slot_key] = p.held_contained_ids
         cc_etas_map[slot_key] = tuple(align_etas(p.held_contained_ids, p.held_contained_etas_ms))
@@ -422,6 +435,8 @@ def handle_unwear(
     removed_eta = eta_map.pop(slot_key, 0)
     removed_contained = cc_map.pop(slot_key, ())
     removed_contained_etas = cc_etas_map.pop(slot_key, ())
+    wk, hk = ("worn", p.entity_id, slot_key), ("held", p.entity_id, 0)
+    _ct.move_contained_metadata_ids(wk, removed_oid, hk, removed_oid, removed_contained)
     if removed_eta <= 0:
         removed_eta = auto_decay_eta_fn(removed_oid)
     ordered = tuple((k, c_map[k]) for k in CLOTHING_SLOT_ORDER if k in c_map)

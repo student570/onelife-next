@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
 import msgspec
@@ -26,27 +28,49 @@ YELLOW_FEVER_OBJECT_ID: int = 2155
 ANIMAL_SENSE_RADIUS: int = 16
 ANTIVENOM_OBJECT_IDS: frozenset[int] = frozenset({1373, 1374, 3605})
 HEAL_OBJECT_IDS = frozenset({192, 1126, 1373, 1374, 1386, 3068, 3605, 5860, 5861, 5862, 5863})
-_HSRC = (192, 1126, 1373, 1374, 1386, 3068, 3605, 3632, 3647, 3662)
-_HDST = (191, 191, 235, 1372, 235, 1376, 3617, 3351, 3351, 3617)
-HEAL_EMPTY_CONTAINER_MAP: dict[int, int] = dict(zip(_HSRC, _HDST, strict=True))
-_HK = "bandage|sterile wool pad|sterile pad|salve|poultice|sanitary pad|gauze pad|antivenom"
-HEAL_KEYWORDS: tuple[str, ...] = tuple(_HK.split("|"))
-_WK = (
-    "sign|grave|tombstone|burial|origgrave|notice|plaque|monument|memorial|epitaph|written|writable"
+HEAL_EMPTY_CONTAINER_MAP: dict[int, int] = dict(
+    zip(
+        (192, 1126, 1373, 1374, 1386, 3068, 3605, 3632, 3647, 3662),
+        (191, 191, 235, 1372, 235, 1376, 3617, 3351, 3351, 3617),
+        strict=True,
+    )
 )
-WRITABLE_KEYWORDS: tuple[str, ...] = tuple(_WK.split("|"))
+HEAL_KEYWORDS: tuple[str, ...] = tuple(
+    "bandage|sterile wool pad|sterile pad|salve|poultice|sanitary pad|gauze pad|antivenom".split(
+        "|"
+    )
+)
+WRITABLE_KEYWORDS: tuple[str, ...] = tuple(
+    "sign|grave|tombstone|burial|origgrave|notice|plaque|monument|memorial|epitaph|written|writable".split(
+        "|"
+    )
+)
 _CARDINAL_MOVE_DIRS: dict[int, tuple[int, int]] = {4: (0, 1), 5: (0, -1), 6: (1, 0), 7: (-1, 0)}
 _LAST_HAZARD_KINDS: dict[int, str] = {}
+_HAZARD_KINDS_CTX: ContextVar[dict[int, str]] = ContextVar("hz_kinds", default=_LAST_HAZARD_KINDS)
+
+
+def new_hazard_kinds_store() -> dict[int, str]:
+    return {}
+
+
+@contextmanager
+def use_hazard_kinds_store(store: dict[int, str] | None) -> Generator[dict[int, str]]:
+    if store is None:
+        yield _HAZARD_KINDS_CTX.get()
+        return
+    tok = _HAZARD_KINDS_CTX.set(store)
+    try:
+        yield store
+    finally:
+        _HAZARD_KINDS_CTX.reset(tok)
 
 
 def pop_last_hazard_kind(entity_id: int) -> str:
-    """Return and clear the hazard kind (`fever`/`bleeding`) last triggered for `entity_id`."""
-    return _LAST_HAZARD_KINDS.pop(entity_id, "")
+    return _HAZARD_KINDS_CTX.get().pop(entity_id, "")
 
 
 class GridTileView(Mapping[tuple[int, int], TileState]):
-    """Read-only `(x, y) -> TileState` view over a `ChunkGrid`."""
-
     __slots__ = ("_grid",)
 
     def __init__(self, grid: ChunkGrid) -> None:
@@ -77,7 +101,7 @@ def compute_animal_step(
     transition_index: TransitionIndex | None = None,
 ) -> tuple[int, int]:
     """Compute next `(nx, ny)` for `TransitionRule.move` (1=chase, 2=flee, 3=rand, 4-7=NSEW)."""
-    _ = ensure_chunk_fn  # Animals never generate uninhabited new chunks
+    _ = ensure_chunk_fn
     mode, step_dist, candidate_dirs = (
         rule.move,
         max(1, rule.desired_move_dist),
@@ -85,12 +109,12 @@ def compute_animal_step(
     )
     if mode in (1, 2) and players:
         r = ANIMAL_SENSE_RADIUS
-        nearby = [
+        near = [
             p for p in players if not p.disconnected_at_ms and max(abs(p.x - x), abs(p.y - y)) <= r
         ]
-        if not nearby:
+        if not near:
             return x, y
-        n = min(nearby, key=lambda p: abs(p.x - x) + abs(p.y - y))
+        n = min(near, key=lambda p: abs(p.x - x) + abs(p.y - y))
         sgn = -1 if mode == 2 else 1
         sx = (sgn if n.x > x else -sgn) if n.x != x else 0
         sy = (sgn if n.y > y else -sgn) if n.y != y else 0
@@ -149,16 +173,12 @@ def compute_animal_step(
 
 
 def is_writable_object(obj: ServerObjectDef | None) -> bool:
-    """Return True for writable signs, notices, plaques, and fresh/aged graves."""
     if obj is None or obj.floor:
         return False
-    return (
-        obj.writable
-        or obj.written
-        or obj.may_have_metadata
-        or obj.death_marker
-        or any(kw in f"{obj.base_name} {obj.raw_description}".lower() for kw in WRITABLE_KEYWORDS)
-    )
+    if obj.writable or obj.written or obj.may_have_metadata or obj.death_marker:
+        return True
+    low = f"{obj.base_name} {obj.raw_description}".lower()
+    return any(kw in low for kw in WRITABLE_KEYWORDS)
 
 
 def _in_ids(obj: ServerObjectDef, ids: frozenset[int]) -> bool:
@@ -166,34 +186,27 @@ def _in_ids(obj: ServerObjectDef, ids: frozenset[int]) -> bool:
 
 
 def is_antivenom_item(obj: ServerObjectDef | None) -> bool:
-    """Return True for v437 antivenom items used to treat venomous snakebites."""
     if obj is None:
         return False
-    if _in_ids(obj, ANTIVENOM_OBJECT_IDS):
-        return True
     low = f"{obj.base_name} {obj.raw_description}".lower()
-    return not (obj.wall_layer or obj.floor) and "sealed" not in low and "antivenom" in low
+    return _in_ids(obj, ANTIVENOM_OBJECT_IDS) or (
+        not (obj.wall_layer or obj.floor) and "sealed" not in low and "antivenom" in low
+    )
 
 
 def is_healing_item(obj: ServerObjectDef | None) -> bool:
-    """Return True only for real medical bandages/sterile wool pads/salves/antivenom."""
     if obj is None:
         return False
     if _in_ids(obj, HEAL_OBJECT_IDS):
         return True
-    if obj.wall_layer or obj.floor:
-        return False
     low = f"{obj.base_name} {obj.raw_description}".lower()
-    if any(b in low for b in ("dirty", "bloody", "sealed")):
+    if obj.wall_layer or obj.floor or any(b in low for b in ("dirty", "bloody", "sealed")):
         return False
     return any(kw in low for kw in HEAL_KEYWORDS)
 
 
 def is_environmental_hazard(obj: ServerObjectDef | None) -> bool:
-    """Return True only for permanent living/environmental hazards, excluding ground tools."""
-    if obj is None or obj.deadly_distance <= 0 or not obj.permanent:
-        return False
-    if obj.rideable or obj.id == 4762:
+    if not obj or obj.deadly_distance <= 0 or not obj.permanent or obj.rideable or obj.id == 4762:
         return False
     low = f"{obj.base_name} {obj.raw_description}".lower()
     return "tattoo needle" not in low and "+tool" not in low
@@ -204,7 +217,6 @@ def is_mosquito_swarm(obj: ServerObjectDef) -> bool:
 
 
 def public_label(ent: PlayerEntity) -> str:
-    """Return safe public player label without ever exposing private `identifier`."""
     return ent.character_name.upper()[:32] if ent.character_name else f"#{ent.entity_id}"
 
 
@@ -232,7 +244,6 @@ def has_wall_between(
     x1: int,
     y1: int,
 ) -> bool:
-    """Return True if a `blocks_walking` wall obstructs line-of-sight between two tiles."""
     if x0 == x1 and y0 == y1:
         return False
     px, py = x0, y0
@@ -255,20 +266,12 @@ def _next_healing_item_id(
     world_objects: Mapping[int, ServerObjectDef],
     transition_index: TransitionIndex | None = None,
 ) -> int:
-    """Step down a multi-use medical item or return its empty container on final use."""
     if held_obj.use_dummy_ids and held_obj.use_dummy_ids[-1] in world_objects:
         return held_obj.use_dummy_ids[-1]
-    parent_id = (
-        held_obj.use_dummy_parent
-        if held_obj.is_use_dummy and held_obj.use_dummy_parent > 0
-        else held_obj.id
-    )
-    parent = (
-        world_objects.get(parent_id)
-        if held_obj.is_use_dummy and held_obj.use_dummy_parent > 0
-        else None
-    )
-    dummies = parent.use_dummy_ids if parent is not None else ()
+    is_d = held_obj.is_use_dummy and held_obj.use_dummy_parent > 0
+    parent_id = held_obj.use_dummy_parent if is_d else held_obj.id
+    parent = world_objects.get(parent_id) if is_d else None
+    dummies = parent.use_dummy_ids if parent else ()
     if dummies:
         idx = held_obj.use_dummy_index
         if not (0 <= idx < len(dummies) and dummies[idx] == held_obj.id):
@@ -296,18 +299,17 @@ def check_deadly_hazards_impl(
     changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]] | None = None,
     animal_motion: AnimalMotionManager | None = None,
 ) -> list[PlayerEntity]:
-    """Trigger lethal bleeding on players within `deadly_distance` of hazardous creatures."""
-    _LAST_HAZARD_KINDS.clear()
-    injured: list[PlayerEntity] = []
+    hazard_kinds = _HAZARD_KINDS_CTX.get()
+    hazard_kinds.clear()
     if max_rad <= 0:
-        return injured
-    offsets = range(-max_rad, max_rad + 1)
+        return []
+    injured, offsets = list[PlayerEntity](), range(-max_rad, max_rad + 1)
     for ent in entities.all_entities():
         if ent.disconnected_at_ms > 0 or ent.hazard_immune_until_ms > now_ms:
             continue
-        already_bleeding = ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms
-        already_fever = ent.fever_until_ms > now_ms
-        if already_bleeding and already_fever:
+        ab = ent.bleed_lethal_at_ms > 0 or ent.bleeding_until_ms > now_ms
+        af = ent.fever_until_ms > now_ms
+        if ab and af:
             continue
         hit = False
         for dy in offsets:
@@ -320,29 +322,25 @@ def check_deadly_hazards_impl(
                 if dx * dx + dy * dy > obj.deadly_distance * obj.deadly_distance:
                     continue
                 is_mosquito = is_mosquito_swarm(obj)
-                if (is_mosquito and already_fever) or (not is_mosquito and already_bleeding):
-                    continue
-                if (dx or dy) and has_wall_between(grid, world_objects, ent.x, ent.y, hx, hy):
+                if (af if is_mosquito else ab) or (
+                    (dx or dy) and has_wall_between(grid, world_objects, ent.x, ent.y, hx, hy)
+                ):
                     continue
                 if is_mosquito:
                     ent.fever_until_ms = ent.emote_until_ms = now_ms + FEVER_DURATION_MS
                     ent.fever_object_id, ent.emote = YELLOW_FEVER_OBJECT_ID, "ill"
-                    _LAST_HAZARD_KINDS[ent.entity_id] = "fever"
+                    hazard_kinds[ent.entity_id] = "fever"
                 else:
                     ent.bleeding_until_ms = ent.bleed_lethal_at_ms = now_ms + BLEED_DURATION_MS
                     ent.last_hazard_object_id, ent.last_attacker_entity_id = obj.id, 0
-                    _LAST_HAZARD_KINDS[ent.entity_id] = "bleeding"
+                    hazard_kinds[ent.entity_id] = "bleeding"
                 injured.append(ent)
                 if transition_index is not None and schedule_tile_fn is not None:
                     cooldown_id = 0
                     ar = transition_index.by_key.get((obj.id, 0, False, False))
-                    if (
-                        ar
-                        and ar.new_actor > 0
-                        and ar.new_actor != obj.id
-                        and ar.new_actor in world_objects
-                    ):
-                        cooldown_id = ar.new_actor
+                    na = ar.new_actor if ar else 0
+                    if na > 0 and na != obj.id and na in world_objects:
+                        cooldown_id = na
                     elif obj.id == 418 and 427 in world_objects:
                         cooldown_id = 427
                     if cooldown_id > 0:
@@ -351,17 +349,11 @@ def check_deadly_hazards_impl(
                         schedule_tile_fn(hx, hy, cooldown_id, now_ms)
                         if changed_tiles_by_chunk is not None:
                             u = grid.get_tile(hx, hy)
-                            cc, _ = world_to_chunk(hx, hy)
-                            td = TileDelta(
-                                hx,
-                                hy,
-                                cooldown_id,
-                                u.contained_ids,
-                                u.metadata_id,
-                                u.floor_id,
-                                contained_sub_ids=u.contained_sub_ids,
+                            args = (hx, hy, cooldown_id, u.contained_ids, u.metadata_id, u.floor_id)
+                            td = TileDelta(*args, contained_sub_ids=u.contained_sub_ids)
+                            changed_tiles_by_chunk.setdefault(world_to_chunk(hx, hy)[0], []).append(
+                                td
                             )
-                            changed_tiles_by_chunk.setdefault(cc, []).append(td)
                 hit = True
                 break
             if hit:
@@ -379,22 +371,22 @@ def heal_bleeding_impl(
     transition_index: TransitionIndex | None = None,
     epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[bool, str]:
-    """Bandage/treat bleeding on self or adjacent player, consuming the medical item."""
     if healer.age < 3.0 or healer.carried_by_entity_id > 0:
         return False, "当前状态无法包扎"
     if target.disconnected_at_ms > 0:
         return False, "目标已离线，无法包扎治疗"
     is_bleeding = target.bleeding_until_ms > now_ms or target.bleed_lethal_at_ms > 0
-    has_fever = target.fever_until_ms > now_ms
     if not is_bleeding:
-        if has_fever:
-            return False, "黄热病无法通过包扎或缝合治愈，请保持避热进食等待自然消退"
-        return False, "目标当前没有流血"
+        msg = "黄热病无法通过包扎或缝合治愈，请保持避热进食等待自然消退"
+        return False, msg if target.fever_until_ms > now_ms else "目标当前没有流血"
     if max(abs(healer.x - target.x), abs(healer.y - target.y)) > 2:
         return False, "距离过远，无法包扎"
-    if grid and healer.entity_id != target.entity_id:
-        if has_wall_between(grid, world_objects, healer.x, healer.y, target.x, target.y):
-            return False, "隔墙无法包扎治疗"
+    if (
+        grid
+        and healer.entity_id != target.entity_id
+        and has_wall_between(grid, world_objects, healer.x, healer.y, target.x, target.y)
+    ):
+        return False, "隔墙无法包扎治疗"
     held_obj = world_objects.get(healer.held_object_id) if healer.held_object_id > 0 else None
     if held_obj is None or not is_healing_item(held_obj):
         return False, "需要手持绷带、无菌羊毛垫或抗蛇毒道具才能包扎治疗"
@@ -402,10 +394,8 @@ def heal_bleeding_impl(
     is_snakebite = is_bleeding and target.last_hazard_object_id == 764
     if is_snakebite and not used_antivenom:
         return False, "响尾蛇咬伤需要使用抗蛇毒道具解毒"
-    known_non_snake = (
-        not is_bleeding or target.last_hazard_object_id > 0 or target.last_attacker_entity_id > 0
-    )
-    if used_antivenom and not is_snakebite and known_non_snake:
+    has_src = target.last_hazard_object_id > 0 or target.last_attacker_entity_id > 0
+    if used_antivenom and not is_snakebite and has_src:
         return False, "抗蛇毒道具仅用于治疗响尾蛇咬伤"
     new_held = _next_healing_item_id(held_obj, world_objects, transition_index)
     healer.held_object_id, healer.held_metadata_id, healer.held_decay_time_stretch = (
@@ -422,15 +412,15 @@ def heal_bleeding_impl(
     )
     dur = compute_decay_duration_ms(nr, epoch_seconds=epoch_seconds) if nr is not None else 0
     healer.held_decay_eta_ms = (now_ms + dur) if dur > 0 else 0
-    healer.speed_mult = compute_effective_speed_mult(
-        world_objects, healer.clothing_slots, healer.mounted_object_id, healer.held_object_id
+    wo, h = world_objects, healer
+    h.speed_mult = compute_effective_speed_mult(
+        wo, h.clothing_slots, h.mounted_object_id, h.held_object_id
     )
     target.bleeding_until_ms = target.bleed_lethal_at_ms = 0
     target.last_attacker_entity_id = target.last_hazard_object_id = 0
     target.hazard_immune_until_ms = now_ms + 3_000
-    tname = public_label(target)
-    prefix = f"已使用抗蛇毒道具为 {tname} " if used_antivenom else f"已为 {tname} "
-    return True, f"{prefix}{'解毒止血' if used_antivenom else '包扎止血'}"
+    tn = public_label(target)
+    return True, f"已使用抗蛇毒道具为 {tn} 解毒止血" if used_antivenom else f"已为 {tn} 包扎止血"
 
 
 def try_heal_tile_action_impl(
@@ -447,35 +437,35 @@ def try_heal_tile_action_impl(
     transition_index: TransitionIndex | None = None,
     epoch_seconds: int = DEFAULT_EPOCH_SECONDS,
 ) -> tuple[bool, bool]:
-    """Handle clicking self or adjacent bleeding teammate while holding a healing item."""
     if action not in ("use", "interact", "bandage", "heal") or healer.held_object_id <= 0:
         return False, False
     held_obj = world_objects.get(healer.held_object_id)
     if not is_healing_item(held_obj):
         return False, False
 
-    def _needs_heal(p: PlayerEntity) -> bool:
+    def _nh(p: PlayerEntity) -> bool:
         return p.bleed_lethal_at_ms > 0 or p.bleeding_until_ms > now_ms or p.fever_until_ms > now_ms
 
     target: PlayerEntity | None = (
-        healer if healer.x == tx and healer.y == ty and _needs_heal(healer) else None
+        healer if (healer.x, healer.y) == (tx, ty) and _nh(healer) else None
     )
     if target is None and max(abs(healer.x - tx), abs(healer.y - ty)) <= 2:
-        target = next(
-            (
-                o
-                for o in entities.all_entities()
-                if o.entity_id != healer.entity_id
+        for o in entities.all_entities():
+            if (
+                o.entity_id != healer.entity_id
                 and not o.disconnected_at_ms
                 and (o.x, o.y) == (tx, ty)
-                and _needs_heal(o)
-            ),
-            None,
-        )
+            ):
+                if _nh(o):
+                    target = o
+                    break
     if target is None:
         return False, False
-    was_bleeding = target.bleeding_until_ms > now_ms or target.bleed_lethal_at_ms > 0
-    had_fever, used_antivenom = target.fever_until_ms > now_ms, is_antivenom_item(held_obj)
+    wb, hf, ua = (
+        target.bleeding_until_ms > now_ms or target.bleed_lethal_at_ms > 0,
+        target.fever_until_ms > now_ms,
+        is_antivenom_item(held_obj),
+    )
     ok, msg = heal_bleeding_impl(
         healer,
         target,
@@ -486,14 +476,15 @@ def try_heal_tile_action_impl(
         epoch_seconds=epoch_seconds,
     )
     enc = msgspec.msgpack.encode
+
+    def _sys(sid: int, s: str) -> None:
+        per_session.setdefault(sid, []).append(enc(ChatEvent(0, "SYSTEM", s, is_system=True)))
+
     if healer.session_id > 0:
-        pkt = enc(ChatEvent(0, "SYSTEM", msg, is_system=True))
-        per_session.setdefault(healer.session_id, []).append(pkt)
+        _sys(healer.session_id, msg)
     if ok and target.entity_id != healer.entity_id and target.session_id > 0:
-        txt = format_healed_notice(
-            healer, was_bleeding=was_bleeding, had_fever=had_fever, used_antivenom=used_antivenom
-        )
-        per_session.setdefault(target.session_id, []).append(
-            enc(ChatEvent(0, "SYSTEM", txt, is_system=True))
+        _sys(
+            target.session_id,
+            format_healed_notice(healer, was_bleeding=wb, had_fever=hf, used_antivenom=ua),
         )
     return True, ok

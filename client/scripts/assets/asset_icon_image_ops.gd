@@ -26,6 +26,10 @@ static func extract_layer_color(layer: Dictionary) -> Color:
 static func tint_image_inplace(img: Image, tint: Color) -> void:
 	if tint.is_equal_approx(Color.WHITE):
 		return
+	if img.is_compressed():
+		var _dec_err: Error = img.decompress()
+	if img.has_mipmaps():
+		img.clear_mipmaps()
 	var w: int = img.get_width()
 	var h: int = img.get_height()
 	if img.get_format() == Image.FORMAT_RGBA8:
@@ -74,6 +78,10 @@ static func sample_pixel_clamped(img: Image, x: int, y: int, w: int, h: int) -> 
 
 
 static func rotate_image(src: Image, rot_rad: float) -> Image:
+	if src.is_compressed():
+		var _dec_err: Error = src.decompress()
+	if src.has_mipmaps():
+		src.clear_mipmaps()
 	var norm: float = fposmod(rot_rad, TAU)
 	if norm < 0.001 or absf(norm - TAU) < 0.001:
 		return src
@@ -100,11 +108,14 @@ static func rotate_image(src: Image, rot_rad: float) -> Image:
 	var dcx: float = float(dw) * 0.5
 	var dcy: float = float(dh) * 0.5
 	var src_rgba: Image = src
-	if src_rgba.get_format() != Image.FORMAT_RGBA8:
+	if src_rgba.has_mipmaps() or src_rgba.get_format() != Image.FORMAT_RGBA8:
 		var dup_v: Variant = src_rgba.duplicate()
 		if dup_v is Image:
 			src_rgba = dup_v
-			src_rgba.convert(Image.FORMAT_RGBA8)
+			if src_rgba.has_mipmaps():
+				src_rgba.clear_mipmaps()
+			if src_rgba.get_format() != Image.FORMAT_RGBA8:
+				src_rgba.convert(Image.FORMAT_RGBA8)
 	var src_data: PackedByteArray = src_rgba.get_data()
 	var out_data: PackedByteArray = PackedByteArray()
 	out_data.resize(dw * dh * 4)
@@ -186,6 +197,10 @@ static func rotate_image(src: Image, rot_rad: float) -> Image:
 
 
 static func blend_additive_rect(dst: Image, src: Image, dx: int, dy: int) -> void:
+	if dst.has_mipmaps():
+		dst.clear_mipmaps()
+	if src.has_mipmaps():
+		src.clear_mipmaps()
 	var dst_w: int = dst.get_width()
 	var dst_h: int = dst.get_height()
 	var src_w: int = src.get_width()
@@ -244,12 +259,14 @@ static func blend_additive_rect(dst: Image, src: Image, dx: int, dy: int) -> voi
 
 static func crop_and_fit_icon_image(src_img: Image, icon_size: int) -> ImageTexture:
 	var work: Image = src_img
-	if work.is_compressed() or work.get_format() != Image.FORMAT_RGBA8:
+	if work.is_compressed() or work.has_mipmaps() or work.get_format() != Image.FORMAT_RGBA8:
 		var dup_v: Variant = work.duplicate()
 		if dup_v is Image:
 			work = dup_v
 			if work.is_compressed():
 				var _dec_err: Error = work.decompress()
+			if work.has_mipmaps():
+				work.clear_mipmaps()
 			if work.get_format() != Image.FORMAT_RGBA8:
 				work.convert(Image.FORMAT_RGBA8)
 	var used: Rect2i = work.get_used_rect()

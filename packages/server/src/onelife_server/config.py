@@ -68,6 +68,7 @@ class ServerConfig(msgspec.Struct, frozen=True):
     idle_timeout_sec: float = 60.0
     allowed_origins: tuple[str, ...] = ()
     allowed_paths: tuple[str, ...] = ()
+    max_tutorial_engines: int = 16
 
     def __post_init__(self) -> None:
         if not self.ws_host or not self.ws_host.strip():
@@ -91,6 +92,8 @@ class ServerConfig(msgspec.Struct, frozen=True):
         _validate_finite_positive("idle_timeout_sec", self.idle_timeout_sec)
         if self.max_connections <= 0:
             raise ValueError("max_connections must be > 0")
+        if self.max_tutorial_engines < 1:
+            raise ValueError("max_tutorial_engines must be >= 1")
         if self.outbound_queue_size <= 0:
             raise ValueError("outbound_queue_size must be > 0")
         if not (1 <= self.append_high_watermark <= self.append_queue_capacity):

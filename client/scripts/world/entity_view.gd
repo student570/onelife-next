@@ -79,6 +79,7 @@ var _cached_mount_type: int = -1
 var _cached_mount_anim: Dictionary = {}
 
 var _name_label: Label = null
+var _speech_bubble: SpeechBubbleView = null
 var _bubble_label: Label = null
 var _bubble_timer: float = 0.0
 var _emote_badge: EntityViewBadges.EmoteBadgeView = null
@@ -183,6 +184,8 @@ func _update_mount_contained(mount_id: int, raw_cont: Variant, asset_loader: Ass
 
 func _update_label_offsets(render_age: float = -1.0, is_mounted: bool = false) -> void:
 	EntityViewBadges.update_label_offsets(self, render_age, is_mounted)
+	if _speech_bubble != null:
+		_speech_bubble.sync_card_layout()
 
 
 func _rebuild_body_anchors(oid: int, asset_loader: AssetBundleLoader) -> void:
@@ -208,13 +211,17 @@ func trigger_action_anim(anim_type: int, duration_sec: float = 0.45) -> void:
 	_action_anim_timer = maxf(0.1, duration_sec)
 
 
-func show_chat_bubble(text: String, is_curse: bool = false, duration_sec: float = 4.0) -> void:
+func show_chat_bubble(text: String, is_curse: bool = false, duration_sec: float = -1.0) -> void:
 	if _bubble_label == null:
 		return
-	_bubble_label.text = text.substr(0, 48) + "..." if text.length() > 48 else text
-	_bubble_label.add_theme_color_override("font_color", Color(0.92, 0.32, 0.28, 1.0) if is_curse else Color(1.0, 0.94, 0.72, 1.0))
-	_bubble_label.visible = true
-	_bubble_timer = duration_sec
+	var eff_dur: float = duration_sec if duration_sec > 0.0 else SpeechBubbleView.compute_duration(text)
+	if _speech_bubble != null:
+		_speech_bubble.set_content(text, is_curse)
+	else:
+		_bubble_label.text = text.substr(0, 48) + "..." if text.length() > 48 else text
+		_bubble_label.add_theme_color_override("font_color", Color(0.92, 0.32, 0.28, 1.0) if is_curse else Color(1.0, 0.94, 0.72, 1.0))
+		_bubble_label.visible = true
+	_bubble_timer = eff_dur
 	_update_label_offsets(_render_age, _cached_mounted_id > 0)
 
 

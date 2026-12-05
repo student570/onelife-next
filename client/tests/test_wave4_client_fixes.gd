@@ -9,6 +9,10 @@ var _failed: bool = false
 var _done: bool = false
 
 
+func _init() -> void:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
+
+
 func _process(_delta: float) -> bool:
 	if _done:
 		return false
@@ -80,7 +84,7 @@ func _test_fix1_prediction_reject_checks_all_mutable_fields() -> void:
 		{"field": "fever", "val": true},
 		{"field": "cursed", "val": true},
 		{"field": "name", "val": "EveRenamed"},
-		{"field": "age", "val": 20.5},
+		{"field": "age", "val": 21.0},
 	]
 
 	var current_ed: Dictionary = base_ed.duplicate(true)

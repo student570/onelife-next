@@ -278,7 +278,7 @@ func update_from_entity(ed: Dictionary) -> void:
 	elif _held_object_id > 0:
 		var item_name: String = _resolve_name(_held_object_id)
 		_held_name_lbl.text = item_name
-		_held_panel.tooltip_text = "手持: %s (#%d)" % [item_name, _held_object_id]
+		_held_panel.tooltip_text = EquipmentBarRenderer.format_held_tooltip(self, _held_object_id, item_name)
 		_held_icon.texture = _resolve_tex(_held_object_id, 28)
 	else:
 		_held_name_lbl.text = "空"

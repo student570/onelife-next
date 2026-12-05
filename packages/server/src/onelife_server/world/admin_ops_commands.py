@@ -115,13 +115,11 @@ def find_player(entities: EntityTable, token: str) -> PlayerEntity | None:
     if not low:
         return None
     for e in entities.all_entities():
-        if e.account_email and e.account_email.lower() == low:
-            return e
-        if e.soul_id and e.soul_id.lower() == low:
-            return e
-        if e.character_name and e.character_name.lower() == low:
-            return e
-        if e.identifier.lower() == low:
+        if any(
+            v.lower() == low
+            for v in (e.account_email, e.soul_id, e.character_name, e.identifier)
+            if v
+        ):
             return e
     return None
 
@@ -161,25 +159,18 @@ def handle_spawn_or_give(
         send_admin_reply(actor, False, usage, per_session)
         return False
     target = actor
-    if cmd == "/give" and len(args) >= 2:
-        oid_token = args[-1]
-        target_query = " ".join(args[:-1])
-        try:
-            oid = int(oid_token)
-        except ValueError:
-            send_admin_reply(actor, False, f"Invalid object_id for {cmd}", per_session)
-            return False
-        found = find_player(entities, target_query) if entities is not None else None
+    is_give_target = cmd == "/give" and len(args) >= 2
+    try:
+        oid = int(args[-1] if is_give_target else args[0])
+    except ValueError:
+        send_admin_reply(actor, False, f"Invalid object_id for {cmd}", per_session)
+        return False
+    if is_give_target:
+        found = find_player(entities, " ".join(args[:-1])) if entities is not None else None
         if found is None:
             send_admin_reply(actor, False, "Target not found", per_session)
             return False
         target = found
-    else:
-        try:
-            oid = int(args[0])
-        except ValueError:
-            send_admin_reply(actor, False, f"Invalid object_id for {cmd}", per_session)
-            return False
     spawn_obj = world_bundle.objects.get(oid)
     if spawn_obj is None:
         send_admin_reply(actor, False, f"Unknown object_id: {oid}", per_session)
@@ -190,12 +181,8 @@ def handle_spawn_or_give(
         )
         return False
     if cmd == "/give" and (spawn_obj.permanent or spawn_obj.floor):
-        send_admin_reply(
-            actor,
-            False,
-            f"Cannot /give permanent or floor object_id: {oid}; use /spawn instead",
-            per_session,
-        )
+        msg = f"Cannot /give permanent or floor object_id: {oid}; use /spawn instead"
+        send_admin_reply(actor, False, msg, per_session)
         return False
     if cmd == "/give" and target.held_object_id == 0 and target.held_player_id == 0:
         target.held_object_id = oid
@@ -320,39 +307,51 @@ def handle_age_command(
     ensure_chunk_fn: Callable[[ChunkCoord], None] | None,
 ) -> bool:
     if len(args) < 1:
-        send_admin_reply(actor, False, "Usage: /age <years>", per_session)
+        send_admin_reply(actor, False, "Usage: /age [player] <years>", per_session)
         return False
+    target = actor
+    age_token = args[-1] if len(args) >= 2 else args[0]
     try:
-        new_age = float(args[0])
+        new_age = float(age_token)
     except ValueError:
         send_admin_reply(actor, False, "Invalid age value", per_session)
         return False
+    if len(args) >= 2:
+        found = find_player(entities, " ".join(args[:-1]))
+        if found is None:
+            send_admin_reply(actor, False, "Target not found", per_session)
+            return False
+        target = found
     if not math.isfinite(new_age) or new_age < 0.0 or new_age > 120.0:
         send_admin_reply(actor, False, "Age must be finite and in [0, 120]", per_session)
         return False
-    actor.age = new_age
-    actor.max_food = compute_food_capacity(new_age)
-    actor.food = min(actor.food, actor.max_food)
+    target.age = new_age
+    target.max_food = compute_food_capacity(new_age)
+    target.food = min(target.food, target.max_food)
     if new_age < SOUL_REVEAL_AGE:
-        actor.soul_awakened = False
-    if new_age < 3.0 and actor.held_player_id > 0:
-        carried = entities.get_by_entity_id(actor.held_player_id)
+        target.soul_awakened = False
+    if new_age < 3.0 and target.held_player_id > 0:
+        carried = entities.get_by_entity_id(target.held_player_id)
         if carried is not None:
-            rx, ry = find_unblocked_tile(
+            carried.x, carried.y = find_unblocked_tile(
                 grid,
                 world_bundle,
                 world_seed,
-                actor.x,
-                actor.y,
+                target.x,
+                target.y,
                 max_radius=2,
                 ensure_chunk_fn=ensure_chunk_fn,
             )
-            carried.x, carried.y = rx, ry
             carried.carried_by_entity_id = 0
-        actor.held_player_id = 0
+        target.held_player_id = 0
     warn = " (warning: age >= 60 triggers old_age death)" if new_age >= 60.0 else ""
+    prefix = (
+        "Age"
+        if target.entity_id == actor.entity_id
+        else f"Age of {target.character_name or target.identifier}"
+    )
     send_admin_reply(
-        actor, True, f"Age set to {actor.age} (max_food={actor.max_food}){warn}", per_session
+        actor, True, f"{prefix} set to {target.age} (max_food={target.max_food}){warn}", per_session
     )
     return True
 
@@ -431,8 +430,7 @@ def handle_moderation_command(
         if existing_rec.role == RoleLevel.ADMIN:
             send_admin_reply(actor, False, "Cannot ban another admin", per_session)
             return False, kicked_sids
-        rec = account_store.set_status(ban_key, "banned")
-        if rec is None:
+        if (rec := account_store.set_status(ban_key, "banned")) is None:
             send_admin_reply(actor, False, f"Account not found: {target_query}", per_session)
             return False, kicked_sids
         dirty = False
@@ -487,8 +485,7 @@ def handle_moderation_command(
         msg = f"Account is not banned (status={existing_rec.status})"
         send_admin_reply(actor, False, msg, per_session)
         return False, kicked_sids
-    rec = account_store.set_status(existing_rec.email, "active")
-    ok = rec is not None
+    ok = account_store.set_status(existing_rec.email, "active") is not None
     msg = f"Unbanned {target_query}" if ok else f"Account not found: {target_query}"
     send_admin_reply(actor, ok, msg, per_session)
     return False, kicked_sids

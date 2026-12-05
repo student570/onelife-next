@@ -202,16 +202,17 @@ def test_r4_fix1_dismount_generic_drop_transition_and_move() -> None:
 
 
 def test_r4_fix2_mount_blocks_permanent_but_use_boards() -> None:
-    """Fix 2: can_mount_object & handle_mount block permanent=True; bare-hand use still boards."""
+    """Fix 2 (R6 P0-2): permanent rideables can mount; allow_permanent=False blocks."""
     parked = _obj(4654, "Delivery Truck", permanent=True, rideable=True, speed_mult=1.0)
     driving = _obj(4655, "Delivery Truck driving", permanent=True, rideable=True, speed_mult=4.0)
-    chassis = _obj(4600, "Truck Chassis", permanent=True, rideable=True, speed_mult=1.0)
+    static_prop = _obj(4600, "Fence", permanent=True, rideable=False, speed_mult=1.0)
     plane = _obj(
         2698, "Airplane# +fly", permanent=False, rideable=True, speed_mult=3.0, can_fly=True
     )
 
-    assert not can_mount_object(parked)
-    assert not can_mount_object(chassis)
+    assert can_mount_object(parked)
+    assert not can_mount_object(parked, allow_permanent=False)
+    assert not can_mount_object(static_prop)
     assert can_mount_object(plane)
 
     objs = {4654: parked, 4655: driving}
@@ -219,7 +220,8 @@ def test_r4_fix2_mount_blocks_permanent_but_use_boards() -> None:
     p = PlayerSnapshot(1, 0, 0, 1, 0)
     tiles = {(1, 0): TileSnapshot(object_id=4654)}
 
-    assert not _step(_act("mount", 1, 0), p, tiles, objs, bundle=b, t_idx=ti).mount_changes
+    d_mount = _step(_act("mount", 1, 0), p, tiles, objs, bundle=b, t_idx=ti)
+    assert d_mount.mount_changes[0].new_mounted_object_id == 4654
     d_use = _step(_act("use", 1, 0, seq=2), p, tiles, objs, bundle=b, t_idx=ti)
     assert d_use.mount_changes[0].new_mounted_object_id == 4655 and not d_use.held_changes
 

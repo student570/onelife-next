@@ -15,6 +15,7 @@ func _process(_delta: float) -> bool:
 
 
 func _run_smoke() -> bool:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		push_error("Failed to load res://scenes/main.tscn")

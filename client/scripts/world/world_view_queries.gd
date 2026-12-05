@@ -102,6 +102,16 @@ static func _format_tile_object_summary(wv: WorldView, td: Dictionary) -> String
 	return "%s (#%d)%s%s" % [oname, oid, uses_sfx, cont_sfx]
 
 
+static func get_hover_object_id_for_tile(wv: WorldView, tile: Vector2i) -> int:
+	if wv == null or not wv._tiles.has(tile):
+		return 0
+	var td: Dictionary = wv._to_dict(wv._tiles[tile])
+	var oid: int = HudStatsBinder.safe_int(td, "object_id", 0)
+	if oid > 0:
+		return oid
+	return HudStatsBinder.safe_int(td, "floor_id", 0)
+
+
 static func get_hover_summary_for_tile(wv: WorldView, tile: Vector2i) -> String:
 	var best_eid: int = 0
 	var best_ed: Dictionary = {}
@@ -118,6 +128,7 @@ static func get_hover_summary_for_tile(wv: WorldView, tile: Vector2i) -> String:
 			best_prio = prio
 			best_eid = eid
 			best_ed = ed
+	var base: String = ""
 	if best_eid > 0:
 		var ename: String = HudStatsBinder.safe_str(best_ed, "name", "")
 		var eage: int = roundi(HudStatsBinder.safe_float(best_ed, "age", 0.0))
@@ -126,18 +137,24 @@ static func get_hover_summary_for_tile(wv: WorldView, tile: Vector2i) -> String:
 		if best_eid == wv.local_entity_id and wv._tiles.has(tile):
 			var under_txt: String = _format_tile_object_summary(wv, wv._to_dict(wv._tiles[tile]))
 			if under_txt != "":
-				return "%s | 脚下: %s @(%d,%d)" % [ent_txt, under_txt, tile.x, tile.y]
-		return "%s @(%d,%d)" % [ent_txt, tile.x, tile.y]
-	if wv._tiles.has(tile):
+				base = "%s | 脚下: %s @(%d,%d)" % [ent_txt, under_txt, tile.x, tile.y]
+		if base == "":
+			base = "%s @(%d,%d)" % [ent_txt, tile.x, tile.y]
+	elif wv._tiles.has(tile):
 		var td: Dictionary = wv._to_dict(wv._tiles[tile])
 		var obj_txt: String = _format_tile_object_summary(wv, td)
 		if obj_txt != "":
-			return "%s @(%d,%d)" % [obj_txt, tile.x, tile.y]
-		var floor_id: int = HudStatsBinder.safe_int(td, "floor_id", 0)
-		if floor_id > 0 and wv.asset_loader != null:
-			var fname: String = wv.asset_loader.get_object_display_name(floor_id)
-			return "%s (地板 #%d) @(%d,%d)" % [fname, floor_id, tile.x, tile.y]
-	return ""
+			base = "%s @(%d,%d)" % [obj_txt, tile.x, tile.y]
+		else:
+			var floor_id: int = HudStatsBinder.safe_int(td, "floor_id", 0)
+			if floor_id > 0 and wv.asset_loader != null:
+				var fname: String = wv.asset_loader.get_object_display_name(floor_id)
+				base = "%s (地板 #%d) @(%d,%d)" % [fname, floor_id, tile.x, tile.y]
+	if base != "":
+		var hint: String = WorldHoverHintHelper.format_action_hint(wv, tile)
+		if hint != "":
+			return "%s · %s" % [base, hint]
+	return base
 
 
 static func _obj_blocks_walking(odef: Dictionary) -> bool:

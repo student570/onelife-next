@@ -83,6 +83,21 @@ func _test_1_assets_root_resolution_and_external_load() -> void:
 	)
 	_assert(r_env == ext_dir, "Fix 1: ONELIFE_ASSETS_DIR beats res/dev fallback, got " + r_env)
 
+	var r_none_lower: String = MainBootstrap.resolve_assets_root_from(
+		PackedStringArray(), "none", res_dir, dev_dir, true
+	)
+	_assert(r_none_lower == "", "Fix 1: ONELIFE_ASSETS_DIR=none must return empty string, got " + r_none_lower)
+
+	var r_none_upper: String = MainBootstrap.resolve_assets_root_from(
+		PackedStringArray(), "NONE", res_dir, dev_dir, true
+	)
+	_assert(r_none_upper == "", "Fix 1: ONELIFE_ASSETS_DIR=NONE must return empty string, got " + r_none_upper)
+
+	var r_no_auto: String = MainBootstrap.resolve_assets_root_from(
+		PackedStringArray(["--no-auto-assets"]), "", res_dir, dev_dir, true
+	)
+	_assert(r_no_auto == "", "Fix 1: --no-auto-assets must return empty string, got " + r_no_auto)
+
 	var r_dev: String = MainBootstrap.resolve_assets_root_from(
 		PackedStringArray(), "", res_dir, dev_dir, true
 	)
@@ -123,36 +138,38 @@ func _test_2_gitignore_ignores_client_assets() -> void:
 
 
 func _test_3_missing_catalog_guard_and_prompt() -> void:
+	var prev_assets_env: String = OS.get_environment("ONELIFE_ASSETS_DIR")
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var main: OneLifeMain = OneLifeMain.new()
 	root.add_child(main)
 
-	# In headless test env without mounted client_catalog.msgpack
-	if not main.asset_loader.loaded:
-		_assert(MainBootstrap.is_local_catalog_missing(main), "Fix 3: missing catalog state flagged")
-		_assert(
-			main.hud.login_screen.asset_badge_lbl.text.contains("缺失"),
-			"Fix 3: login asset badge must indicate missing catalog"
-		)
-		_assert(
-			main.hud.login_screen.status_lbl.text.contains("client_catalog.msgpack"),
-			"Fix 3: login status must prompt missing client_catalog.msgpack"
-		)
+	# With ONELIFE_ASSETS_DIR=none, dist/assets fallback is skipped and guard assertions always run
+	_assert(not main.asset_loader.loaded, "Fix 3: ONELIFE_ASSETS_DIR=none must keep catalog unloaded")
+	_assert(MainBootstrap.is_local_catalog_missing(main), "Fix 3: missing catalog state flagged")
+	_assert(
+		main.hud.login_screen.asset_badge_lbl.text.contains("缺失"),
+		"Fix 3: login asset badge must indicate missing catalog"
+	)
+	_assert(
+		main.hud.login_screen.status_lbl.text.contains("client_catalog.msgpack"),
+		"Fix 3: login status must prompt missing client_catalog.msgpack"
+	)
 
-		MainNetHandlers.on_login_requested(main, "ws://127.0.0.1:1", "tester", "")
-		_assert(
-			main.ws_client.get_state() == WSClient.State.DISCONNECTED,
-			"Fix 3: login must not silently connect with fallback 441 when catalog missing"
-		)
-		_assert(
-			main.hud.login_screen.status_lbl.text.contains("未找到本地资产包"),
-			"Fix 3: login attempt with missing catalog shows explicit error"
-		)
+	MainNetHandlers.on_login_requested(main, "ws://127.0.0.1:1", "tester", "")
+	_assert(
+		main.ws_client.get_state() == WSClient.State.DISCONNECTED,
+		"Fix 3: login must not silently connect with fallback 441 when catalog missing"
+	)
+	_assert(
+		main.hud.login_screen.status_lbl.text.contains("未找到本地资产包"),
+		"Fix 3: login attempt with missing catalog shows explicit error"
+	)
 
-		MainNetHandlers.on_auth_received(main, {"ok": false, "error_code": "version_mismatch", "message": "expected data=437"})
-		_assert(
-			not main.hud.update_modal.is_modal_open(),
-			"Fix 3: version_mismatch with missing catalog must not open misleading outdated-client modal"
-		)
+	MainNetHandlers.on_auth_received(main, {"ok": false, "error_code": "version_mismatch", "message": "expected data=437"})
+	_assert(
+		not main.hud.update_modal.is_modal_open(),
+		"Fix 3: version_mismatch with missing catalog must not open misleading outdated-client modal"
+	)
 
 	# Once catalog IS loaded with data_version=437, login proceeds with 437
 	main.asset_loader.loaded = true
@@ -165,6 +182,7 @@ func _test_3_missing_catalog_guard_and_prompt() -> void:
 	)
 	main.ws_client.disconnect_from_server("test_cleanup")
 	main.free()
+	OS.set_environment("ONELIFE_ASSETS_DIR", prev_assets_env)
 
 
 func _test_4_updates_isolation_and_anti_downgrade() -> void:

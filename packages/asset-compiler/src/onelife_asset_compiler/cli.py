@@ -30,6 +30,7 @@ from onelife_asset_compiler.parsers.objects_parser import (
 )
 from onelife_asset_compiler.parsers.sprites_parser import load_all_sprites
 from onelife_asset_compiler.parsers.transitions_parser import load_all_transitions
+from onelife_asset_compiler.parsers.tutorial_maps_parser import load_tutorial_maps
 from onelife_asset_compiler.validators.integrity_validator import (
     load_quirks_allowlist,
     validate_assets,
@@ -259,6 +260,7 @@ def compile_assets(
 
     try:
         sound_ids_present = inventory_sound_ids(data_dir)
+        tutorial_maps = load_tutorial_maps(data_dir)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"[PARSE ERROR] {exc}", file=sys.stderr)
         return 1
@@ -374,6 +376,7 @@ def compile_assets(
             quirks_applied=len(report.quirks_applied),
             content_settings=content_settings,
             music=music_assets,
+            tutorial_maps=tutorial_maps,
         )
 
         stats_payload: dict[str, Any] = dict(report.stats)

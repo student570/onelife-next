@@ -245,6 +245,20 @@ def handle_say_or_self_name(
             return False
         child.character_name = format_child_name_with_surname(given_name, speaker.character_name)
         dirty = True
+        mom_ack = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text=f"已为子女命名为: {child.character_name}",
+            is_system=True,
+        )
+        child_ack = ChatEvent(
+            speaker_entity_id=0,
+            speaker_name="SYSTEM",
+            text=f"母亲为你取名为: {child.character_name}",
+            is_system=True,
+        )
+        _enqueue_pkt(per_session, speaker.session_id, msgspec.msgpack.encode(mom_ack))
+        _enqueue_pkt(per_session, child.session_id, msgspec.msgpack.encode(child_ack))
 
     spoken = cleaned[: max_speech_length_for_age(speaker.age)]
     evt = ChatEvent(
@@ -263,6 +277,20 @@ def handle_say_or_self_name(
         ):
             _enqueue_pkt(per_session, listener.session_id, raw)
     return dirty
+
+
+def build_birth_welcome_text(ent: PlayerEntity) -> str:
+    """Build a concise role-specific welcome guide for a newly born player."""
+    if ent.is_eve:
+        return (
+            "欢迎来到 OneLife！你以夏娃身份降生，可输入 I AM <名字> 自命名，"
+            "放置家园标记可建立家园，输入 /help 查看全部指令"
+        )
+    mother_label = ent.mother_name.upper()[:32] if ent.mother_name else "母亲"
+    return (
+        f"你降生在 {mother_label} 身边！3 岁前需由母亲抱起哺乳维生，"
+        "幼年说话字数受年龄限制，输入 /help 查看全部指令"
+    )
 
 
 def encode_life_history(ent: PlayerEntity, cause: str, ts_ms: int) -> bytes:

@@ -23,6 +23,10 @@ class MockWS:
 		return true
 
 
+func _init() -> void:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
+
+
 func _process(_delta: float) -> bool:
 	if _done:
 		return true
@@ -54,6 +58,7 @@ func _make_mock_main() -> Dictionary:
 	m.add_child(ws)
 	m.ws_client = ws
 	m._force_input_ready = true
+	m._was_in_game = true
 	m.hud.set_welcome({"player_entity_id": 100, "role": "player", "lineage_eve_id": 1})
 	m.world_view.local_entity_id = 100
 	m.world_view._entities[100] = {
@@ -158,9 +163,10 @@ func _test_2_social_invite_single_active_overwrite_and_clear() -> void:
 	_assert(sp.get_invite_queue_size() == 0, "2c: clear_invite must clear _invite_queue without popping ghost invite")
 	_assert(sp._invite_from_id == 0, "2c: clear_invite must reset _invite_from_id")
 
-	# 2d. update_social with should_close_invite (e.g. status_message) also closes cleanly
+	# 2d. update_social with should_close_invite (e.g. awaiting ack + status_message) also closes cleanly
 	sp.show_invite({"from_entity_id": 12, "from_label": "Charlie", "bond_type": "bestie", "expires_in_sec": 20.0})
 	sp._invite_queue.append({"from_entity_id": 98, "from_label": "Ghost2", "bond_type": "lover", "expires_in_sec": 20.0})
+	sp._awaiting_invite_ack = true
 	sp.update_social({"status_message": "结缘成功", "bonds": []})
 	_assert(not sp.is_invite_banner_visible() and not sp._invite_active, "2d: should_close_invite must close banner")
 	_assert(sp.get_invite_queue_size() == 0, "2d: should_close_invite must wipe _invite_queue")

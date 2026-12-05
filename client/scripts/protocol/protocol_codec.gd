@@ -135,7 +135,8 @@ static func make_auth_login(
 	key: String,
 	data_version: int = GeneratedProtocol.DEFAULT_DATA_VERSION,
 	language: String = "Chinese",
-	client_tag: String = "godot4_thin"
+	client_tag: String = "godot4_thin",
+	tutorial_mode: int = 0
 ) -> MsgPack.EncodeResult:
 	if identifier.strip_edges().is_empty():
 		return MsgPack.EncodeResult.failure("auth_login_empty_credentials")
@@ -155,14 +156,17 @@ static func make_auth_login(
 		return MsgPack.EncodeResult.failure("auth_login_invalid_ctl")
 	if data_version < 0:
 		return MsgPack.EncodeResult.failure("auth_login_invalid_data_version")
-	return encode_client_packet(GeneratedProtocol.TAG_AUTH_LOGIN, {
+	var payload: Dictionary = {
 		"protocol_version": GeneratedProtocol.PROTOCOL_VERSION,
 		"identifier": identifier,
 		"key": key,
 		"client_tag": client_tag,
 		"language": language,
 		"data_version": data_version,
-	})
+	}
+	if tutorial_mode != 0:
+		payload["tutorial_mode"] = clampi(tutorial_mode, 0, 2)
+	return encode_client_packet(GeneratedProtocol.TAG_AUTH_LOGIN, payload)
 
 
 static func make_player_move(seq: int, target_x: int, target_y: int) -> MsgPack.EncodeResult:

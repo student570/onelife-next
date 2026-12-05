@@ -1,6 +1,19 @@
 class_name EquipmentBarRenderer
 extends RefCounted
-## Slot rendering helpers (clothing, mount badge, held container sub-slots) for EquipmentBar.
+## Slot rendering helpers (held tooltip, clothing, mount badge, held container sub-slots) for EquipmentBar.
+
+
+static func format_held_tooltip(bar: EquipmentBar, oid: int, item_name: String) -> String:
+	var tip: String = "手持: %s (#%d)" % [item_name, oid]
+	if bar != null and bar.asset_loader != null and oid > 0:
+		var odef: Dictionary = bar.asset_loader.resolve_object(oid)
+		var food_val: int = HudStatsBinder.safe_int(odef, "food_value", 0)
+		var num_slots: int = HudStatsBinder.safe_int(odef, "num_slots", 0)
+		if food_val > 0:
+			tip += " | 饱食 +%d ([F]食用)" % food_val
+		if num_slots > 0:
+			tip += " | 容量 %d" % num_slots
+	return tip + " [点击查配方]"
 
 
 static func _extract_sub_ids(raw_sub_lists: Variant, idx: int) -> Array[int]:

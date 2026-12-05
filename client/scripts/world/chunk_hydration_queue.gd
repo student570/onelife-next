@@ -54,6 +54,7 @@ func enqueue(
 		"floor_id": floor_id,
 		"priority_near": effective_near,
 	}
+	_maybe_compact_tombstones()
 	return true
 
 
@@ -114,8 +115,7 @@ func remaining_capacity() -> int:
 
 func remove_coord(coord: Vector2i) -> void:
 	var _er: bool = _jobs.erase(coord)
-	if _jobs.is_empty():
-		_reset_job_orders()
+	_maybe_compact_tombstones()
 
 
 func pop_one() -> Dictionary:
@@ -204,8 +204,7 @@ func purge_chunk(chunk_key: Vector2i, chunk_size: int) -> void:
 			to_remove.append(coord)
 	for c: Vector2i in to_remove:
 		var _er: bool = _jobs.erase(c)
-	if _jobs.is_empty():
-		_reset_job_orders()
+	_maybe_compact_tombstones()
 
 
 func purge_chunks_set(unload_set: Dictionary, chunk_size: int) -> void:
@@ -228,9 +227,18 @@ func purge_chunks_set(unload_set: Dictionary, chunk_size: int) -> void:
 		_compact_live_orders()
 
 
-func _compact_live_orders() -> void:
+func _maybe_compact_tombstones() -> void:
+	if _jobs.is_empty():
+		_reset_job_orders()
+		return
+	var total_orders: int = _near_order.size() + _far_order.size()
+	if total_orders > maxi(COMPACT_THRESHOLD, _jobs.size() * 4):
+		_compact_live_orders(true)
+
+
+func _compact_live_orders(force: bool = false) -> void:
 	var threshold: int = maxi(COMPACT_THRESHOLD, _jobs.size() * 2)
-	if _near_order.size() - _near_head > threshold:
+	if force or _near_order.size() - _near_head > threshold:
 		var live_near: Array[Vector2i] = []
 		var seen_near: Dictionary = {}
 		for i: int in range(_near_head, _near_order.size()):
@@ -240,7 +248,7 @@ func _compact_live_orders() -> void:
 				live_near.append(c)
 		_near_order = live_near
 		_near_head = 0
-	if _far_order.size() - _far_head > threshold:
+	if force or _far_order.size() - _far_head > threshold:
 		var live_far: Array[Vector2i] = []
 		var seen_far: Dictionary = {}
 		for i: int in range(_far_head, _far_order.size()):

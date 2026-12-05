@@ -27,6 +27,7 @@ from onelife_schema.bundles import (
     ServerObjectDef,
     ServerWorldBundle,
     SplitAssetManifest,
+    TutorialTileSpec,
     pack_animation_track,
 )
 from onelife_schema.version import (
@@ -227,6 +228,7 @@ def write_compiled_bundle(
     quirks_applied: int,
     content_settings: dict[str, str] | None = None,
     music: dict[str, str] | None = None,
+    tutorial_maps: dict[str, tuple[TutorialTileSpec, ...]] | None = None,
 ) -> SplitAssetManifest:
     """Serialize 3 consumer-isolated MessagePack bundles, SQLite catalog, and manifest.json."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -252,6 +254,7 @@ def write_compiled_bundle(
     sorted_sounds = dict(sorted(sounds.items()))
     sorted_content_settings = dict(sorted((content_settings or {}).items()))
     sorted_music = dict(sorted((music or {}).items()))
+    sorted_tutorial_maps = dict(sorted((tutorial_maps or {}).items()))
     sorted_i18n = I18nBundle(
         english_ui=dict(sorted(i18n.english_ui.items())),
         chinese_ui=dict(sorted(i18n.chinese_ui.items())),
@@ -271,6 +274,7 @@ def write_compiled_bundle(
         transitions=sorted_transitions,
         ground_heat=sorted_ground_heat,
         content_settings=sorted_content_settings,
+        tutorial_maps=sorted_tutorial_maps,
     )
     assert_int64_recursive(server_bundle, "server_world")
     (out_dir / "server_world.msgpack").write_bytes(msgspec.msgpack.encode(server_bundle))
@@ -387,6 +391,7 @@ def write_compiled_bundle(
             "ground_textures": len(sorted_ground_textures),
             "sounds": len(sorted_sounds),
             "music": len(sorted_music),
+            "tutorial_maps": len(sorted_tutorial_maps),
         },
         quirks_applied=quirks_applied,
         artifacts=artifacts,

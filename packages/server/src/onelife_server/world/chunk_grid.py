@@ -1,14 +1,21 @@
-"""32x32 ChunkGrid spatial storage and immutable snapshot serialization (v4 + v1/v2/v3 compat)."""
+"""32x32 ChunkGrid spatial storage and immutable snapshot serialization (v5 + v1..v4 compat)."""
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Iterable
 
 import msgspec
 from onelife_schema import ChunkDeltaBatch, TileDelta
 
+from onelife_server.core.container_slot_meta import (
+    get_contained_metadata_ids,
+    purge_chunk_contained_metadata,
+    set_contained_metadata_ids,
+)
+
 CHUNK_SIZE: int = 32
-CHUNK_SNAPSHOT_VERSION: int = 4
+CHUNK_SNAPSHOT_VERSION: int = 5
 ChunkCoord = tuple[int, int]
 LocalCoord = tuple[int, int]
 
@@ -33,7 +40,7 @@ class TileState(msgspec.Struct, frozen=True):
 
 
 class ChunkSnapshot(msgspec.Struct, frozen=True):
-    """Immutable MessagePack v4 snapshot stored in SQLite WAL `chunks` table."""
+    """Immutable MessagePack v5 snapshot stored in SQLite WAL `chunks` table (v4-compatible)."""
 
     schema_version: int
     cx: int
@@ -47,6 +54,7 @@ class ChunkSnapshot(msgspec.Struct, frozen=True):
         ...,
     ] = ()
     tile_floor_decay_etas: tuple[tuple[int, int, int], ...] = ()
+    tile_contained_metadata: tuple[tuple[int, int, tuple[int, ...]], ...] = ()
 
 
 class _LegacyChunkSnapshotV3(msgspec.Struct, frozen=True):
@@ -73,6 +81,10 @@ class _LegacyChunkSnapshotV1(msgspec.Struct, frozen=True):
     tiles: tuple[tuple[int, int, int, tuple[int, ...], int], ...]
 
 
+class _SnapshotVersionHeader(msgspec.Struct, frozen=True):
+    schema_version: int
+
+
 def world_to_chunk(x: int, y: int) -> tuple[ChunkCoord, LocalCoord]:
     """Convert world coordinates to (chunk_coord, local_coord in 0..31)."""
     cx, lx = divmod(x, CHUNK_SIZE)
@@ -88,7 +100,7 @@ class ChunkGrid:
         self._dirty_coords: set[ChunkCoord] = set()
         self._biome_quads: dict[ChunkCoord, tuple[int, ...]] = {}
         self._biome_grids: dict[ChunkCoord, bytes] = {}
-        self._chunk_last_access_ms: dict[ChunkCoord, int] = {}
+        self._chunk_last_access_ms: OrderedDict[ChunkCoord, int] = OrderedDict()
 
     def has_chunk(self, coord: ChunkCoord) -> bool:
         return coord in self._chunks
@@ -96,6 +108,7 @@ class ChunkGrid:
     def touch_chunk(self, coord: ChunkCoord, now_ms: int) -> None:
         if coord in self._chunks:
             self._chunk_last_access_ms[coord] = now_ms
+            self._chunk_last_access_ms.move_to_end(coord)
 
     def loaded_chunk_coords(self) -> list[ChunkCoord]:
         return list(self._chunks.keys())
@@ -123,6 +136,7 @@ class ChunkGrid:
         self._biome_quads.pop(coord, None)
         self._biome_grids.pop(coord, None)
         self._chunk_last_access_ms.pop(coord, None)
+        purge_chunk_contained_metadata(coord[0], coord[1], CHUNK_SIZE)
         return raw
 
     def chunk_last_access_ms(self, coord: ChunkCoord) -> int:
@@ -206,8 +220,11 @@ class ChunkGrid:
             self._dirty_coords.add(chunk_coord)
 
     def encode_chunk(self, coord: ChunkCoord) -> bytes:
-        """Serialize one chunk to immutable MessagePack v4 bytes (including floor_id)."""
+        """Serialize one chunk to immutable MessagePack v5 bytes (including slot metadata)."""
         chunk = self._chunks.get(coord, {})
+        sorted_items = sorted(chunk.items())
+        base_x = coord[0] * CHUNK_SIZE
+        base_y = coord[1] * CHUNK_SIZE
         tiles = tuple(
             (
                 lx,
@@ -220,18 +237,28 @@ class ChunkGrid:
                 st.contained_decay_etas_ms,
                 st.floor_id,
             )
-            for (lx, ly), st in sorted(chunk.items())
+            for (lx, ly), st in sorted_items
         )
         tile_sub_contained = tuple(
             (lx, ly, st.contained_sub_ids, st.contained_sub_etas_ms)
-            for (lx, ly), st in sorted(chunk.items())
+            for (lx, ly), st in sorted_items
             if st.contained_sub_ids or st.contained_sub_etas_ms
         )
         tile_floor_decay_etas = tuple(
             (lx, ly, st.floor_decay_eta_ms)
-            for (lx, ly), st in sorted(chunk.items())
+            for (lx, ly), st in sorted_items
             if st.floor_id > 0 and st.floor_decay_eta_ms > 0
         )
+        slot_meta_rows: list[tuple[int, int, tuple[int, ...]]] = []
+        for (lx, ly), st in sorted_items:
+            if st.object_id > 0 and st.contained_ids:
+                metas = get_contained_metadata_ids(
+                    ("ground", base_x + lx, base_y + ly),
+                    st.object_id,
+                    st.contained_ids,
+                )
+                if any(m > 0 for m in metas):
+                    slot_meta_rows.append((lx, ly, metas))
         snap = ChunkSnapshot(
             schema_version=CHUNK_SNAPSHOT_VERSION,
             cx=coord[0],
@@ -239,6 +266,7 @@ class ChunkGrid:
             tiles=tiles,
             tile_sub_contained=tile_sub_contained,
             tile_floor_decay_etas=tile_floor_decay_etas,
+            tile_contained_metadata=tuple(slot_meta_rows),
         )
         return msgspec.msgpack.encode(snap)
 
@@ -247,13 +275,17 @@ class ChunkGrid:
         return 0 <= lx < CHUNK_SIZE and 0 <= ly < CHUNK_SIZE
 
     def restore_chunk_snapshot(self, coord: ChunkCoord, raw: bytes) -> None:
-        """Restore a persisted chunk snapshot during cold startup or lazy load (v4/v3/v2/v1)."""
+        """Restore a persisted chunk snapshot during cold startup or lazy load (v5/v4/v3/v2/v1)."""
         try:
-            snap = msgspec.msgpack.decode(raw, type=ChunkSnapshot)
-            if snap.schema_version != CHUNK_SNAPSHOT_VERSION:
-                raise ChunkCorruptError(
-                    f"ChunkSnapshot version mismatch at {coord}: {snap.schema_version}"
-                )
+            version = msgspec.msgpack.decode(raw, type=_SnapshotVersionHeader).schema_version
+        except (msgspec.ValidationError, msgspec.DecodeError) as exc:
+            raise ChunkCorruptError(f"Corrupt chunk snapshot at {coord}") from exc
+
+        if version in (CHUNK_SNAPSHOT_VERSION, 4):
+            try:
+                snap = msgspec.msgpack.decode(raw, type=ChunkSnapshot)
+            except (msgspec.ValidationError, msgspec.DecodeError) as exc:
+                raise ChunkCorruptError(f"Corrupt chunk snapshot at {coord}") from exc
             if (snap.cx, snap.cy) != coord:
                 raise ChunkCorruptError(
                     f"ChunkSnapshot coord mismatch: expected {coord}, got {(snap.cx, snap.cy)}"
@@ -286,18 +318,27 @@ class ChunkGrid:
                     floor_decay_eta_ms=floor_eta_map.get((lx, ly), 0) if floor_id > 0 else 0,
                 )
             self._chunks[coord] = chunk
+            purge_chunk_contained_metadata(coord[0], coord[1], CHUNK_SIZE)
+            base_x = coord[0] * CHUNK_SIZE
+            base_y = coord[1] * CHUNK_SIZE
+            for lx, ly, metas in snap.tile_contained_metadata:
+                if not self._valid_local(lx, ly):
+                    continue
+                st = chunk.get((lx, ly))
+                if st is not None and st.object_id > 0 and st.contained_ids:
+                    set_contained_metadata_ids(
+                        ("ground", base_x + lx, base_y + ly),
+                        st.object_id,
+                        st.contained_ids,
+                        metas,
+                    )
             return
-        except msgspec.ValidationError:
-            pass
-        except msgspec.DecodeError as exc:
-            raise ChunkCorruptError(f"Corrupt chunk msgpack at {coord}") from exc
 
-        try:
-            v3 = msgspec.msgpack.decode(raw, type=_LegacyChunkSnapshotV3)
-            if v3.schema_version != 3:
-                raise ChunkCorruptError(
-                    f"ChunkSnapshot version mismatch at {coord}: {v3.schema_version}"
-                )
+        if version == 3:
+            try:
+                v3 = msgspec.msgpack.decode(raw, type=_LegacyChunkSnapshotV3)
+            except (msgspec.ValidationError, msgspec.DecodeError) as exc:
+                raise ChunkCorruptError(f"Corrupt chunk snapshot at {coord}") from exc
             if (v3.cx, v3.cy) != coord:
                 raise ChunkCorruptError(
                     f"ChunkSnapshot coord mismatch: expected {coord}, got {(v3.cx, v3.cy)}"
@@ -315,18 +356,14 @@ class ChunkGrid:
                     contained_decay_etas_ms=c_etas,
                 )
             self._chunks[coord] = chunk_v3
+            purge_chunk_contained_metadata(coord[0], coord[1], CHUNK_SIZE)
             return
-        except msgspec.ValidationError:
-            pass
-        except msgspec.DecodeError as exc:
-            raise ChunkCorruptError(f"Corrupt chunk msgpack at {coord}") from exc
 
-        try:
-            v2 = msgspec.msgpack.decode(raw, type=_LegacyChunkSnapshotV2)
-            if v2.schema_version != 2:
-                raise ChunkCorruptError(
-                    f"ChunkSnapshot version mismatch at {coord}: {v2.schema_version}"
-                )
+        if version == 2:
+            try:
+                v2 = msgspec.msgpack.decode(raw, type=_LegacyChunkSnapshotV2)
+            except (msgspec.ValidationError, msgspec.DecodeError) as exc:
+                raise ChunkCorruptError(f"Corrupt chunk snapshot at {coord}") from exc
             if (v2.cx, v2.cy) != coord:
                 raise ChunkCorruptError(
                     f"ChunkSnapshot coord mismatch: expected {coord}, got {(v2.cx, v2.cy)}"
@@ -343,34 +380,32 @@ class ChunkGrid:
                     decay_time_stretch=stretch,
                 )
             self._chunks[coord] = chunk_v2
+            purge_chunk_contained_metadata(coord[0], coord[1], CHUNK_SIZE)
             return
-        except msgspec.ValidationError:
-            pass
-        except msgspec.DecodeError as exc:
-            raise ChunkCorruptError(f"Corrupt chunk msgpack at {coord}") from exc
 
-        try:
-            v1 = msgspec.msgpack.decode(raw, type=_LegacyChunkSnapshotV1)
-        except (msgspec.ValidationError, msgspec.DecodeError) as exc:
-            raise ChunkCorruptError(f"Corrupt chunk snapshot at {coord}") from exc
-        if v1.schema_version != 1:
-            raise ChunkCorruptError(
-                f"ChunkSnapshot version mismatch at {coord}: {v1.schema_version}"
-            )
-        if (v1.cx, v1.cy) != coord:
-            raise ChunkCorruptError(
-                f"ChunkSnapshot coord mismatch: expected {coord}, got {(v1.cx, v1.cy)}"
-            )
-        chunk_v1: dict[LocalCoord, TileState] = {}
-        for lx, ly, oid, contained, meta in v1.tiles:
-            if not self._valid_local(lx, ly):
-                continue
-            chunk_v1[(lx, ly)] = TileState(
-                object_id=oid,
-                contained_ids=contained,
-                metadata_id=meta,
-            )
-        self._chunks[coord] = chunk_v1
+        if version == 1:
+            try:
+                v1 = msgspec.msgpack.decode(raw, type=_LegacyChunkSnapshotV1)
+            except (msgspec.ValidationError, msgspec.DecodeError) as exc:
+                raise ChunkCorruptError(f"Corrupt chunk snapshot at {coord}") from exc
+            if (v1.cx, v1.cy) != coord:
+                raise ChunkCorruptError(
+                    f"ChunkSnapshot coord mismatch: expected {coord}, got {(v1.cx, v1.cy)}"
+                )
+            chunk_v1: dict[LocalCoord, TileState] = {}
+            for lx, ly, oid, contained, meta in v1.tiles:
+                if not self._valid_local(lx, ly):
+                    continue
+                chunk_v1[(lx, ly)] = TileState(
+                    object_id=oid,
+                    contained_ids=contained,
+                    metadata_id=meta,
+                )
+            self._chunks[coord] = chunk_v1
+            purge_chunk_contained_metadata(coord[0], coord[1], CHUNK_SIZE)
+            return
+
+        raise ChunkCorruptError(f"ChunkSnapshot version mismatch at {coord}: {version}")
 
     def peek_dirty_snapshots(self) -> list[tuple[ChunkCoord, bytes]]:
         """Serialize all dirty chunk coords without clearing dirty flags (for safe retry)."""

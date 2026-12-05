@@ -41,11 +41,17 @@ static func is_person_object(obj_def: Dictionary, tags: Dictionary) -> bool:
 	return int(obj_def.get("person", tags.get("person", 0))) > 0
 
 
-static func is_category_object_id(oid: int, loader: AssetBundleLoader) -> bool:
+static func is_category_object_id_from_data(
+	oid: int,
+	base_objects: Dictionary,
+	dummy_overrides: Dictionary,
+	i18n_objects_chinese: Dictionary,
+	resolved_cache: Dictionary,
+) -> bool:
 	if oid <= 0:
 		return false
-	if loader.base_objects.has(oid):
-		var bobj: Dictionary = AssetCatalogParser.to_dict(loader.base_objects[oid])
+	if base_objects.has(oid):
+		var bobj: Dictionary = AssetCatalogParser.to_dict(base_objects[oid])
 		var btags: Dictionary = AssetCatalogParser.to_dict(bobj.get("tags", {}))
 		var raw_en: String = str(bobj.get("base_name", ""))
 		if raw_en == "":
@@ -54,52 +60,85 @@ static func is_category_object_id(oid: int, loader: AssetBundleLoader) -> bool:
 			raw_en = str(bobj.get("name", ""))
 		if raw_en.begins_with("@"):
 			return true
-		return loader.get_object_display_name(oid).begins_with("@")
-	if loader.dummy_overrides.has(oid):
-		var ov: Dictionary = AssetCatalogParser.to_dict(loader.dummy_overrides[oid])
+		var disp_b: String = AssetCatalogParser.get_object_display_name(oid, i18n_objects_chinese, bobj)
+		return disp_b.begins_with("@")
+	if dummy_overrides.has(oid):
+		var ov: Dictionary = AssetCatalogParser.to_dict(dummy_overrides[oid])
 		var ov_en: String = str(ov.get("base_name", ""))
 		if ov_en == "":
 			ov_en = str(ov.get("name", ""))
 		if ov_en.begins_with("@"):
 			return true
-		var resolved_ov: Dictionary = loader.resolve_object(oid)
+		var resolved_ov: Dictionary = AssetCatalogParser.resolve_object(
+			oid, base_objects, dummy_overrides, resolved_cache
+		)
 		if str(resolved_ov.get("base_name", "")).begins_with("@"):
 			return true
-		return loader.get_object_display_name(oid).begins_with("@")
+		var disp_ov: String = AssetCatalogParser.get_object_display_name(oid, i18n_objects_chinese, resolved_ov)
+		return disp_ov.begins_with("@")
 	return false
 
 
-static func build_indices(
-	loader: AssetBundleLoader,
-	search_index: Array[Dictionary],
-	recipes_by_oid: Dictionary,
-) -> void:
-	search_index.clear()
-	recipes_by_oid.clear()
+static func is_category_object_id(oid: int, loader: AssetBundleLoader) -> bool:
+	return is_category_object_id_from_data(
+		oid, loader.base_objects, loader.dummy_overrides, loader.i18n_objects_chinese, loader._resolved_cache
+	)
+
+
+static func _normalize_cached(
+	oid: int,
+	base_objects: Dictionary,
+	dummy_overrides: Dictionary,
+	norm_cache: Dictionary,
+) -> int:
+	if oid <= 0:
+		return oid
+	if norm_cache.has(oid):
+		return int(norm_cache[oid])
+	var norm: int = normalize_recipe_object_id(oid, base_objects, dummy_overrides)
+	norm_cache[oid] = norm
+	return norm
+
+
+static func build_indices_from_data(
+	base_objects: Dictionary,
+	dummy_overrides: Dictionary,
+	transitions: Array,
+	i18n_objects_chinese: Dictionary,
+	resolved_cache: Dictionary,
+) -> Dictionary:
+	## Pure-data, thread-safe search + recipe index builder (safe to run on WorkerThreadPool).
+	var search_index: Array[Dictionary] = []
+	var recipes_by_oid: Dictionary = {}
 
 	var category_oids: Dictionary = {}
-	for cat_v: Variant in loader.base_objects.keys():
+	for cat_v: Variant in base_objects.keys():
 		if typeof(cat_v) != TYPE_INT:
 			continue
 		var cat_oid: int = int(cat_v)
-		if cat_oid > 0 and is_category_object_id(cat_oid, loader):
+		if cat_oid > 0 and is_category_object_id_from_data(
+			cat_oid, base_objects, dummy_overrides, i18n_objects_chinese, resolved_cache
+		):
 			category_oids[cat_oid] = true
-	for cat_v2: Variant in loader.dummy_overrides.keys():
+	for cat_v2: Variant in dummy_overrides.keys():
 		if typeof(cat_v2) != TYPE_INT:
 			continue
 		var cat_oid2: int = int(cat_v2)
-		if cat_oid2 > 0 and not category_oids.has(cat_oid2) and is_category_object_id(cat_oid2, loader):
+		if cat_oid2 > 0 and not category_oids.has(cat_oid2) and is_category_object_id_from_data(
+			cat_oid2, base_objects, dummy_overrides, i18n_objects_chinese, resolved_cache
+		):
 			category_oids[cat_oid2] = true
 
+	var norm_cache: Dictionary = {}
 	var seen_tuples: Dictionary = {}
-	for tr_v: Variant in loader.transitions:
+	for tr_v: Variant in transitions:
 		var tr: Array = AssetCatalogParser.to_arr(tr_v)
 		if tr.size() < 4:
 			continue
-		var a: int = loader.normalize_recipe_object_id(int(tr[0]))
-		var t: int = loader.normalize_recipe_object_id(int(tr[1]))
-		var na: int = loader.normalize_recipe_object_id(int(tr[2]))
-		var nt: int = loader.normalize_recipe_object_id(int(tr[3]))
+		var a: int = _normalize_cached(int(tr[0]), base_objects, dummy_overrides, norm_cache)
+		var t: int = _normalize_cached(int(tr[1]), base_objects, dummy_overrides, norm_cache)
+		var na: int = _normalize_cached(int(tr[2]), base_objects, dummy_overrides, norm_cache)
+		var nt: int = _normalize_cached(int(tr[3]), base_objects, dummy_overrides, norm_cache)
 		if a == na and t == nt:
 			continue
 		if a < 0 and t == nt and na == 0:
@@ -123,13 +162,13 @@ static func build_indices(
 			bucket.append(rec)
 
 	var seen_oids: Dictionary = {}
-	for oid_v: Variant in loader.base_objects.keys():
+	for oid_v: Variant in base_objects.keys():
 		if typeof(oid_v) != TYPE_INT:
 			continue
 		var oid: int = int(oid_v)
 		if oid <= 0:
 			continue
-		var bobj: Dictionary = AssetCatalogParser.to_dict(loader.base_objects[oid_v])
+		var bobj: Dictionary = AssetCatalogParser.to_dict(base_objects[oid_v])
 		var btags: Dictionary = AssetCatalogParser.to_dict(bobj.get("tags", {}))
 		if bool(bobj.get("is_use_dummy", false)) or bool(btags.get("is_use_dummy", false)):
 			continue
@@ -141,7 +180,7 @@ static func build_indices(
 			raw_en_str = str(btags.get("base_name", ""))
 		if raw_en_str == "":
 			raw_en_str = str(bobj.get("name", ""))
-		var disp_name: String = loader.get_object_display_name(oid)
+		var disp_name: String = AssetCatalogParser.get_object_display_name(oid, i18n_objects_chinese, bobj)
 		var is_hidden: bool = (
 			raw_en_str.begins_with("@")
 			or disp_name.begins_with("@")
@@ -155,25 +194,27 @@ static func build_indices(
 			"has_recipes": recipes_by_oid.has(oid),
 			"hidden_in_search": is_hidden,
 		})
-	for oid_v: Variant in loader.dummy_overrides.keys():
+	for oid_v: Variant in dummy_overrides.keys():
 		if typeof(oid_v) != TYPE_INT:
 			continue
 		var oid: int = int(oid_v)
 		if oid <= 0 or seen_oids.has(oid):
 			continue
-		var ov: Dictionary = AssetCatalogParser.to_dict(loader.dummy_overrides[oid])
+		var ov: Dictionary = AssetCatalogParser.to_dict(dummy_overrides[oid])
 		var dkind: String = str(ov.get("dummy_kind", ""))
 		if bool(ov.get("is_variable_hidden", false)) or bool(ov.get("is_use_dummy", false)) or dkind == "use" or dkind == "variable":
 			continue
 		seen_oids[oid] = true
-		var resolved_ov: Dictionary = loader.resolve_object(oid)
+		var resolved_ov: Dictionary = AssetCatalogParser.resolve_object(
+			oid, base_objects, dummy_overrides, resolved_cache
+		)
 		var ov_tags: Dictionary = AssetCatalogParser.to_dict(resolved_ov.get("tags", {}))
 		var ov_en_str: String = str(ov.get("base_name", ""))
 		if ov_en_str == "":
 			ov_en_str = str(resolved_ov.get("base_name", ""))
 		if ov_en_str == "":
 			ov_en_str = str(ov.get("name", ""))
-		var disp_ov: String = loader.get_object_display_name(oid)
+		var disp_ov: String = AssetCatalogParser.get_object_display_name(oid, i18n_objects_chinese, resolved_ov)
 		var is_hidden_ov: bool = (
 			ov_en_str.begins_with("@")
 			or disp_ov.begins_with("@")
@@ -187,6 +228,33 @@ static func build_indices(
 			"has_recipes": recipes_by_oid.has(oid),
 			"hidden_in_search": is_hidden_ov,
 		})
+	return {
+		"search_index": search_index,
+		"recipes_by_oid": recipes_by_oid,
+	}
+
+
+static func build_indices(
+	loader: AssetBundleLoader,
+	search_index: Array[Dictionary],
+	recipes_by_oid: Dictionary,
+) -> void:
+	search_index.clear()
+	recipes_by_oid.clear()
+	var built: Dictionary = build_indices_from_data(
+		loader.base_objects,
+		loader.dummy_overrides,
+		loader.transitions,
+		loader.i18n_objects_chinese,
+		loader._resolved_cache,
+	)
+	var built_search: Array = AssetCatalogParser.to_arr(built.get("search_index", []))
+	for entry_v: Variant in built_search:
+		if entry_v is Dictionary:
+			search_index.append(entry_v)
+	var built_recipes: Dictionary = AssetCatalogParser.to_dict(built.get("recipes_by_oid", {}))
+	for k: Variant in built_recipes.keys():
+		recipes_by_oid[k] = built_recipes[k]
 
 
 static func compare_search_candidates(a: Dictionary, b: Dictionary) -> bool:

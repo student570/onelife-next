@@ -107,6 +107,7 @@ class AuthLogin(msgspec.Struct, tag_field="t", tag="auth_login", frozen=True):
     client_tag: str = "godot4_thin"
     language: str = "Chinese"
     data_version: int = DEFAULT_DATA_VERSION
+    tutorial_mode: int = 0
 
 
 class PlayerMove(msgspec.Struct, tag_field="t", tag="player_move", frozen=True):
@@ -156,6 +157,7 @@ class AuthResult(msgspec.Struct, tag_field="t", tag="auth_result", frozen=True):
     soul_id: str | None = None
     error_code: str = ""
     message: str = ""
+    tutorial_done: bool = False
 
 
 class WelcomeSnapshot(msgspec.Struct, tag_field="t", tag="welcome", frozen=True):
@@ -171,6 +173,8 @@ class WelcomeSnapshot(msgspec.Struct, tag_field="t", tag="welcome", frozen=True)
     home_x: int = 0
     home_y: int = 0
     has_home: bool = False
+    is_tutorial: bool = False
+    tutorial_map: str = ""
 
 
 class ChunkDeltaBatch(msgspec.Struct, tag_field="t", tag="chunk_delta", frozen=True):
@@ -251,6 +255,14 @@ class DeathSummary(msgspec.Struct, tag_field="t", tag="death_summary", frozen=Tr
     soul_id: str | None = None
 
 
+class TutorialStateUpdate(msgspec.Struct, tag_field="t", tag="tutorial_state", frozen=True):
+    active: bool = True
+    map_name: str = ""
+    step_tag: str = ""
+    completed: bool = False
+    message: str = ""
+
+
 class Pong(msgspec.Struct, tag_field="t", tag="pong", frozen=True):
     client_ts_ms: int
     server_ts_ms: int
@@ -269,6 +281,7 @@ ServerMsg: TypeAlias = Annotated[
     | AdminResponse
     | VogStateUpdate
     | DeathSummary
+    | TutorialStateUpdate
     | Pong,
     msgspec.Meta(title="ServerMsg"),
 ]
@@ -316,6 +329,8 @@ def validate_client_msg_bounds(msg: ClientMsg) -> None:
             raise ValueError("AuthLogin.protocol_version must be positive")
         if msg.data_version < 0:
             raise ValueError("AuthLogin.data_version must be non-negative")
+        if msg.tutorial_mode < 0 or msg.tutorial_mode > 2:
+            raise ValueError("AuthLogin.tutorial_mode must be in 0..2")
         if not msg.identifier.strip():
             raise ValueError("AuthLogin identifier must be non-empty")
         if (

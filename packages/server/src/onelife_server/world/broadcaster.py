@@ -177,6 +177,48 @@ def _encode_entity_batches_bounded(
     return out
 
 
+def _pregenerate_fair_fresh_chunks(
+    *,
+    grid: ChunkGrid,
+    session_plans: list[tuple[int, PlayerEntity, set[ChunkCoord], int, list[ChunkCoord]]],
+    tick_number: int,
+    ensure_chunk_fn: Callable[[ChunkCoord], None],
+    fresh_gens_budget: int,
+) -> int:
+    """Allocate fresh chunk gens fairly: all players' center chunks first, then round-robin."""
+    n = len(session_plans)
+    start = tick_number % n if n > 0 else 0
+    order = [session_plans[(start + i) % n] for i in range(n)]
+    used = 0
+    # Phase 1: prioritize each player's standing center chunk (distance 0)
+    for _sid, ent, _desired, _budget, newly_entered in order:
+        if used >= fresh_gens_budget:
+            return used
+        player_cc = world_to_chunk(ent.x, ent.y)[0]
+        if player_cc in newly_entered and not grid.has_chunk(player_cc):
+            ensure_chunk_fn(player_cc)
+            used += 1
+    # Phase 2: round-robin remaining unloaded AOI chunks across players
+    cursors = [0] * n
+    while used < fresh_gens_budget:
+        progressed = False
+        for idx, (_sid, _ent, _desired, _budget, newly_entered) in enumerate(order):
+            if used >= fresh_gens_budget:
+                break
+            pos = cursors[idx]
+            while pos < len(newly_entered) and grid.has_chunk(newly_entered[pos]):
+                pos += 1
+            if pos < len(newly_entered):
+                ensure_chunk_fn(newly_entered[pos])
+                used += 1
+                pos += 1
+                progressed = True
+            cursors[idx] = pos
+        if not progressed:
+            break
+    return used
+
+
 def build_tick_broadcast(
     *,
     tick_number: int,
@@ -218,7 +260,6 @@ def build_tick_broadcast(
 
     # Cache full chunk snapshots across sessions entering the same chunk in this tick
     encoded_full_chunks: dict[ChunkCoord, list[bytes]] = {}
-    fresh_gens_used = 0
 
     def _get_delta(target: PlayerEntity) -> EntityDelta:
         oid = target.entity_id
@@ -228,11 +269,11 @@ def build_tick_broadcast(
             deltas_by_eid[oid] = d
         return d
 
+    session_plans: list[tuple[int, PlayerEntity, set[ChunkCoord], int, list[ChunkCoord]]] = []
     for sid in entities.session_ids():
         ent = entities.get_by_session(sid)
         if ent is None:
             continue
-        packets = per_session.setdefault(sid, [])
         desired_aoi = set(ChunkGrid.iter_aoi_coords(ent.x, ent.y))
         if ent.vog_enabled and ent.role == RoleLevel.ADMIN:
             desired_aoi.update(entities_by_chunk.keys())
@@ -245,36 +286,22 @@ def build_tick_broadcast(
             desired_aoi - ent.aoi_chunks,
             key=lambda c: ((c[0] - player_cc[0]) ** 2 + (c[1] - player_cc[1]) ** 2, c),
         )
-        to_send: list[ChunkCoord] = []
-        for coord in newly_entered:
-            if len(to_send) >= chunk_budget:
-                break
-            if ensure_chunk_fn is not None and not grid.has_chunk(coord):
-                if fresh_gens_used >= fresh_gens_budget:
-                    continue
-                ensure_chunk_fn(coord)
-                fresh_gens_used += 1
-            to_send.append(coord)
-        to_send_set = set(to_send)
-        ent.aoi_chunks = (ent.aoi_chunks & desired_aoi) | to_send_set
-        for coord in to_send:
-            cached_full = encoded_full_chunks.get(coord)
-            if cached_full is None:
-                batch = grid.build_chunk_delta_batch(coord)
-                cached_full = _encode_chunk_batches_bounded(
-                    batch.chunk_x,
-                    batch.chunk_y,
-                    batch.tiles,
-                    batch.biome_quads,
-                    batch.biome_grid,
-                )
-                encoded_full_chunks[coord] = cached_full
-            packets.extend(cached_full)
-        for coord, pkts in encoded_changed_chunks.items():
-            if coord in ent.aoi_chunks and coord not in to_send_set:
-                packets.extend(pkts)
+        session_plans.append((sid, ent, desired_aoi, chunk_budget, newly_entered))
 
-        # AOI-culled entity visibility in O(9 + local_ents) via chunk spatial index
+    if ensure_chunk_fn is not None and fresh_gens_budget > 0 and session_plans:
+        _pregenerate_fair_fresh_chunks(
+            grid=grid,
+            session_plans=session_plans,
+            tick_number=tick_number,
+            ensure_chunk_fn=ensure_chunk_fn,
+            fresh_gens_budget=fresh_gens_budget,
+        )
+
+    for sid, ent, desired_aoi, chunk_budget, newly_entered in session_plans:
+        packets = per_session.setdefault(sid, [])
+
+        # Send EntityDeltaBatch BEFORE ChunkDeltaBatch so teleport/respawn updates local
+        # position before new AOI chunk snapshots arrive on the client.
         visible_now: set[int] = set()
         visible_entities: list[PlayerEntity] = []
         candidates: list[PlayerEntity]
@@ -319,6 +346,32 @@ def build_tick_broadcast(
                     _get_delta(other) for other in visible_entities if other.entity_id in send_ids
                 ]
                 packets.extend(_encode_entity_batches_bounded(tick_number, send_deltas, left_ids))
+
+        to_send: list[ChunkCoord] = []
+        for coord in newly_entered:
+            if len(to_send) >= chunk_budget:
+                break
+            if ensure_chunk_fn is not None and not grid.has_chunk(coord):
+                continue
+            to_send.append(coord)
+        to_send_set = set(to_send)
+        ent.aoi_chunks = (ent.aoi_chunks & desired_aoi) | to_send_set
+        for coord in to_send:
+            cached_full = encoded_full_chunks.get(coord)
+            if cached_full is None:
+                batch = grid.build_chunk_delta_batch(coord)
+                cached_full = _encode_chunk_batches_bounded(
+                    batch.chunk_x,
+                    batch.chunk_y,
+                    batch.tiles,
+                    batch.biome_quads,
+                    batch.biome_grid,
+                )
+                encoded_full_chunks[coord] = cached_full
+            packets.extend(cached_full)
+        for coord, pkts in encoded_changed_chunks.items():
+            if coord in ent.aoi_chunks and coord not in to_send_set:
+                packets.extend(pkts)
 
         if not packets:
             per_session.pop(sid, None)

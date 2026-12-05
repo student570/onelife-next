@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,6 +22,8 @@ def _find_godot() -> str:
 
 def test_godot_phase4c_client_ux() -> None:
     godot = _find_godot()
+    env = os.environ.copy()
+    env["ONELIFE_ASSETS_DIR"] = "none"
     proc = subprocess.run(
         [
             godot,
@@ -32,6 +35,7 @@ def test_godot_phase4c_client_ux() -> None:
         ],
         capture_output=True,
         text=True,
+        env=env,
         timeout=30,
     )
     assert proc.returncode == 0, f"Godot Phase 4C UX test failed:\n{proc.stdout}\n{proc.stderr}"

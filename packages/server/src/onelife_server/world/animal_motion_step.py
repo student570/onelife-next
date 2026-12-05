@@ -10,7 +10,10 @@ from typing import TYPE_CHECKING
 import msgspec
 from onelife_schema import ServerObjectDef, ServerWorldBundle, TileDelta, TransitionRule
 
-from onelife_server.core.containers import transform_container_contents_with_subs
+from onelife_server.core.containers import (
+    move_contained_metadata_ids,
+    transform_container_contents_with_subs,
+)
 from onelife_server.core.movement import is_tile_blocked
 from onelife_server.core.step_kernel import AuditEventDelta
 from onelife_server.core.transition_engine import (
@@ -312,22 +315,15 @@ def execute_one_step(
     )
     timing_wheel.cancel_all_slots(orig_x, orig_y)
     if orig_new_oid > 0 and orig_new_eta > 0:
-        orig_rule = lookup_auto_decay(transition_index, orig_new_oid)
-        orig_eph = (
-            is_cyclic_natural_decay(
-                orig_new_oid, orig_rule, transition_index, world_objects=world_bundle.objects
+        orule = lookup_auto_decay(transition_index, orig_new_oid)
+        oeph = bool(
+            orule
+            and is_cyclic_natural_decay(
+                orig_new_oid, orule, transition_index, world_objects=world_bundle.objects
             )
-            if orig_rule is not None
-            else False
         )
         timing_wheel.schedule_tile(
-            orig_x,
-            orig_y,
-            orig_new_oid,
-            orig_new_eta,
-            slot_index=-1,
-            time_stretch=1.0,
-            ephemeral=orig_eph,
+            orig_x, orig_y, orig_new_oid, orig_new_eta, slot_index=-1, ephemeral=oeph
         )
     else:
         timing_wheel.cancel_tile(orig_x, orig_y, slot_index=-1)
@@ -382,9 +378,16 @@ def execute_one_step(
         )
         dest_sub_ids = raw_sub_ids if any(raw_sub_ids) else ()
         dest_sub_etas = raw_sub_etas if dest_sub_ids else ()
-    dest_meta = cur.metadata_id if cur.metadata_id > 0 else dest_existing.metadata_id
-    if dest_new_oid == 0:
-        dest_meta = 0
+    if cur.contained_ids:
+        move_contained_metadata_ids(
+            ("ground", orig_x, orig_y),
+            task.object_id,
+            ("ground", nx, ny),
+            dest_new_oid,
+            dest_contained_ids if dest_new_oid > 0 else (),
+            src_contained_ids=cur.contained_ids,
+        )
+    dest_meta = 0 if dest_new_oid == 0 else (cur.metadata_id or dest_existing.metadata_id)
     grid.set_tile(
         nx,
         ny,
@@ -428,11 +431,7 @@ def execute_one_step(
     if dest_new_floor != dest_existing.floor_id:
         if dest_new_floor > 0 and dest_new_floor_eta > 0:
             timing_wheel.schedule_tile(
-                nx,
-                ny,
-                dest_new_floor,
-                dest_new_floor_eta,
-                slot_index=FLOOR_DECAY_SLOT_INDEX,
+                nx, ny, dest_new_floor, dest_new_floor_eta, slot_index=FLOOR_DECAY_SLOT_INDEX
             )
         else:
             timing_wheel.cancel_tile(nx, ny, slot_index=FLOOR_DECAY_SLOT_INDEX)

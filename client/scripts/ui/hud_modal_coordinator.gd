@@ -3,6 +3,10 @@ extends RefCounted
 ## Modal stack, backdrop z-ordering, exclusive panel switching, and death/reconnect transitions for HudPanel.
 
 
+static func _is_tutorial_modal_open(hud: HudPanel) -> bool:
+	return hud.tutorial_banner != null and hud.tutorial_banner.is_completion_modal_open()
+
+
 static func update_modal_backdrop(hud: HudPanel) -> void:
 	if (
 		hud._reopen_login_after_settings
@@ -37,6 +41,7 @@ static func update_modal_backdrop(hud: HudPanel) -> void:
 			or (hud.social_panel != null and hud.social_panel.is_panel_visible())
 			or (hud.admin_panel != null and hud.admin_panel.visible)
 			or (hud.keybinds_modal != null and hud.keybinds_modal.visible)
+			or _is_tutorial_modal_open(hud)
 		):
 			top_z = HudPanel.Z_PANEL
 		hud._modal_backdrop.z_index = top_z - 1
@@ -47,6 +52,7 @@ static func update_modal_backdrop(hud: HudPanel) -> void:
 			and not (hud.social_panel != null and hud.social_panel.is_panel_visible())
 			and not (hud.admin_panel != null and hud.admin_panel.visible)
 			and not (hud.keybinds_modal != null and hud.keybinds_modal.visible)
+			and not _is_tutorial_modal_open(hud)
 			and not (hud.death_modal != null and hud.death_modal.is_modal_open())
 			and not (hud.reconnect_modal != null and hud.reconnect_modal.is_modal_open())
 			and not (hud.update_modal != null and hud.update_modal.is_modal_open())
@@ -64,6 +70,7 @@ static func sync_invite_banner_suppression(hud: HudPanel) -> void:
 		or (hud.recipe_panel != null and hud.recipe_panel.visible)
 		or (hud.admin_panel != null and hud.admin_panel.visible)
 		or (hud.keybinds_modal != null and hud.keybinds_modal.visible)
+		or _is_tutorial_modal_open(hud)
 		or (hud.death_modal != null and hud.death_modal.is_modal_open())
 		or (hud.reconnect_modal != null and hud.reconnect_modal.is_modal_open())
 		or (hud.update_modal != null and hud.update_modal.is_modal_open())
@@ -79,6 +86,7 @@ static func is_blocking_modal_open(hud: HudPanel) -> bool:
 		or (hud.social_panel != null and hud.social_panel.is_panel_visible())
 		or (hud.admin_panel != null and hud.admin_panel.visible)
 		or (hud.keybinds_modal != null and hud.keybinds_modal.visible)
+		or _is_tutorial_modal_open(hud)
 		or (hud.death_modal != null and hud.death_modal.is_modal_open())
 		or (hud.reconnect_modal != null and hud.reconnect_modal.is_modal_open())
 		or (hud.update_modal != null and hud.update_modal.is_modal_open())
@@ -96,6 +104,10 @@ static func close_active_secondary_modal(hud: HudPanel) -> bool:
 		return true
 	if hud.settings_page.visible:
 		hud.settings_page.close_panel()
+		return true
+	if _is_tutorial_modal_open(hud):
+		hud.tutorial_banner.close_completion_modal()
+		update_modal_backdrop(hud)
 		return true
 	if hud.recipe_panel.visible:
 		hud.recipe_panel.set_panel_visible(false)
@@ -165,6 +177,8 @@ static func on_settings_closed(hud: HudPanel) -> void:
 
 
 static func close_non_settings_panels(hud: HudPanel, except_kind: String) -> void:
+	if except_kind != "tutorial_complete" and _is_tutorial_modal_open(hud):
+		hud.tutorial_banner.close_completion_modal()
 	if except_kind != "recipe" and hud.recipe_panel.visible:
 		hud.recipe_panel.set_panel_visible(false)
 	if except_kind != "social" and hud.social_panel.is_panel_visible():
@@ -219,6 +233,7 @@ static func show_death_modal(hud: HudPanel, msg: Dictionary) -> void:
 	hud.set_hover_info("")
 	hud._hint_panel.visible = false
 	hud._vog_banner.visible = false
+	hud.set_tutorial_mode(false)
 	for btn: Button in [hud._chat_btn, hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
 		btn.visible = false
 	hud.death_modal.show_death(msg)

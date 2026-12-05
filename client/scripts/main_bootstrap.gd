@@ -32,17 +32,16 @@ static func extract_cmdline_assets_dir(cmdline_args: PackedStringArray) -> Strin
 	return ""
 
 
-static func resolve_assets_root_from(
-	cmdline_args: PackedStringArray,
-	env_assets_dir: String,
-	res_assets_dir: String,
-	dev_dist_assets_dir: String,
-	allow_dev_fallback: bool
-) -> String:
+static func resolve_assets_root_from(cmdline_args: PackedStringArray, env_assets_dir: String, res_assets_dir: String, dev_dist_assets_dir: String, allow_dev_fallback: bool) -> String:
+	for raw_arg: String in cmdline_args:
+		if raw_arg.strip_edges() == "--no-auto-assets":
+			return ""
 	var cli_dir: String = extract_cmdline_assets_dir(cmdline_args)
 	if cli_dir != "":
 		return cli_dir
 	var env_dir: String = _normalize_assets_dir(env_assets_dir)
+	if env_dir.to_lower() == "none":
+		return ""
 	if env_dir != "":
 		return env_dir
 	var norm_res: String = _normalize_assets_dir(res_assets_dir)
@@ -94,11 +93,11 @@ static func setup(main: OneLifeMain) -> void:
 	_ae = main.asset_loader.catalog_load_completed.connect(main._on_catalog_load_completed)
 	_ae = main.asset_loader.animations_load_completed.connect(main._on_animations_load_completed)
 
-	var cat_path: String = UpdateManager.resolve_asset_path("client_catalog.msgpack", resolved_root)
-	var anim_path: String = UpdateManager.resolve_asset_path("client_animations.msgpack", resolved_root)
+	var cat_path: String = "" if resolved_root == "" else UpdateManager.resolve_asset_path("client_catalog.msgpack", resolved_root)
+	var anim_path: String = "" if resolved_root == "" else UpdateManager.resolve_asset_path("client_animations.msgpack", resolved_root)
 	main.asset_loader.register_animations_hook(anim_path)
-	var has_cat: bool = FileAccess.file_exists(cat_path)
-	var has_anim: bool = FileAccess.file_exists(anim_path)
+	var has_cat: bool = cat_path != "" and FileAccess.file_exists(cat_path)
+	var has_anim: bool = anim_path != "" and FileAccess.file_exists(anim_path)
 	main.set_meta("_missing_local_catalog", not has_cat)
 	main.set_meta("_missing_catalog_path", cat_path)
 	if has_cat and has_anim:

@@ -2,6 +2,35 @@ class_name MainPathfinding
 extends RefCounted
 ## A* pathfinding, movement prediction, and step pacing helpers for OneLifeMain.
 
+const IN_FLIGHT_REJECT_GRACE_SEC: float = 0.12
+
+static func _clear_in_flight_meta(main: OneLifeMain) -> void:
+	main.set_meta("_in_flight_sent_msecs", [])
+	main.set_meta("_in_flight_same_pos_hits", 0)
+
+static func is_in_flight_reject_grace(main: OneLifeMain) -> bool:
+	if main._in_flight_steps.is_empty() or main._in_flight_wait_sec >= IN_FLIGHT_REJECT_GRACE_SEC:
+		return false
+	var raw_sent: Variant = main.get_meta("_in_flight_sent_msecs", [])
+	if not (raw_sent is Array):
+		return false
+	var sent_arr: Array = raw_sent
+	if sent_arr.is_empty():
+		return false
+	var elapsed_msec: int = Time.get_ticks_msec() - int(sent_arr[0])
+	return elapsed_msec >= 0 and elapsed_msec < int(IN_FLIGHT_REJECT_GRACE_SEC * 1000.0)
+
+static func should_trigger_reject_pushback(main: OneLifeMain, cur_ed: Dictionary, prev_ed: Dictionary) -> bool:
+	if not is_in_flight_reject_grace(main):
+		main.set_meta("_in_flight_same_pos_hits", 0)
+		return true
+	var cur_age: float = HudStatsBinder.safe_float(cur_ed, "age", 0.0)
+	var prev_age: float = HudStatsBinder.safe_float(prev_ed, "age", 0.0)
+	if not is_equal_approx(cur_age, prev_age):
+		return false
+	var hits: int = int(main.get_meta("_in_flight_same_pos_hits", 0)) + 1
+	main.set_meta("_in_flight_same_pos_hits", hits)
+	return hits >= 2
 
 static func heap_push(nodes: Array[Vector2i], scores: Array[int], node: Vector2i, score: int) -> void:
 	nodes.append(node)
@@ -19,7 +48,6 @@ static func heap_push(nodes: Array[Vector2i], scores: Array[int], node: Vector2i
 			idx = parent
 		else:
 			break
-
 
 static func heap_pop(nodes: Array[Vector2i], scores: Array[int]) -> Vector2i:
 	var top: Vector2i = nodes[0]
@@ -54,20 +82,24 @@ static func heap_pop(nodes: Array[Vector2i], scores: Array[int]) -> Vector2i:
 			break
 	return top
 
-
 static func dispatch_predicted_step(main: OneLifeMain, next_tile: Vector2i, dir_hint: Vector2i) -> void:
 	if dir_hint != Vector2i.ZERO:
 		main._last_move_dir = dir_hint
 	main._predicted_tile = next_tile
 	main._has_predicted_tile = true
+	var was_empty: bool = main._in_flight_steps.is_empty()
 	main._in_flight_steps.append(next_tile)
 	main._in_flight_wait_sec = 0.0
+	var raw_sent: Variant = main.get_meta("_in_flight_sent_msecs", [])
+	var sent_arr: Array = [] if (was_empty or not (raw_sent is Array)) else raw_sent
+	sent_arr.append(Time.get_ticks_msec())
+	main.set_meta("_in_flight_sent_msecs", sent_arr)
+	main.set_meta("_in_flight_same_pos_hits", 0)
 	if is_instance_valid(main.world_view):
 		main.world_view.set_local_visual_target(next_tile)
 	main._send_move_to_tile(next_tile)
 	var step_dist: float = 1.41421356 if (dir_hint.x != 0 and dir_hint.y != 0) else 1.0
 	main._move_cooldown_sec = effective_move_step_interval(main) * step_dist
-
 
 static func build_click_path(main: OneLifeMain, start: Vector2i, goal: Vector2i) -> void:
 	main._clear_click_path()
@@ -84,10 +116,7 @@ static func build_click_path(main: OneLifeMain, start: Vector2i, goal: Vector2i)
 	var g_score: Dictionary = {start: 0}
 	var f_score: Dictionary = {start: start_h}
 	var closed: Dictionary = {}
-	var dirs: Array[Vector2i] = [
-		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
-		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
-	]
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 	var expanded: int = 0
 	var found: bool = false
 	var best_node: Vector2i = start
@@ -151,7 +180,6 @@ static func build_click_path(main: OneLifeMain, start: Vector2i, goal: Vector2i)
 			break
 		main._click_path_queue.append(step_tile)
 
-
 static func effective_move_step_interval(main: OneLifeMain) -> float:
 	var speed_mult: float = 1.0
 	if is_instance_valid(main.world_view):
@@ -170,7 +198,6 @@ static func effective_move_step_interval(main: OneLifeMain) -> float:
 				speed_mult *= 1.5
 	return OneLifeMain.MOVE_STEP_INTERVAL_SEC / maxf(0.35, speed_mult)
 
-
 static func sync_prediction_from_authority(main: OneLifeMain, local_delta_unchanged_state: bool = false) -> void:
 	if not is_instance_valid(main.world_view):
 		return
@@ -180,6 +207,7 @@ static func sync_prediction_from_authority(main: OneLifeMain, local_delta_unchan
 		main._has_predicted_tile = true
 		main._in_flight_steps.clear()
 		main._in_flight_wait_sec = 0.0
+		_clear_in_flight_meta(main)
 		return
 	var match_idx: int = -1
 	for i: int in range(main._in_flight_steps.size()):
@@ -189,6 +217,10 @@ static func sync_prediction_from_authority(main: OneLifeMain, local_delta_unchan
 	if match_idx >= 0:
 		main._in_flight_steps = main._in_flight_steps.slice(match_idx + 1)
 		main._in_flight_wait_sec = 0.0
+		var raw_sent: Variant = main.get_meta("_in_flight_sent_msecs", [])
+		var sent_arr: Array = raw_sent if raw_sent is Array else []
+		main.set_meta("_in_flight_sent_msecs", sent_arr.slice(match_idx + 1) if sent_arr.size() > match_idx + 1 else [])
+		main.set_meta("_in_flight_same_pos_hits", 0)
 		if main._in_flight_steps.is_empty():
 			main._predicted_tile = auth_tile
 	elif main._in_flight_steps.is_empty():
@@ -203,9 +235,9 @@ static func sync_prediction_from_authority(main: OneLifeMain, local_delta_unchan
 			main._predicted_tile = auth_tile
 			main._in_flight_steps.clear()
 			main._in_flight_wait_sec = 0.0
+			_clear_in_flight_meta(main)
 			main._clear_click_path()
 			main.world_view.clear_local_visual_target()
-
 
 static func resolve_wasd_step(main: OneLifeMain, base_tile: Vector2i, held_dir: Vector2i) -> Vector2i:
 	if held_dir == Vector2i.ZERO or not is_instance_valid(main.world_view):
@@ -226,7 +258,6 @@ static func resolve_wasd_step(main: OneLifeMain, base_tile: Vector2i, held_dir: 
 	if not main.world_view.is_tile_walkable(target_tile):
 		return Vector2i.ZERO
 	return held_dir
-
 
 static func process_movement_pacing(main: OneLifeMain, delta: float) -> void:
 	if main._move_cooldown_sec > 0.0:
@@ -253,6 +284,7 @@ static func process_movement_pacing(main: OneLifeMain, delta: float) -> void:
 			main._has_predicted_tile = true
 			main._in_flight_steps.clear()
 			main._in_flight_wait_sec = 0.0
+			_clear_in_flight_meta(main)
 			main._clear_click_path()
 			main.world_view.clear_local_visual_target()
 			return
@@ -291,7 +323,6 @@ static func process_movement_pacing(main: OneLifeMain, delta: float) -> void:
 				return
 		dispatch_predicted_step(main, next_tile, next_tile - prev_ref)
 
-
 static func _is_tile_reachable(wv: WorldView, start: Vector2i, goal: Vector2i) -> bool:
 	if start == goal:
 		return true
@@ -301,10 +332,7 @@ static func _is_tile_reachable(wv: WorldView, start: Vector2i, goal: Vector2i) -
 	heap_push(heap_nodes, heap_f, start, start_h)
 	var g_score: Dictionary = {start: 0}
 	var closed: Dictionary = {}
-	var dirs: Array[Vector2i] = [
-		Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1),
-		Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1),
-	]
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 	var expanded: int = 0
 	var max_g: int = OneLifeMain.MAX_CLICK_PATH_STEPS * 10
 	while not heap_nodes.is_empty() and expanded < OneLifeMain.ASTAR_EXPANSION_BUDGET:
@@ -332,7 +360,6 @@ static func _is_tile_reachable(wv: WorldView, start: Vector2i, goal: Vector2i) -
 				var dy_h: int = absi(goal.y - nxt.y)
 				heap_push(heap_nodes, heap_f, nxt, tent_g + 10 * (dx_h + dy_h) - 6 * mini(dx_h, dy_h))
 	return false
-
 
 static func find_side_access_goal(main: OneLifeMain, start: Vector2i, target: Vector2i, tdef: Dictionary) -> Vector2i:
 	var tags: Dictionary = tdef.get("tags", {}) if tdef.get("tags", {}) is Dictionary else {}

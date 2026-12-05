@@ -23,6 +23,8 @@ signal cancel_login_requested
 signal quit_game_requested
 signal reconnect_requested
 signal death_rejoin_requested
+signal exit_tutorial_requested
+signal enter_main_world_requested
 
 var asset_loader: AssetBundleLoader = null
 var login_backdrop: LoginBackdrop = null
@@ -39,6 +41,7 @@ var update_modal: UpdateModal = null
 var admin_panel: AdminPanel = null
 var recipe_panel: RecipePanel = null
 var settings_page: SettingsPage = null
+var tutorial_banner: TutorialBanner = null
 
 var _hud_corners: Array[Control] = []
 var _login_box: Control = null
@@ -69,6 +72,7 @@ var _debug_lbl: Label = null
 var _hint_panel: PanelContainer = null
 var _hint_lbl: Label = null
 var _last_ate_lbl: Label = null
+var _tooltip_panel: PanelContainer = null
 var _tooltip_lbl: Label = null
 var _vog_banner: Label = null
 var _mute_btn: Button = null
@@ -106,6 +110,7 @@ var _is_cursed: bool = false
 var _is_dying: bool = false
 var _is_bleeding: bool = false
 var _is_fever: bool = false
+var _is_hungry: bool = false
 var _last_temperature: float = 0.5
 
 func _ready() -> void:
@@ -114,6 +119,10 @@ func _ready() -> void:
 	HudCorners.build_modular_panels(self, th)
 	if chat_panel != null:
 		var _ce_empty: int = chat_panel.empty_submitted.connect(func() -> void: set_chat_panel_visible(false))
+	tutorial_banner = TutorialBanner.new()
+	add_child(tutorial_banner)
+	var _ce_te: int = tutorial_banner.exit_tutorial_requested.connect(func() -> void: exit_tutorial_requested.emit())
+	var _ce_tm: int = tutorial_banner.enter_main_world_requested.connect(func() -> void: enter_main_world_requested.emit())
 	ClientSettings.ensure_loaded()
 	_sync_flags_from_settings()
 	refresh_debug_overlay(true)
@@ -129,27 +138,7 @@ func _on_viewport_size_changed() -> void:
 		adapt_layout_to_viewport(vp.get_visible_rect().size)
 
 func adapt_layout_to_viewport(vp_size: Vector2) -> void:
-	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
-		return
-	if equipment_bar != null:
-		equipment_bar.adapt_to_viewport(vp_size)
-	if compass_widget != null:
-		compass_widget.adapt_to_viewport(vp_size)
-	if social_panel != null:
-		social_panel.adapt_to_viewport(vp_size)
-	if chat_panel != null:
-		chat_panel.adapt_to_viewport(vp_size)
-	if recipe_panel != null:
-		recipe_panel.adapt_to_viewport(vp_size)
-	if settings_page != null:
-		settings_page.adapt_to_viewport(vp_size)
-	if _bc_v != null:
-		if vp_size.x < 1100.0:
-			_bc_v.offset_top = -208.0
-			_bc_v.offset_bottom = -174.0
-		else:
-			_bc_v.offset_top = -40.0
-			_bc_v.offset_bottom = -6.0
+	HudCorners.adapt_layout_to_viewport(self, vp_size)
 
 func set_game_ui_active(active: bool) -> void:
 	_game_ui_active = active
@@ -169,7 +158,6 @@ func _on_held_slot_clicked(oid: int) -> void:
 	if not recipe_panel.visible:
 		toggle_exclusive_panel("recipe")
 	recipe_panel.select_object(oid)
-
 func _on_death_rejoin_requested() -> void:
 	set_status("正在重新进入世界...")
 	set_net_status("connecting")
@@ -179,31 +167,26 @@ func set_login_busy(busy: bool) -> void:
 	login_screen.set_login_busy(busy)
 func set_login_feedback(msg: String, is_error: bool = false) -> void:
 	login_screen.set_login_feedback(msg, is_error)
-
 func _on_mute_pressed() -> void:
 	_muted = not _muted
 	_mute_btn.text = "取消静音" if _muted else "静音"
 	ClientSettings.set_value("soundEffectsOff", 1 if _muted else 0, true)
 	mute_toggled.emit(_muted)
-
 func _sync_mute_from_settings(is_muted: bool) -> void:
 	_muted = is_muted
 	_mute_btn.text = "取消静音" if _muted else "静音"
 	mute_toggled.emit(_muted)
-
 func _sync_flags_from_settings() -> void:
 	_muted = ClientSettings.get_int("soundEffectsOff", 0) == 1
 	_mute_btn.text = "取消静音" if _muted else "静音"
 	_show_fps = ClientSettings.get_int("showFps", 0) == 1
 	_show_ping = ClientSettings.get_int("showPing", 0) == 1
 	_show_net = ClientSettings.get_int("showNet", 0) == 1
-
 func _on_debug_flags_changed(show_fps: bool, show_ping: bool, show_net: bool) -> void:
 	_show_fps = show_fps
 	_show_ping = show_ping
 	_show_net = show_net
 	refresh_debug_overlay(true)
-
 func _update_modal_backdrop() -> void:
 	HudModalCoordinator.update_modal_backdrop(self)
 func is_blocking_modal_open() -> bool:
@@ -214,7 +197,6 @@ func get_summary_text() -> String:
 	return death_modal.get_summary_text() if death_modal != null else ""
 func close_active_secondary_modal() -> bool:
 	return HudModalCoordinator.close_active_secondary_modal(self)
-
 func _release_all_text_focus() -> void:
 	login_screen.release_inputs_focus()
 	var vp: Viewport = get_viewport()
@@ -222,7 +204,6 @@ func _release_all_text_focus() -> void:
 		vp.gui_release_focus()
 func is_update_modal_pending_reopen() -> bool:
 	return _reopen_update_after_settings
-
 func show_update_plan(plan: Dictionary) -> void:
 	_reopen_update_after_settings = false
 	_release_all_text_focus()
@@ -231,7 +212,6 @@ func show_update_plan(plan: Dictionary) -> void:
 	if update_modal != null:
 		update_modal.show_update_plan(plan)
 	_update_modal_backdrop()
-
 func show_outdated_fallback(reason: String) -> void:
 	_reopen_update_after_settings = false
 	_release_all_text_focus()
@@ -240,16 +220,12 @@ func show_outdated_fallback(reason: String) -> void:
 	if update_modal != null:
 		update_modal.show_outdated_fallback(reason)
 	_update_modal_backdrop()
-
 func open_settings_modal(from_update_modal: bool = false) -> void:
 	HudModalCoordinator.open_settings_modal(self, from_update_modal)
-
 func _on_settings_closed() -> void:
 	HudModalCoordinator.on_settings_closed(self)
-
 func _close_non_settings_panels(except_kind: String) -> void:
 	HudModalCoordinator.close_non_settings_panels(self, except_kind)
-
 func toggle_exclusive_panel(panel_kind: String) -> void:
 	HudModalCoordinator.toggle_exclusive_panel(self, panel_kind)
 func set_chat_panel_visible(open: bool) -> void:
@@ -267,7 +243,6 @@ func set_auth_soul_id(sid: Variant) -> void:
 	_soul_id = "" if (s == "" or s == "<null>") else s
 func set_welcome(msg: Dictionary) -> void:
 	HudStatsBinder.apply_welcome(self, msg)
-
 func set_logged_in(entity_id: int) -> void:
 	_local_entity_id = entity_id
 	set_login_busy(false)
@@ -277,7 +252,6 @@ func set_logged_in(entity_id: int) -> void:
 	login_screen.visible = false
 	set_game_ui_active(true)
 	set_status("在线 | 实体 #%d | WASD 移动 | E 拾取 | Q 放下 | H 帮助 | ESC 菜单" % entity_id)
-
 func set_soul_awaken(msg: Dictionary) -> void:
 	if _local_entity_id > 0 and HudStatsBinder.safe_int(msg, "entity_id", 0) != _local_entity_id:
 		return
@@ -285,35 +259,29 @@ func set_soul_awaken(msg: Dictionary) -> void:
 	HudStatsBinder.refresh_lineage(self)
 func set_local_entity_info(ed: Dictionary) -> void:
 	HudStatsBinder.apply_local_entity_info(self, ed)
-
 func toggle_fps() -> void:
 	_show_fps = not _show_fps
 	ClientSettings.set_value("showFps", 1 if _show_fps else 0, true)
 	refresh_debug_overlay(true)
-
 func toggle_ping() -> void:
 	_show_ping = not _show_ping
 	ClientSettings.set_value("showPing", 1 if _show_ping else 0, true)
 	refresh_debug_overlay(true)
-
 func toggle_net() -> void:
 	_show_net = not _show_net
 	ClientSettings.set_value("showNet", 1 if _show_net else 0, true)
 	refresh_debug_overlay(true)
-
 func set_ping_ms(ms: int) -> void:
 	_last_ping_ms = ms
 	_has_ping = true
 	if _show_ping or _show_net:
 		refresh_debug_overlay(true)
-
 func set_net_status(status_txt: String) -> void:
 	_net_status = status_txt if status_txt != "" else "WS-OK"
 	_net_dot.tooltip_text = "网络状态: " + _net_status
 	_net_dot.color = HudStatsBinder.net_dot_color(_net_status)
 	if _show_net:
 		refresh_debug_overlay(true)
-
 func tick_debug_overlay(delta: float) -> void:
 	if not _show_fps and not _show_ping and not _show_net:
 		return
@@ -321,12 +289,10 @@ func tick_debug_overlay(delta: float) -> void:
 	if _debug_accum >= DEBUG_REFRESH_INTERVAL:
 		_debug_accum = 0.0
 		refresh_debug_overlay(true)
-
 func refresh_debug_overlay(force: bool = false) -> void:
 	HudStatsBinder.refresh_debug(self, force)
-
 func cycle_hint(dir: int) -> void:
-	if not _game_ui_active or ClientSettings.get_int("hideGameUI", 0) == 1 or ClientSettings.get_int("tutorialEnabled", 1) == 0:
+	if not _game_ui_active or ClientSettings.get_int("hideGameUI", 0) == 1 or ClientSettings.get_int("tutorialEnabled", 1) == 0 or (tutorial_banner != null and tutorial_banner.is_tutorial_active()):
 		if _hint_panel != null:
 			_hint_panel.visible = false
 		return
@@ -335,22 +301,20 @@ func cycle_hint(dir: int) -> void:
 	else:
 		_hint_idx = posmod(_hint_idx + dir, HINTS.size())
 	_hint_lbl.text = HINTS[_hint_idx]
-
 func apply_settings_visibility() -> void:
 	HudStatsBinder.apply_visibility(self)
-
 func set_hover_info(txt: String) -> void:
 	_tooltip_lbl.text = txt
-	_tooltip_lbl.visible = _game_ui_active and txt != ""
-
+	var show_tip: bool = _game_ui_active and txt != ""
+	_tooltip_lbl.visible = show_tip
+	if _tooltip_panel != null:
+		_tooltip_panel.visible = show_tip
 func set_hover_summary(txt: String) -> void:
 	set_hover_info(txt)
-
 func set_player_tile(tile: Vector2i) -> void:
 	_player_tile = tile
 	compass_widget.set_player_tile(tile)
 	HudStatsBinder.refresh_lineage(self)
-
 func set_vog_state(msg: Dictionary) -> void:
 	var enabled: bool = bool(msg.get("enabled", false))
 	_vog_banner.visible = enabled
@@ -379,13 +343,16 @@ func show_reconnect_modal(reason: String = "", can_reconnect: bool = true) -> vo
 func show_login_panel(reason: String = "") -> void:
 	if death_modal.is_modal_open():
 		return
+	set_tutorial_mode(false)
 	reset_session_panels()
 	set_game_ui_active(false)
+	if login_screen != null:
+		login_screen.refresh_tutorial_button()
 	_login_box.visible = true
 	set_login_busy(false)
 	if reason != "":
 		set_status(reason)
-		set_login_feedback(reason, "失败" in reason or "错误" in reason or "拒绝" in reason or "断开" in reason)
+		set_login_feedback(reason, "失败" in reason or "错误" in reason or "拒绝" in reason or "断开" in reason or "稍后再试" in reason or "人数较多" in reason)
 	else:
 		set_login_feedback("", false)
 	_update_modal_backdrop()
@@ -393,3 +360,19 @@ func show_login_panel(reason: String = "") -> void:
 func set_status(txt: String) -> void:
 	if _status_label != null:
 		_status_label.text = txt
+func set_tutorial_mode(active: bool, map_name: String = "") -> void:
+	if active and _hint_panel != null:
+		_hint_panel.visible = false
+	if tutorial_banner != null:
+		tutorial_banner.set_tutorial_active(active, map_name)
+func apply_tutorial_state(msg: Dictionary) -> void:
+	if tutorial_banner != null:
+		if not bool(msg.get("active", true)):
+			tutorial_banner.set_tutorial_active(false)
+		else:
+			var map_name: String = str(msg.get("map_name", "")).strip_edges()
+			if map_name != "":
+				tutorial_banner._map_name = map_name
+			tutorial_banner.apply_tutorial_state(str(msg.get("step_tag", "")), bool(msg.get("completed", false)), str(msg.get("message", "")))
+			if ClientSettings.get_int("hideGameUI", 0) == 1:
+				tutorial_banner.visible = false

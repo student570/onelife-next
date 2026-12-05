@@ -28,6 +28,10 @@ class MockWS:
 		return true
 
 
+func _init() -> void:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
+
+
 func _process(_delta: float) -> bool:
 	if _done:
 		return true

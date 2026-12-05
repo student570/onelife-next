@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from collections import deque
 from collections.abc import Callable
 from pathlib import Path
@@ -23,10 +24,12 @@ from onelife_server.persistence.sqlite_schema import (
     FlushStats,
     PropertyClaimRow,
     WriterHealth,
+    commit_tutorial_completions,
     load_initial_world_state,
     open_readonly_connection,
     open_wal_connection,
     query_chunk_with_retry,
+    query_tutorial_completed_with_retry,
 )
 
 __all__ = [
@@ -40,15 +43,7 @@ __all__ = [
 
 
 class PersistenceWorker:
-    """Dedicated OS thread owning the sole writable SQLite WAL connection.
-
-    Dual-model persistence isolation:
-    1. Chunk state (Latest-State-Wins): `enqueue_chunk_snapshot()` stores immutable
-       serialized chunk bytes in a short-lock coalescing dict and wakes the writer.
-    2. Append-only events: `try_enqueue_event()` / `enqueue_accepted_event()` use a
-       bounded deque with ingress Admission Control (`can_accept_event()`); accepted
-       events are never silently dropped and are fully drained on shutdown.
-    """
+    """Dedicated OS thread owning the sole writable SQLite WAL connection."""
 
     def __init__(
         self,
@@ -75,6 +70,8 @@ class PersistenceWorker:
         self._dirty_curses: dict[tuple[str, str], bool] = {}
         self._dirty_world_meta: dict[str, str] = {}
         self._dirty_property_claims: dict[tuple[int, int], PropertyClaimRow | None] = {}
+        self._dirty_tutorials: dict[str, float] = {}
+        self._completed_tutorials: set[str] = set()
         self._initial_metadata: dict[int, str] = {}
         self._initial_curses: list[tuple[str, str]] = []
         self._initial_world_meta: dict[str, str] = {}
@@ -86,10 +83,8 @@ class PersistenceWorker:
         self._state_lock = threading.Lock()
         self._health: WriterHealth = WriterHealth.STARTING
 
-        self._wake_event = threading.Event()
-        self._ready_event = threading.Event()
-        self._stop_requested = False
-        self._started = False
+        self._wake_event, self._ready_event = threading.Event(), threading.Event()
+        self._stop_requested = self._started = False
         self._thread: threading.Thread | None = None
         self._startup_error: BaseException | None = None
         self._fatal_error: BaseException | None = None
@@ -99,10 +94,8 @@ class PersistenceWorker:
         self._ro_conn: sqlite3.Connection | None = None
 
         self._stats_lock = threading.Lock()
-        self._batches_committed = 0
-        self._chunks_written = 0
-        self._events_written = 0
-        self._checkpoint_runs = 0
+        self._batches_committed = self._chunks_written = 0
+        self._events_written = self._checkpoint_runs = 0
         self._clean_shutdown = False
 
     @property
@@ -141,11 +134,7 @@ class PersistenceWorker:
             self._clean_shutdown = False
         self._stop_requested = False
         self._ready_event.clear()
-        self._thread = threading.Thread(
-            target=self._worker_main,
-            name="onelife-sqlite-writer",
-            daemon=False,
-        )
+        self._thread = threading.Thread(target=self._worker_main, name="onelife-sqlite-writer")
         self._thread.start()
         if not self._ready_event.wait(timeout=_START_READY_TIMEOUT_SEC):
             with self._state_lock:
@@ -220,33 +209,60 @@ class PersistenceWorker:
     def enqueue_curse_change(self, target_key: str, giver_key: str, active: bool) -> None:
         self._enqueue_dirty(
             "enqueue_curse_change",
-            lambda: self._dirty_curses.__setitem__((target_key, giver_key), active),
+            lambda: self._dirty_curses.update({(target_key, giver_key): active}),
         )
 
     def load_property_claims(self) -> list[PropertyClaimRow]:
-        """Return persisted property claim rows loaded at startup."""
         return list(self._initial_property_claims)
 
     def enqueue_property_claim(self, row: PropertyClaimRow) -> None:
         self._enqueue_dirty(
             "enqueue_property_claim",
-            lambda: self._dirty_property_claims.__setitem__((row.x, row.y), row),
+            lambda: self._dirty_property_claims.update({(row.x, row.y): row}),
         )
 
     def enqueue_property_claim_delete(self, x: int, y: int) -> None:
         self._enqueue_dirty(
             "enqueue_property_claim_delete",
-            lambda: self._dirty_property_claims.__setitem__((x, y), None),
+            lambda: self._dirty_property_claims.update({(x, y): None}),
         )
 
     def enqueue_chunk_snapshot(self, coord: ChunkCoord, payload: bytes) -> None:
-        """Coalesce latest immutable chunk snapshot bytes without blocking the Tick loop."""
         self._enqueue_dirty(
             "enqueue_chunk_snapshot", lambda: self._dirty_chunks.__setitem__(coord, payload)
         )
 
+    def is_tutorial_completed(self, account_key: str) -> bool:
+        key = account_key.strip().lower()
+        if not key:
+            return False
+        with self._dirty_lock:
+            if key in self._completed_tutorials:
+                return True
+        if not self._db_path.exists():
+            return False
+        with self._ro_lock:
+            found = query_tutorial_completed_with_retry(
+                key, get_conn=self._get_ro_conn, reset_conn=self._reset_ro_conn_unlocked
+            )
+        if found:
+            with self._dirty_lock:
+                self._completed_tutorials.add(key)
+        return found
+
+    def enqueue_tutorial_completed(self, account_key: str) -> None:
+        key = account_key.strip().lower()
+        if not key:
+            return
+        now = time.time()
+
+        def _mark() -> None:
+            self._completed_tutorials.add(key)
+            self._dirty_tutorials[key] = now
+
+        self._enqueue_dirty("enqueue_tutorial_completed", _mark)
+
     def can_accept_event(self) -> bool:
-        """Ingress Admission Control predicate against writer health and high watermark."""
         if self.health != WriterHealth.HEALTHY:
             return False
         with self._append_lock:
@@ -293,6 +309,7 @@ class PersistenceWorker:
                 + len(self._dirty_curses)
                 + len(self._dirty_world_meta)
                 + len(self._dirty_property_claims)
+                + len(self._dirty_tutorials)
             )
         with self._append_lock:
             append_n = len(self._append_queue)
@@ -375,9 +392,17 @@ class PersistenceWorker:
             self._append_queue.clear()
         return chunks, events, metas, curses, wmeta, pclaims
 
-    def _clear_inflight_chunks(self) -> None:
+    def _flush_tutorials_and_clear(self, conn: sqlite3.Connection) -> None:
         with self._dirty_lock:
+            pending_tutorials = dict(self._dirty_tutorials)
             self._inflight_chunks = {}
+        if not pending_tutorials:
+            return
+        commit_tutorial_completions(conn, pending_tutorials)
+        with self._dirty_lock:
+            for key, ts in pending_tutorials.items():
+                if self._dirty_tutorials.get(key) == ts:
+                    self._dirty_tutorials.pop(key, None)
 
     def _commit_transaction(
         self,
@@ -389,8 +414,7 @@ class PersistenceWorker:
         wmeta: dict[str, str] | None = None,
         pclaims: dict[tuple[int, int], PropertyClaimRow | None] | None = None,
     ) -> bool:
-        """Commit one batch transaction. Returns True if periodic PASSIVE checkpoint is due."""
-        if not chunks and not events and not metas and not curses and not wmeta and not pclaims:
+        if not any((chunks, events, metas, curses, wmeta, pclaims)):
             return False
         commit_batch_transaction(conn, chunks, events, metas, curses, wmeta, pclaims, log=self._log)
         with self._stats_lock:
@@ -417,7 +441,7 @@ class PersistenceWorker:
         pclaims: dict[tuple[int, int], PropertyClaimRow | None] | None = None,
     ) -> None:
         should_ckpt = self._commit_transaction(conn, chunks, events, metas, curses, wmeta, pclaims)
-        self._clear_inflight_chunks()
+        self._flush_tutorials_and_clear(conn)
         if should_ckpt:
             run_periodic_passive_checkpoint(
                 conn, run_checkpoint_fn=self._run_checkpoint, log=self._log
@@ -434,6 +458,8 @@ class PersistenceWorker:
             self._initial_curses = init.curses
             self._initial_world_meta = init.world_meta
             self._initial_property_claims = init.property_claims
+            with self._dirty_lock:
+                self._completed_tutorials.update(init.completed_tutorials)
             with self._state_lock:
                 self._health = WriterHealth.HEALTHY
             initialized = True
@@ -446,7 +472,7 @@ class PersistenceWorker:
                 is_stopping_fn=self._is_stopping,
                 drain_pending_fn=self._drain_pending,
                 commit_batch_fn=self._commit_batch,
-                clear_inflight_fn=self._clear_inflight_chunks,
+                clear_inflight_fn=lambda: self._flush_tutorials_and_clear(conn),
                 run_checkpoint_fn=self._run_checkpoint,
                 log=self._log,
             )

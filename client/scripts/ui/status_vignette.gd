@@ -4,12 +4,15 @@ extends Control
 
 const TEMP_COLD_THRESHOLD: float = 0.25
 const TEMP_HOT_THRESHOLD: float = 0.75
+const TEMP_EXTREME_COLD: float = 0.12
+const TEMP_EXTREME_HOT: float = 0.88
 const PULSE_REDRAW_INTERVAL: float = 1.0 / 15.0
 
 var _temperature: float = 0.5
 var _is_dying: bool = false
 var _is_bleeding: bool = false
 var _is_fever: bool = false
+var _is_hungry: bool = false
 var _pulse_time: float = 0.0
 var _pulse_redraw_accum: float = 0.0
 var _last_state_key: String = ""
@@ -81,15 +84,25 @@ func _ready() -> void:
 	set_process(not _is_headless and visible and _is_pulsing_active())
 
 
+func _is_extreme_temp() -> bool:
+	return _temperature < TEMP_EXTREME_COLD or _temperature > TEMP_EXTREME_HOT
+
+
 func _is_pulsing_active() -> bool:
-	return _is_dying or _is_bleeding or _is_fever
+	return _is_dying or _is_bleeding or _is_fever or (_is_hungry and not _is_dying) or _is_extreme_temp()
 
 
-func _quantized_state_key(temp: float, is_dying: bool, is_bleeding: bool, is_fever: bool) -> String:
+func _quantized_state_key(temp: float, is_dying: bool, is_bleeding: bool, is_fever: bool, is_hungry: bool) -> String:
 	var temp_q: int = -1
 	if temp < TEMP_COLD_THRESHOLD or temp > TEMP_HOT_THRESHOLD:
 		temp_q = roundi(temp * 50.0)
-	return "%d:%d:%d:%d" % [temp_q, 1 if is_dying else 0, 1 if is_bleeding else 0, 1 if is_fever else 0]
+	return "%d:%d:%d:%d:%d" % [
+		temp_q,
+		1 if is_dying else 0,
+		1 if is_bleeding else 0,
+		1 if is_fever else 0,
+		1 if is_hungry else 0,
+	]
 
 
 func _request_redraw() -> void:
@@ -98,18 +111,25 @@ func _request_redraw() -> void:
 		queue_redraw()
 
 
-func update_state(temperature: float, is_dying: bool, is_bleeding: bool, is_fever: bool = false) -> void:
+func update_state(
+	temperature: float,
+	is_dying: bool,
+	is_bleeding: bool,
+	is_fever: bool = false,
+	is_hungry: bool = false,
+) -> void:
 	var clamped_t: float = clampf(temperature, 0.0, 1.0)
 	_temperature = clamped_t
 	_is_dying = is_dying
 	_is_bleeding = is_bleeding
 	_is_fever = is_fever
+	_is_hungry = is_hungry
 	var active: bool = is_crisis_active()
 	var pulsing: bool = _is_pulsing_active()
 	set_process(not _is_headless and visible and pulsing)
 	if not pulsing:
 		_pulse_redraw_accum = 0.0
-	var state_key: String = _quantized_state_key(clamped_t, is_dying, is_bleeding, is_fever)
+	var state_key: String = _quantized_state_key(clamped_t, is_dying, is_bleeding, is_fever, is_hungry)
 	if state_key == _last_state_key:
 		return
 	_last_state_key = state_key
@@ -119,7 +139,14 @@ func update_state(temperature: float, is_dying: bool, is_bleeding: bool, is_feve
 
 
 func is_crisis_active() -> bool:
-	return _is_dying or _is_bleeding or _is_fever or _temperature < TEMP_COLD_THRESHOLD or _temperature > TEMP_HOT_THRESHOLD
+	return (
+		_is_dying
+		or _is_bleeding
+		or _is_fever
+		or _is_hungry
+		or _temperature < TEMP_COLD_THRESHOLD
+		or _temperature > TEMP_HOT_THRESHOLD
+	)
 
 
 func get_crisis_kind() -> String:
@@ -133,6 +160,8 @@ func get_crisis_kind() -> String:
 		return "cold"
 	if _temperature > TEMP_HOT_THRESHOLD:
 		return "hot"
+	if _is_hungry:
+		return "hungry"
 	return "normal"
 
 
@@ -144,6 +173,8 @@ func get_active_crises() -> PackedStringArray:
 		active.append("bleeding")
 	if _is_fever:
 		active.append("fever")
+	if _is_hungry and not _is_dying:
+		active.append("hungry")
 	if _temperature < TEMP_COLD_THRESHOLD:
 		active.append("cold")
 	elif _temperature > TEMP_HOT_THRESHOLD:
@@ -157,6 +188,7 @@ func reset() -> void:
 	_is_dying = false
 	_is_bleeding = false
 	_is_fever = false
+	_is_hungry = false
 	_pulse_time = 0.0
 	_pulse_redraw_accum = 0.0
 	_last_state_key = ""
@@ -195,12 +227,19 @@ func _draw() -> void:
 		var fever_a: float = 0.28 * pulse
 		_draw_edge_glow(sz, Color(0.98, 0.76, 0.14, fever_a), 52.0)
 
+	if _is_hungry and not _is_dying:
+		var hungry_pulse: float = 0.65 + 0.35 * sin(_pulse_time * 2.4)
+		_draw_edge_glow(sz, Color(0.72, 0.42, 0.10, 0.22 * hungry_pulse), 44.0)
+
+	var extreme_pulse: float = 0.72 + 0.28 * sin(_pulse_time * 4.2)
 	if _temperature < TEMP_COLD_THRESHOLD:
 		var cold_strength: float = clampf((TEMP_COLD_THRESHOLD - _temperature) / TEMP_COLD_THRESHOLD, 0.15, 1.0)
-		_draw_edge_glow(sz, Color(0.42, 0.78, 1.0, 0.26 * cold_strength), 48.0)
+		var cold_mul: float = extreme_pulse if _temperature < TEMP_EXTREME_COLD else 1.0
+		_draw_edge_glow(sz, Color(0.42, 0.78, 1.0, 0.26 * cold_strength * cold_mul), 48.0)
 	elif _temperature > TEMP_HOT_THRESHOLD:
 		var hot_strength: float = clampf((_temperature - TEMP_HOT_THRESHOLD) / (1.0 - TEMP_HOT_THRESHOLD), 0.15, 1.0)
-		_draw_edge_glow(sz, Color(1.0, 0.42, 0.16, 0.26 * hot_strength), 48.0)
+		var hot_mul: float = extreme_pulse if _temperature > TEMP_EXTREME_HOT else 1.0
+		_draw_edge_glow(sz, Color(1.0, 0.42, 0.16, 0.26 * hot_strength * hot_mul), 48.0)
 
 
 func _draw_edge_glow(sz: Vector2, color: Color, thickness: float) -> void:

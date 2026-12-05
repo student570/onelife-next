@@ -39,7 +39,9 @@ static func build_ui(panel: RecipePanel) -> void:
 	panel._search_edit = LineEdit.new()
 	panel._search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel._search_edit.placeholder_text = "输入物品名称或 ID 搜索..."
+	panel._search_edit.clear_button_enabled = true
 	_ce = panel._search_edit.text_submitted.connect(func(_t: String) -> void: panel._refresh_search())
+	_ce = panel._search_edit.text_changed.connect(func(_t: String) -> void: panel._refresh_search())
 	srow.add_child(panel._search_edit)
 	var sbtn: Button = UiTheme.make_button("搜索")
 	_ce = sbtn.pressed.connect(func() -> void: panel._refresh_search())
@@ -130,6 +132,23 @@ static func build_ui(panel: RecipePanel) -> void:
 	panel._update_tab_styles()
 
 
+static func _make_list_item_button(panel: RecipePanel, oid: int) -> Button:
+	var lbl: String = "%s (#%d)" % [panel.asset_loader.get_object_display_name(oid), oid]
+	var btn: Button = UiTheme.make_button(lbl)
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.clip_text = true
+	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn.tooltip_text = lbl
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var tex: Texture2D = panel.asset_loader.get_object_icon(oid, 24)
+	if tex != null:
+		btn.icon = tex
+		btn.expand_icon = true
+		btn.add_theme_constant_override("icon_max_width", 24)
+	var _ce: int = btn.pressed.connect(func() -> void: panel._on_list_item_clicked(oid))
+	return btn
+
+
 static func refresh_search(panel: RecipePanel, preferred_oid: int = 0) -> void:
 	if panel._list_box == null or panel._recipe_log == null or panel._search_edit == null:
 		return
@@ -141,6 +160,15 @@ static func refresh_search(panel: RecipePanel, preferred_oid: int = 0) -> void:
 		panel._update_tab_labels()
 		panel._show_status_message("资产包未加载")
 		return
+	var query_txt: String = panel._search_edit.text.strip_edges()
+	if query_txt == "" and not panel._recent_oids.is_empty():
+		var recent_hdr: Label = UiTheme.make_section_header("最近查看")
+		panel._list_box.add_child(recent_hdr)
+		for roid: int in panel._recent_oids:
+			if roid > 0:
+				panel._list_box.add_child(_make_list_item_button(panel, roid))
+		var all_hdr: Label = UiTheme.make_section_header("全部物品")
+		panel._list_box.add_child(all_hdr)
 	var ids: Array[int] = panel.asset_loader.search_objects(panel._search_edit.text, RecipePanel.MAX_SEARCH_RESULTS + 1)
 	if ids.is_empty():
 		panel._selected_oid = 0
@@ -156,21 +184,7 @@ static func refresh_search(panel: RecipePanel, preferred_oid: int = 0) -> void:
 	var truncated: bool = ids.size() > RecipePanel.MAX_SEARCH_RESULTS
 	var count: int = mini(ids.size(), RecipePanel.MAX_SEARCH_RESULTS)
 	for i: int in range(count):
-		var oid: int = ids[i]
-		var lbl: String = "%s (#%d)" % [panel.asset_loader.get_object_display_name(oid), oid]
-		var btn: Button = UiTheme.make_button(lbl)
-		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.clip_text = true
-		btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		btn.tooltip_text = lbl
-		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var tex: Texture2D = panel.asset_loader.get_object_icon(oid, 24)
-		if tex != null:
-			btn.icon = tex
-			btn.expand_icon = true
-			btn.add_theme_constant_override("icon_max_width", 24)
-		var _ce: int = btn.pressed.connect(func() -> void: panel._on_list_item_clicked(oid))
-		panel._list_box.add_child(btn)
+		panel._list_box.add_child(_make_list_item_button(panel, ids[i]))
 	if truncated:
 		var cap_lbl: Label = UiTheme.make_label(
 			"仅显示前 %d 条结果，请细化搜索词" % RecipePanel.MAX_SEARCH_RESULTS,

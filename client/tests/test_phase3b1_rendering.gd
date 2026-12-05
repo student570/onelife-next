@@ -27,6 +27,11 @@ func _run_tests() -> bool:
 		elif args[i] == "--chunk-batch" and i + 1 < args.size():
 			chunk_batch_path = args[i + 1]
 
+	if cat_path == "":
+		printerr("Usage: godot --headless --path client --script res://tests/test_phase3b1_rendering.gd -- --catalog <path> --assets-root <dir> --chunk-batch <path>")
+		printerr("Hint: run via pytest wrapper: env -u PYTHONPATH uv run --no-sync pytest -v tests/golden/test_godot_phase3b1_rendering.py")
+		return false
+
 	var loader: AssetBundleLoader = AssetBundleLoader.new()
 	var res: Dictionary = loader.load_catalog(cat_path, assets_root)
 	if not bool(res.get("ok", false)):

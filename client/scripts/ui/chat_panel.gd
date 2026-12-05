@@ -5,6 +5,38 @@ extends PanelContainer
 const MAX_LOG_LINES: int = 200
 const MAX_HISTORY: int = 50
 const MAX_BLACKLIST: int = 200
+const MAX_CMD_HINTS: int = 4
+
+const SLASH_HINTS: Array = [
+	["/help", "查看指令帮助"],
+	["/home", "查看家园方位"],
+	["/kin", "查看家族成员"],
+	["/fam", "查看家族始祖"],
+	["/name", "角色自命名"],
+	["/bandage", "包扎止血"],
+	["/heal", "治疗玩家"],
+	["/write", "刻字或书写"],
+	["/read", "阅读铭文纸条"],
+	["/invite", "邀请社交结缘"],
+	["/accept", "接受结缘邀请"],
+	["/decline", "拒绝结缘邀请"],
+	["/rel", "查看社交羁绊"],
+	["/unrel", "解除社交关系"],
+	["/find", "定位羁绊好友"],
+	["/soul", "查看灵魂信息"],
+	["/prop", "管理个人领地"],
+	["/trust", "信任领地玩家"],
+	["/lead", "认指定玩家为领袖"],
+	["/unfol", "取消跟随"],
+	["/order", "广播领袖号令"],
+	["/curse", "诅咒附近玩家"],
+	["/forgive", "宽恕已诅咒玩家"],
+	["/fps", "开关帧率显示"],
+	["/ping", "开关延迟显示"],
+	["/net", "开关网络状态"],
+	["/hideui", "隐藏或显示界面"],
+	["/die", "主动结束此生"],
+]
 
 signal chat_submitted(text: String)
 signal empty_submitted
@@ -12,6 +44,7 @@ signal panel_toggled(is_open: bool)
 signal unread_count_changed(count: int)
 
 var _log: RichTextLabel = null
+var _cmd_hint_lbl: Label = null
 var _input: LineEdit = null
 var _hide_btn: Button = null
 var _messages: Array[Dictionary] = []
@@ -21,6 +54,7 @@ var _draft_text: String = ""
 var _no_chat: bool = false
 var _blacklist: Array[String] = []
 var _unread_count: int = 0
+var _matched_cmds: Array[String] = []
 
 func _init() -> void:
 	set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
@@ -57,6 +91,12 @@ func _init() -> void:
 	_log.add_theme_constant_override("line_separation", 2)
 	vbox.add_child(_log)
 
+	_cmd_hint_lbl = UiTheme.make_label("", UiTheme.COLOR_GOLD, 11)
+	_cmd_hint_lbl.clip_text = true
+	_cmd_hint_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_cmd_hint_lbl.visible = false
+	vbox.add_child(_cmd_hint_lbl)
+
 	var hbox: HBoxContainer = HBoxContainer.new()
 	vbox.add_child(hbox)
 
@@ -65,6 +105,7 @@ func _init() -> void:
 	_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_input.placeholder_text = "Enter 说话 | ↑↓ 历史 | /help 指令"
 	_ce = _input.text_submitted.connect(_on_text_submitted)
+	_ce = _input.text_changed.connect(_on_input_text_changed)
 	_ce = _input.gui_input.connect(_on_input_gui_input)
 	hbox.add_child(_input)
 
@@ -73,23 +114,95 @@ func _init() -> void:
 	_ce = send_btn.pressed.connect(func() -> void: _on_text_submitted(_input.text))
 	hbox.add_child(send_btn)
 
+func _normalize_slash_prefix(raw: String) -> String:
+	var trimmed: String = raw.lstrip(" \t")
+	if trimmed.begins_with("／"):
+		return "/" + trimmed.substr(1)
+	return trimmed
+
+func _update_cmd_hint(raw: String) -> void:
+	_matched_cmds.clear()
+	if _cmd_hint_lbl == null:
+		return
+	var norm: String = _normalize_slash_prefix(raw)
+	if not norm.begins_with("/"):
+		_cmd_hint_lbl.text = ""
+		_cmd_hint_lbl.visible = false
+		return
+	var sp_idx: int = norm.find(" ")
+	var token: String = (norm.substr(0, sp_idx) if sp_idx >= 0 else norm).to_lower()
+	var previews: PackedStringArray = PackedStringArray()
+	for entry_v: Variant in SLASH_HINTS:
+		if not (entry_v is Array):
+			continue
+		var entry: Array = entry_v
+		if entry.size() < 2:
+			continue
+		var cmd: String = str(entry[0])
+		if cmd.begins_with(token):
+			_matched_cmds.append(cmd)
+			if previews.size() < MAX_CMD_HINTS:
+				previews.append("%s %s" % [cmd, str(entry[1])])
+	if previews.is_empty():
+		_cmd_hint_lbl.text = ""
+		_cmd_hint_lbl.visible = false
+		return
+	_cmd_hint_lbl.text = "Tab补全: " + " | ".join(previews)
+	_cmd_hint_lbl.visible = true
+
+func _hide_cmd_hint() -> void:
+	_matched_cmds.clear()
+	if _cmd_hint_lbl != null:
+		_cmd_hint_lbl.text = ""
+		_cmd_hint_lbl.visible = false
+
+func _on_input_text_changed(new_text: String) -> void:
+	_update_cmd_hint(new_text)
+
+func _try_tab_complete() -> bool:
+	if _input == null:
+		return false
+	var norm: String = _normalize_slash_prefix(_input.text)
+	if not norm.begins_with("/"):
+		return false
+	_update_cmd_hint(_input.text)
+	if _matched_cmds.is_empty():
+		return false
+	var sp_idx: int = norm.find(" ")
+	var cur_tok: String = (norm.substr(0, sp_idx) if sp_idx >= 0 else norm).to_lower()
+	var rest: String = norm.substr(sp_idx) if sp_idx >= 0 else ""
+	var pick_idx: int = 0
+	var exact_idx: int = _matched_cmds.find(cur_tok)
+	if exact_idx >= 0 and _matched_cmds.size() > 1:
+		pick_idx = (exact_idx + 1) % _matched_cmds.size()
+	var completed: String = _matched_cmds[pick_idx]
+	_input.text = (completed + rest) if rest != "" else (completed + " ")
+	_input.caret_column = _input.text.length()
+	_update_cmd_hint(_input.text)
+	return true
+
 func _on_input_gui_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var kev: InputEventKey = event as InputEventKey
 		if not kev.pressed or kev.echo:
 			return
-		if kev.keycode == KEY_UP and not _history.is_empty():
+		if kev.keycode == KEY_TAB:
+			if _try_tab_complete():
+				_input.accept_event()
+		elif kev.keycode == KEY_UP and not _history.is_empty():
 			if _history_idx == _history.size():
 				_draft_text = _input.text
 			_history_idx = maxi(0, _history_idx - 1)
 			_input.text = _history[_history_idx]
 			_input.caret_column = _input.text.length()
+			_update_cmd_hint(_input.text)
 			_input.accept_event()
 		elif kev.keycode == KEY_DOWN and not _history.is_empty():
 			if _history_idx < _history.size():
 				_history_idx = mini(_history.size(), _history_idx + 1)
 				_input.text = _history[_history_idx] if _history_idx < _history.size() else _draft_text
 				_input.caret_column = _input.text.length()
+				_update_cmd_hint(_input.text)
 			_input.accept_event()
 
 func _on_text_submitted(raw: String) -> void:
@@ -103,6 +216,7 @@ func _on_text_submitted(raw: String) -> void:
 		chat_submitted.emit(txt)
 	_draft_text = ""
 	_input.text = ""
+	_hide_cmd_hint()
 	_input.release_focus()
 	if txt == "" and ClientSettings.get_int("hideGameUI", 0) == 1:
 		empty_submitted.emit()
@@ -115,6 +229,7 @@ func set_panel_visible(open: bool) -> void:
 			_unread_count = 0
 			unread_count_changed.emit(0)
 	else:
+		_hide_cmd_hint()
 		unfocus_input()
 	if changed:
 		panel_toggled.emit(visible)
@@ -169,8 +284,7 @@ func append_chat(msg: Dictionary) -> void:
 	if is_sys:
 		var hdr_color: Color = UiTheme.COLOR_CRIMSON if is_err else UiTheme.COLOR_AMBER
 		var body_color: Color = UiTheme.COLOR_CRIMSON if is_err else UiTheme.COLOR_CREAM
-		var segs: PackedStringArray = text.split("
-")
+		var segs: PackedStringArray = text.split("\n")
 		for idx: int in range(segs.size()):
 			var seg_txt: String = ("[系统] %s" % segs[idx]) if idx == 0 else segs[idx]
 			var seg_col: Color = hdr_color if (idx == 0 or segs[idx].ends_with(":")) else body_color
@@ -184,8 +298,7 @@ func append_chat(msg: Dictionary) -> void:
 		if is_curse:
 			color = UiTheme.COLOR_CRIMSON
 			line = ("[诅咒] %s: %s" % [speaker, text]) if speaker != "" else ("[诅咒] %s" % text)
-		for seg: String in line.split("
-"):
+		for seg: String in line.split("\n"):
 			_log.push_color(color)
 			_log.add_text(seg)
 			_log.pop()
@@ -199,6 +312,7 @@ func append_chat(msg: Dictionary) -> void:
 
 func reset() -> void:
 	clear_log()
+	_hide_cmd_hint()
 	if _input != null:
 		_input.text = ""
 		_input.release_focus()

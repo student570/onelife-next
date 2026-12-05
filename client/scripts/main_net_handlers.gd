@@ -13,6 +13,7 @@ static func on_disconnect_requested(main: OneLifeMain) -> void:
 	main._session_needs_hud_reset = true
 	main._last_login_key = ""
 	main._pending_chat_admin_cmd = ""
+	main._tutorial_mode = 0
 	main._reset_movement_prediction()
 	if is_instance_valid(main.world_view):
 		main.world_view.clear_world()
@@ -62,12 +63,7 @@ static func on_stats_received(main: OneLifeMain, msg: Dictionary) -> void:
 	if is_instance_valid(main.hud):
 		main.hud.update_stats(msg)
 	if main._survival_alerts != null:
-		var _alert: String = main._survival_alerts.check_and_trigger(
-			main.audio_manager,
-			HudStatsBinder.safe_bool(msg, "bleeding", false),
-			HudStatsBinder.safe_bool(msg, "fever", false),
-			HudStatsBinder.safe_bool(msg, "dying", false),
-		)
+		var _alert: String = main._survival_alerts.check_and_trigger(main.audio_manager, HudStatsBinder.safe_bool(msg, "bleeding", false), HudStatsBinder.safe_bool(msg, "fever", false), HudStatsBinder.safe_bool(msg, "dying", false))
 	var new_food: int = HudStatsBinder.safe_int(msg, "food", 0)
 	var new_last_ate_id: int = HudStatsBinder.safe_int(msg, "last_ate_id", 0)
 	if main._has_prev_stats:
@@ -132,10 +128,13 @@ static func on_auth_received(main: OneLifeMain, msg: Dictionary) -> void:
 	if bool(msg.get("ok", false)):
 		main.hud.set_auth_soul_id(msg.get("soul_id", null))
 		main.hud.set_net_status("authed")
+		if is_instance_valid(main.hud.login_screen):
+			main.hud.login_screen.refresh_tutorial_button()
 	else:
 		var err_code: String = HudStatsBinder.safe_str(msg, "error_code", "unknown")
 		var err_msg: String = HudStatsBinder.safe_str(msg, "message", "").strip_edges()
-		var auth_err: String = ("鉴权失败: " + err_msg) if err_msg != "" else ("鉴权失败: " + err_code)
+		var is_friendly_limit: bool = err_code == "server_busy" or err_code == "rate_limited"
+		var auth_err: String = err_msg if (is_friendly_limit and err_msg != "") else (("鉴权失败: " + err_msg) if err_msg != "" else ("鉴权失败: " + err_code))
 		main._last_auth_error = auth_err
 		main.hud.set_status(auth_err)
 		main.hud.set_net_status("auth_failed")
@@ -180,25 +179,20 @@ static func on_welcome_received(main: OneLifeMain, msg: Dictionary) -> void:
 		var _p: bool = main.ws_client.send_ping()
 
 static func _is_same_non_pos_state(cur_ed: Dictionary, prev_ed: Dictionary) -> bool:
-	return (
-		HudStatsBinder.safe_int(cur_ed, "held_object_id", 0) == HudStatsBinder.safe_int(prev_ed, "held_object_id", 0)
-		and HudStatsBinder.safe_int(cur_ed, "mounted_object_id", 0) == HudStatsBinder.safe_int(prev_ed, "mounted_object_id", 0)
-		and HudStatsBinder.safe_int(cur_ed, "held_player_id", 0) == HudStatsBinder.safe_int(prev_ed, "held_player_id", 0)
-		and HudStatsBinder.safe_int(cur_ed, "carried_by_entity_id", 0) == HudStatsBinder.safe_int(prev_ed, "carried_by_entity_id", 0)
-		and HudStatsBinder.safe_int(cur_ed, "leader_entity_id", 0) == HudStatsBinder.safe_int(prev_ed, "leader_entity_id", 0)
-		and bool(cur_ed.get("bleeding", false)) == bool(prev_ed.get("bleeding", false))
-		and bool(cur_ed.get("fever", false)) == bool(prev_ed.get("fever", false))
-		and bool(cur_ed.get("cursed", false)) == bool(prev_ed.get("cursed", false))
-		and int(floor(HudStatsBinder.safe_float(cur_ed, "age", 0.0))) == int(floor(HudStatsBinder.safe_float(prev_ed, "age", 0.0)))
-		and str(cur_ed.get("emote", "")) == str(prev_ed.get("emote", ""))
-		and str(cur_ed.get("name", "")) == str(prev_ed.get("name", ""))
-		and cur_ed.get("clothing_ids", []) == prev_ed.get("clothing_ids", [])
-		and cur_ed.get("clothing_contained", []) == prev_ed.get("clothing_contained", [])
-		and cur_ed.get("held_contained_ids", []) == prev_ed.get("held_contained_ids", [])
-		and cur_ed.get("held_contained_sub_ids", []) == prev_ed.get("held_contained_sub_ids", [])
-		and cur_ed.get("mounted_contained_ids", []) == prev_ed.get("mounted_contained_ids", [])
-		and cur_ed.get("mounted_contained_sub_ids", []) == prev_ed.get("mounted_contained_sub_ids", [])
-	)
+	for ik: String in ["held_object_id", "mounted_object_id", "held_player_id", "carried_by_entity_id", "leader_entity_id"]:
+		if HudStatsBinder.safe_int(cur_ed, ik, 0) != HudStatsBinder.safe_int(prev_ed, ik, 0):
+			return false
+	for bk: String in ["bleeding", "fever", "cursed"]:
+		if bool(cur_ed.get(bk, false)) != bool(prev_ed.get(bk, false)):
+			return false
+	if int(floor(HudStatsBinder.safe_float(cur_ed, "age", 0.0))) != int(floor(HudStatsBinder.safe_float(prev_ed, "age", 0.0))):
+		return false
+	if str(cur_ed.get("emote", "")) != str(prev_ed.get("emote", "")) or str(cur_ed.get("name", "")) != str(prev_ed.get("name", "")):
+		return false
+	for ak: String in ["clothing_ids", "clothing_contained", "held_contained_ids", "held_contained_sub_ids", "mounted_contained_ids", "mounted_contained_sub_ids"]:
+		if cur_ed.get(ak, []) != prev_ed.get(ak, []):
+			return false
+	return true
 
 static func on_entity_delta(main: OneLifeMain, msg: Dictionary) -> void:
 	if not main._was_in_game or not is_instance_valid(main.world_view):
@@ -221,7 +215,7 @@ static func on_entity_delta(main: OneLifeMain, msg: Dictionary) -> void:
 		var cur_local_ed: Dictionary = main.world_view.get_local_entity_data()
 		var cur_auth_tile: Vector2i = main.world_view.get_local_tile_pos()
 		if cur_auth_tile == prev_auth_tile and _is_same_non_pos_state(cur_local_ed, prev_local_ed):
-			local_reject_pushback = true
+			local_reject_pushback = MainPathfinding.should_trigger_reject_pushback(main, cur_local_ed, prev_local_ed)
 	main._sync_prediction_from_authority(local_reject_pushback)
 	var _did_use: bool = main._try_execute_pending_use()
 	if is_instance_valid(main.hud):
@@ -278,6 +272,7 @@ static func on_death_return_to_login(main: OneLifeMain) -> void:
 	main._was_in_game = false
 	main._rejoining_from_death = false
 	main._reconnect_attempting = false
+	main._tutorial_mode = 0
 	main._last_login_key = ""
 	if is_instance_valid(main.ws_client) and main.ws_client.get_state() != WSClient.State.DISCONNECTED:
 		main._returning_from_death = true
@@ -321,13 +316,17 @@ static func on_reconnect_requested(main: OneLifeMain) -> void:
 	main._reconnect_attempting = true
 	if is_instance_valid(main.hud) and is_instance_valid(main.hud.reconnect_modal) and main.hud.reconnect_modal.is_modal_open():
 		main.hud.reconnect_modal.set_reconnecting(true)
-	main._on_login_requested(main._last_login_url, main._last_login_identifier, main._last_login_key)
+	if main._tutorial_mode > 0:
+		main._on_tutorial_requested(main._last_login_url, main._last_login_identifier, main._last_login_key, main._tutorial_mode)
+	else:
+		main._on_login_requested(main._last_login_url, main._last_login_identifier, main._last_login_key)
 
 static func on_reconnect_return_to_login(main: OneLifeMain) -> void:
 	main._manual_disconnect = true
 	main._was_in_game = false
 	main._reconnect_attempting = false
 	main._rejoining_from_death = false
+	main._tutorial_mode = 0
 	main._last_login_key = ""
 	if is_instance_valid(main.ws_client) and main.ws_client.get_state() != WSClient.State.DISCONNECTED:
 		main.ws_client.disconnect_from_server("user_cancel_reconnect")
@@ -335,6 +334,8 @@ static func on_reconnect_return_to_login(main: OneLifeMain) -> void:
 		main.world_view.clear_world()
 
 static func on_disconnected(main: OneLifeMain, reason: String) -> void:
+	if main._switching_session:
+		return
 	main._ping_acc = 0.0
 	main._is_admin = false
 	main._vog_active = false
@@ -378,21 +379,17 @@ static func on_disconnected(main: OneLifeMain, reason: String) -> void:
 		main._last_death_summary = ""
 	elif main._manual_disconnect and reason.contains("user_disconnect"):
 		display_reason = "已手动断开连接"
-	var was_unexpected_ingame: bool = (
-		(main._was_in_game or main._reconnect_attempting)
-		and not main._manual_disconnect
-		and not had_auth_error
-		and not had_death_summary
-	)
+	var was_unexpected_ingame: bool = (main._was_in_game or main._reconnect_attempting) and not main._manual_disconnect and not had_auth_error and not had_death_summary
 	main._reconnect_attempting = false
 	if was_unexpected_ingame and is_instance_valid(main.hud):
 		main._session_needs_hud_reset = true
 		main.hud.reset_session_panels()
 		main.hud.set_net_status("disconnected")
-		main.hud.show_reconnect_modal(display_reason, main._can_quick_reconnect())
+		main.hud.show_reconnect_modal(ReconnectModal.format_disconnect_reason(reason), main._can_quick_reconnect())
 		return
 	main._was_in_game = false
 	main._manual_disconnect = false
+	main._tutorial_mode = 0
 	main._session_needs_hud_reset = true
 	if is_instance_valid(main.hud):
 		main.hud.show_login_panel(display_reason)

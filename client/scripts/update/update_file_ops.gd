@@ -84,12 +84,7 @@ static func is_dev_runtime() -> bool:
 	return OS.has_feature("editor") or not OS.has_feature("standalone")
 
 
-static func evaluate_overlay_policy(
-	cmdline_args: PackedStringArray,
-	env_no_updates: String,
-	env_enable_updates: String,
-	is_dev_build: bool
-) -> Dictionary:
+static func evaluate_overlay_policy(cmdline_args: PackedStringArray, env_no_updates: String, env_enable_updates: String, is_dev_build: bool) -> Dictionary:
 	var has_no_flag: bool = _is_truthy_env(env_no_updates)
 	var has_en_flag: bool = _is_truthy_env(env_enable_updates)
 	for arg: String in cmdline_args:
@@ -107,11 +102,7 @@ static func evaluate_overlay_policy(
 	return {"allowed": true, "reason": "release_default"}
 
 
-static func evaluate_downgrade_guard(
-	local_manifest: Dictionary,
-	base_client_version: String,
-	local_data_version: int = 0
-) -> Dictionary:
+static func evaluate_downgrade_guard(local_manifest: Dictionary, base_client_version: String, local_data_version: int = 0) -> Dictionary:
 	var cached_ver: String = str(local_manifest.get("client_version", "")).strip_edges()
 	if cached_ver != "" and base_client_version != "" and UpdateDeltaPlanner.compare_semver(cached_ver, base_client_version) < 0:
 		return {
@@ -132,15 +123,7 @@ static func evaluate_downgrade_guard(
 	return {"allowed": true, "reason": "ok"}
 
 
-static func evaluate_updates_guard(
-	local_manifest_path: String,
-	local_data_version: int = 0,
-	cmdline_override: Variant = null,
-	env_no_override: Variant = null,
-	env_enable_override: Variant = null,
-	is_dev_override: int = -1,
-	base_ver_override: String = ""
-) -> Dictionary:
+static func evaluate_updates_guard(local_manifest_path: String, local_data_version: int = 0, cmdline_override: Variant = null, env_no_override: Variant = null, env_enable_override: Variant = null, is_dev_override: int = -1, base_ver_override: String = "") -> Dictionary:
 	var args: PackedStringArray = cmdline_override if cmdline_override is PackedStringArray else _collect_runtime_cmdline_args()
 	var env_no: String = str(env_no_override) if env_no_override != null else OS.get_environment("ONELIFE_NO_UPDATES")
 	var env_en: String = str(env_enable_override) if env_enable_override != null else OS.get_environment("ONELIFE_ENABLE_UPDATES")
@@ -169,11 +152,7 @@ static func format_guard_skip_log(guard: Dictionary, target_desc: String) -> Str
 	return "UpdateManager: 跳过热更覆写 %s (原因: %s)" % [target_desc, reason]
 
 
-static func apply_startup_patches(
-	active_pck_path: String,
-	local_manifest_path: String = "",
-	local_data_version: int = 0
-) -> bool:
+static func apply_startup_patches(active_pck_path: String, local_manifest_path: String = "", local_data_version: int = 0) -> bool:
 	var guard: Dictionary = evaluate_updates_guard(local_manifest_path, local_data_version)
 	if not bool(guard.get("allowed", false)):
 		if FileAccess.file_exists(active_pck_path) or str(guard.get("reason", "")).ends_with("downgrade"):
@@ -184,13 +163,7 @@ static func apply_startup_patches(
 	return ProjectSettings.load_resource_pack(active_pck_path, true)
 
 
-static func resolve_asset_path(
-	rel_path: String,
-	overlay_assets_dir: String,
-	fallback_root: String = "res://assets",
-	local_manifest_path: String = "",
-	local_data_version: int = 0
-) -> String:
+static func resolve_asset_path(rel_path: String, overlay_assets_dir: String, fallback_root: String = "res://assets", local_manifest_path: String = "", local_data_version: int = 0) -> String:
 	var clean_rel: String = rel_path.lstrip("/")
 	var overlay_candidate: String = overlay_assets_dir.path_join(clean_rel)
 	if FileAccess.file_exists(overlay_candidate):
@@ -278,7 +251,25 @@ static func make_backup_filename(idx: int, rel: String) -> String:
 	return "%04d_%s.bak" % [idx, rel.sha256_text().substr(0, 16)]
 
 
-static func write_local_manifest_atomic(meta: Dictionary, target_path: String) -> Error:
+static func build_local_manifest_meta(active_plan: Dictionary, local_manifest_path: String = "", local_data_version: int = 0) -> Dictionary:
+	var meta: Dictionary = {
+		"client_version": str(active_plan.get("latest_version", "")).strip_edges(),
+		"engine_version": str(active_plan.get("engine_version", get_local_engine_version())).strip_edges(),
+		"updated_at_unix": int(Time.get_unix_time_from_system()),
+	}
+	var plan_dv: int = int(active_plan.get("data_version", 0))
+	var eff_dv: int = plan_dv if plan_dv > 0 else local_data_version
+	if eff_dv <= 0 and local_manifest_path != "":
+		eff_dv = int(load_local_manifest(local_manifest_path).get("data_version", 0))
+	if eff_dv > 0:
+		meta["data_version"] = eff_dv
+	return meta
+
+
+static func write_local_manifest_atomic(meta: Dictionary, target_path: String, data_version: int = 0) -> Error:
+	var out_meta: Dictionary = meta.duplicate()
+	if int(out_meta.get("data_version", 0)) <= 0 and data_version > 0:
+		out_meta["data_version"] = data_version
 	var abs_dst: String = ProjectSettings.globalize_path(target_path)
 	var mk_err: Error = DirAccess.make_dir_recursive_absolute(abs_dst.get_base_dir())
 	if mk_err != OK:
@@ -288,7 +279,7 @@ static func write_local_manifest_atomic(meta: Dictionary, target_path: String) -
 	var mf: FileAccess = FileAccess.open(tmp_path, FileAccess.WRITE)
 	if mf == null:
 		return FileAccess.get_open_error()
-	mf.store_string(JSON.stringify(meta, "  ") + "\n")
+	mf.store_string(JSON.stringify(out_meta, "  ") + "\n")
 	mf.close()
 	var rename_err: Error = DirAccess.rename_absolute(abs_tmp, abs_dst)
 	if rename_err != OK:
@@ -338,14 +329,7 @@ static func rollback_backups(backups: Array[Dictionary]) -> void:
 			var _rb: Error = DirAccess.rename_absolute(bak, dst)
 
 
-static func apply_staged_files(
-	staged_files: Array[Dictionary],
-	active_plan: Dictionary,
-	active_pck_path: String,
-	overlay_assets_dir: String,
-	backup_dir: String,
-	local_manifest_path: String
-) -> Dictionary:
+static func apply_staged_files(staged_files: Array[Dictionary], active_plan: Dictionary, active_pck_path: String, overlay_assets_dir: String, backup_dir: String, local_manifest_path: String, local_data_version: int = 0) -> Dictionary:
 	var backups: Array[Dictionary] = []
 	var has_pck: bool = false
 	var abs_backup_dir: String = ProjectSettings.globalize_path(backup_dir)
@@ -382,12 +366,8 @@ static func apply_staged_files(
 			return {"ok": false, "error": "替换新文件失败: " + rel}
 		backups.append({"dst": abs_dst, "bak": abs_bak, "had_old": had_old})
 
-	var meta: Dictionary = {
-		"client_version": str(active_plan.get("latest_version", "")),
-		"engine_version": str(active_plan.get("engine_version", get_local_engine_version())),
-		"updated_at_unix": int(Time.get_unix_time_from_system()),
-	}
-	var wm_err: Error = write_local_manifest_atomic(meta, local_manifest_path)
+	var meta: Dictionary = build_local_manifest_meta(active_plan, local_manifest_path, local_data_version)
+	var wm_err: Error = write_local_manifest_atomic(meta, local_manifest_path, int(meta.get("data_version", 0)))
 	if wm_err != OK:
 		push_warning("UpdateManager: failed to write local manifest (%d)" % wm_err)
 	for b: Dictionary in backups:

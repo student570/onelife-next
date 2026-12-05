@@ -27,11 +27,16 @@ from onelife_server.world.soul_ops import check_soul_awakening, encode_life_hist
 from onelife_server.world.tick_engine_chunks import CHUNK_UNLOAD_CHECK_INTERVAL_TICKS
 from onelife_server.world.tick_engine_events import (
     check_monuments_and_hazards,
+    emit_throttled_system_hint,
     filter_tick_commands,
 )
 from onelife_server.world.tick_engine_sessions import (
     expire_grace_disconnected,
     process_kicked_players,
+)
+from onelife_server.world.tutorial_ops import (
+    clamp_tutorial_player_bounds,
+    step_tutorial_progress,
 )
 
 if TYPE_CHECKING:
@@ -89,6 +94,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         ensure_chunk_fn=_ensure_chunk,
         animal_motion=engine._animal_motion,  # pyright: ignore[reportPrivateUsage]
         property_manager=engine.property_manager,
+        is_tutorial=engine.is_tutorial,
     )
     engine._animal_motion.step_all(  # pyright: ignore[reportPrivateUsage]
         now_ms=now_ms,
@@ -114,6 +120,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         decay_events=extra_events,
         ensure_chunk_fn=_ensure_chunk,
         property_manager=engine.property_manager,
+        is_tutorial=engine.is_tutorial,
     )
 
     def _ensure_chunk_budgeted(cc: ChunkCoord) -> None:
@@ -149,7 +156,11 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         tile_biome_fn=lambda bx, by: (
             cached
             if (cached := engine.grid.get_cached_biome(bx, by)) is not None
-            else get_biome(bx, by, engine._rng_seed, engine._world_bundle)  # pyright: ignore[reportPrivateUsage]
+            else (
+                0
+                if engine.is_tutorial
+                else get_biome(bx, by, engine._rng_seed, engine._world_bundle)  # pyright: ignore[reportPrivateUsage]
+            )
         ),
     )
 
@@ -191,12 +202,18 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
 
     per_session: dict[int, list[bytes]] = engine._pending_social_packets  # pyright: ignore[reportPrivateUsage]
     engine._pending_social_packets = {}  # pyright: ignore[reportPrivateUsage]
+    clamped_eids: set[int] = (
+        clamp_tutorial_player_bounds(engine, now_ms=now_ms, per_session=per_session)
+        if engine.is_tutorial
+        else set()
+    )
+    if clamped_eids:
+        dirty_entity_ids.update(clamped_eids)
+
     for hint_eid, hint_text in deltas.system_hints:
         hint_ent = engine.entities.get_by_entity_id(hint_eid)
-        if hint_ent is not None and hint_ent.session_id > 0:
-            per_session.setdefault(hint_ent.session_id, []).append(
-                msgspec.msgpack.encode(ChatEvent(0, "SYSTEM", hint_text, is_system=True))
-            )
+        if hint_ent is not None:
+            emit_throttled_system_hint(hint_ent, hint_text, now_ms, per_session)
 
     if expire_grace_disconnected(
         engine, now_ms, changed_tiles_by_chunk, per_session, _ensure_chunk
@@ -273,6 +290,8 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
             engine._pending_entity_dirty = True  # pyright: ignore[reportPrivateUsage]
 
     def _settle_death(target_ent: PlayerEntity, reason: str) -> int | None:
+        if engine.is_tutorial:
+            return None
         return settle_player_death(
             target_ent,
             death_reason=reason,
@@ -306,7 +325,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         )
 
     apocalypse_disconnect_sids: list[int] = []
-    if apocalypse_trigger_pos is not None:
+    if apocalypse_trigger_pos is not None and not engine.is_tutorial:
         ax, ay, a_oid = apocalypse_trigger_pos
         extra_events.append(AuditEventDelta("apocalypse_triggered", now_ms, 0, ax, ay, a_oid))
         for victim in list(engine.entities.all_entities()):
@@ -315,13 +334,28 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
             entity_dirty = True
 
     suicide_disconnect_sids: list[int] = []
-    for s_eid in suicide_eids:
-        s_ent = engine.entities.get_by_entity_id(s_eid)
-        if s_ent is None:
-            continue
-        if (dead_sid := _settle_death(s_ent, "suicide")) is not None:
-            suicide_disconnect_sids.append(dead_sid)
-        entity_dirty = True
+    if not engine.is_tutorial:
+        for s_eid in suicide_eids:
+            s_ent = engine.entities.get_by_entity_id(s_eid)
+            if s_ent is None:
+                continue
+            if (dead_sid := _settle_death(s_ent, "suicide")) is not None:
+                suicide_disconnect_sids.append(dead_sid)
+            entity_dirty = True
+    elif suicide_eids:
+        for s_eid in suicide_eids:
+            s_ent = engine.entities.get_by_entity_id(s_eid)
+            if s_ent is not None and s_ent.session_id > 0:
+                per_session.setdefault(s_ent.session_id, []).append(
+                    msgspec.msgpack.encode(
+                        ChatEvent(
+                            0,
+                            "SYSTEM",
+                            "教程模式下无法使用 /die，如需退出请点击顶部退出教程按钮",
+                            is_system=True,
+                        )
+                    )
+                )
 
     phys_dirty, disconnect_sids = step_all_physiology(
         entities=engine.entities,
@@ -357,6 +391,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
             world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
         ),
         property_manager=engine.property_manager,
+        is_tutorial=engine.is_tutorial,
     )
     awaken_dirty = check_soul_awakening(engine.entities, per_session, social=engine.social)
     speed_dirty_eids = engine._sync_entity_effective_speeds(  # pyright: ignore[reportPrivateUsage]
@@ -393,7 +428,7 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         if not engine._persistence.try_enqueue_event(aev, respect_high_watermark=False):  # pyright: ignore[reportPrivateUsage]
             engine._log.error("append_queue_hard_cap_reached", event_type=aev.event_type)  # pyright: ignore[reportPrivateUsage]
 
-    return build_tick_broadcast(
+    broadcast = build_tick_broadcast(
         tick_number=engine._tick_count,  # pyright: ignore[reportPrivateUsage]
         grid=engine.grid,
         entities=engine.entities,
@@ -411,8 +446,12 @@ def step_once_impl(engine: TickEngine) -> TickBroadcast:
         ),
         dirty_entity_ids=dirty_entity_ids,
         rejected_move_eids=(
-            set(deltas.rejected_move_eids) | unloaded_rejected_eids
-            if unloaded_rejected_eids
+            set(deltas.rejected_move_eids) | unloaded_rejected_eids | clamped_eids
+            if (unloaded_rejected_eids or clamped_eids)
             else deltas.rejected_move_eids
         ),
     )
+
+    if engine.is_tutorial:
+        step_tutorial_progress(engine, broadcast, changed_tiles_by_chunk)
+    return broadcast

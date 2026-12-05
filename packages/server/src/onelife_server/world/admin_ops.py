@@ -41,7 +41,7 @@ ADMIN_COMMAND_HELP = (
     "管理指令列表:\n"
     "  查看: /help /who /pos\n"
     "  传送与视角: /tp <x> <y> | /tp <玩家> | /summon <玩家> | /vog\n"
-    "  物品与角色: /spawn <物品> | /give <玩家> <物品> | /age <年龄> | /heal [玩家]\n"
+    "  物品与角色: /spawn <物品> | /give <玩家> <物品> | /age [玩家] <年龄> | /heal [玩家]\n"
     "  广播与封禁: /say <公告> | /kick <玩家> | /ban <玩家> | /unban <玩家>"
 )
 
@@ -101,7 +101,13 @@ def handle_admin_command(
 ) -> tuple[bool, tuple[int, ...]]:
     """Execute in-game admin command; returns `(entity_dirty, disconnect_session_ids)`."""
     audit_payload = msgspec.msgpack.encode(
-        {"entity_id": actor.entity_id, "role": str(actor.role), "cmd": raw_command[:256]}
+        {
+            "action": "ingame_admin_cmd",
+            "actor": actor.account_email or actor.identifier,
+            "entity_id": actor.entity_id,
+            "role": str(actor.role),
+            "cmd": raw_command[:256],
+        }
     )
     if actor.role != RoleLevel.ADMIN:
         append_events.append(AppendEvent("admin_denied", now_ms, audit_payload))
@@ -281,6 +287,7 @@ def handle_admin_command(
         )
     elif cmd == "/vog":
         actor.vog_enabled = not actor.vog_enabled
+        actor.aoi_chunks.clear()
         if actor.session_id > 0:
             vog_pkt = VogStateUpdate(enabled=actor.vog_enabled, center_x=actor.x, center_y=actor.y)
             per_session.setdefault(actor.session_id, []).append(msgspec.msgpack.encode(vog_pkt))

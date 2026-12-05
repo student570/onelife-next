@@ -15,20 +15,23 @@ const SHORTCUT_GROUPS: Array[Dictionary] = [
 			["E / Q / C / M", "拾取 / 放下 / 交换 / 骑乘与下马"],
 			["F", "食用手持食物（手持非食物时使用脚下或前方物体）"],
 			["Space", "镜头暂停跟随 / 恢复跟随"],
+			["装备栏手持槽（左键）", "点击手持槽直接查询当前物品配方"],
+			["装备栏衣物槽（左/右键）", "穿戴/脱下衣物，背包类衣物支持右键存取"],
+			["容器子槽 / +N 翻页", "点击容器或载具子槽取出物品，点击 +N 翻页浏览"],
 		],
 	},
 	{
 		"title": "界面与功能面板",
 		"items": [
-			["T", "打开 / 关闭 合成配方图鉴"],
+			["T / Shift+T", "打开或关闭配方图鉴 / Shift+T 快速查悬停物配方"],
 			["R", "打开 / 关闭 社交羁绊面板"],
 			["H", "打开 / 关闭 快捷键与命令速查"],
+			["点击右下罗盘", "展开 / 收起 区域小地图"],
 			["Tab / Shift+Tab", "切换下一条 / 上一条新手提示"],
 			["Enter / 右上角【聊天】", "弹出聊天框并聚焦输入（点击【聊天】或按 ESC 收起）"],
-			["/", "弹出聊天框并预填 / 指令前缀"],
-			["ESC", "关闭当前弹窗或收起聊天框，否则打开系统菜单"],
-			["F1（管理员）", "打开 / 关闭 管理员控制台"],
-			["V（管理员）", "管理员 VOG 上帝视角切换"],
+			["/（聊天内按 Tab）", "预填 / 指令前缀；输入斜杠命令时按 Tab 自动补全"],
+			["ESC 设置菜单", "含音频画质、E 键模拟右键开关与重玩新手教程入口"],
+			["F1 / V（管理员）", "打开管理员控制台 / 切换 VOG 上帝视角"],
 		],
 	},
 	{
@@ -36,16 +39,17 @@ const SHORTCUT_GROUPS: Array[Dictionary] = [
 		"items": [
 			["/help", "查看服务器完整指令帮助"],
 			["I AM <名>", "夏娃 14 岁 / 满 18 岁觉醒灵魂均可自命名"],
+			["/name <名>", "角色自命名指令（与 I AM <名> 等价）"],
 			["YOU ARE <名>", "母亲为怀中或身旁子女取名"],
-			["/curse <名>  /forgive <名>", "诅咒附近玩家 / 宽恕已诅咒玩家（亦支持 CURSE / FORGIVE）"],
+			["/curse <名>  /  CURSE YOU <名>", "诅咒附近玩家"],
+			["/forgive <名>", "宽恕已诅咒玩家（亦支持 FORGIVE <名>）"],
 			["/home", "查看家园坐标、距当前位置距离与方位"],
 			["/prop <info|trust|untrust|release>  /trust <名>  /untrust <名>", "查看/管理领地与信任名单，或放弃领地"],
-			["/kin", "查看当前家族成员"],
-			["/fam", "查看家族始祖与出生提示"],
+			["/kin  /fam", "查看当前家族成员 / 查看家族始祖与出生提示"],
 			["/read  /write <内容>", "阅读铭文或纸条 / 在可书写物体上刻字留言"],
 			["/bandage  /heal <名>", "使用绷带或药膏包扎/治疗自己或附近玩家"],
-			["/follow <名>  /lead <名>  /leader <名>", "跟随指定玩家或认其为领袖"],
-			["/unfol  /unfollow  /exile <名>", "取消跟随 / 驱逐家族追随者"],
+			["/follow <名>  /lead <名>", "跟随指定玩家或认其为领袖"],
+			["/unfol  /exile <名>", "取消跟随 / 驱逐家族追随者"],
 			["/order <号令>", "向附近玩家与追随者广播 [号令] 指令消息"],
 			["/invite <lover|bestie|bro|family> [名]  /accept  /decline", "邀请结缘 / 接受邀请 / 拒绝邀请"],
 			["/rel  /unrel <名>", "查看社交羁绊列表 / 解除社交关系"],
@@ -77,10 +81,10 @@ func _init() -> void:
 	anchor_bottom = 0.5
 	grow_horizontal = Control.GROW_DIRECTION_BOTH
 	grow_vertical = Control.GROW_DIRECTION_BOTH
-	offset_left = -300.0
-	offset_right = 300.0
-	offset_top = -220.0
-	offset_bottom = 220.0
+	offset_left = -310.0
+	offset_right = 310.0
+	offset_top = -230.0
+	offset_bottom = 230.0
 	custom_minimum_size = Vector2(560.0, 400.0)
 	visible = false
 	theme = UiTheme.get_theme()
@@ -146,12 +150,25 @@ func _add_group_card(title: String, raw_items: Variant) -> void:
 
 		var k_lbl: Label = UiTheme.make_label(str(pair[0]), UiTheme.COLOR_AMBER, 12)
 		k_lbl.custom_minimum_size = Vector2(180.0, 0.0)
+		k_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.add_child(k_lbl)
 
 		var d_lbl: Label = UiTheme.make_label(str(pair[1]), UiTheme.COLOR_CREAM, 12)
 		d_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		d_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		row.add_child(d_lbl)
+
+
+func adapt_to_viewport(vp_size: Vector2) -> void:
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return
+	var target_w: float = minf(620.0, maxf(1.0, vp_size.x - 32.0))
+	var target_h: float = minf(480.0, maxf(1.0, vp_size.y - 32.0))
+	custom_minimum_size = Vector2(target_w, target_h)
+	offset_left = -target_w * 0.5
+	offset_right = target_w * 0.5
+	offset_top = -target_h * 0.5
+	offset_bottom = target_h * 0.5
 
 
 func set_panel_visible(open: bool) -> void:

@@ -54,6 +54,8 @@ static func collect_icon_layers(
 		var img: Image = dup_v
 		if img.is_compressed():
 			var _dec_err: Error = img.decompress()
+		if img.has_mipmaps():
+			img.clear_mipmaps()
 		if img.get_format() != Image.FORMAT_RGBA8:
 			img.convert(Image.FORMAT_RGBA8)
 		var raw_w: int = img.get_width()

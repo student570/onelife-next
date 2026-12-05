@@ -45,6 +45,7 @@ from onelife_server.world.lifecycle_ops_death import (
 from onelife_server.world.lifecycle_ops_death import (
     settle_player_death as settle_player_death,
 )
+from onelife_server.world.tick_engine_events import emit_physiology_edge_hints
 from onelife_server.world.timing_wheel import DecayTimingWheel
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ def step_all_physiology(
     write_grave_metadata_fn: Callable[[int, int, str], int] | None = None,
     remove_entity_fn: Callable[[int], None] | None = None,
     property_manager: PropertyManager | None = None,
+    is_tutorial: bool = False,
 ) -> tuple[bool, tuple[int, ...]]:
     """Advance physiology for all live players; handle nursing, death drops, graves & stats."""
     entity_dirty = False
@@ -364,10 +366,18 @@ def step_all_physiology(
             res.new_hunger_acc_sec,
         )
         ent.starving_since_ms = res.new_starving_since_ms
+        if is_tutorial:
+            ent.age = min(ent.age, 55.0)
+            ent.food = max(ent.food, 4)
+            ent.starving_since_ms = 0
+            ent.bleeding_until_ms = ent.bleed_lethal_at_ms = 0
+            ent.fever_until_ms = ent.fever_object_id = 0
+            is_bleeding = False
+            has_fever = False
         if int(ent.age) != prev_age_int:
             entity_dirty = True
 
-        if res.death_reason is not None:
+        if not is_tutorial and res.death_reason is not None:
             dead_sid = settle_player_death(
                 ent,
                 death_reason=res.death_reason,
@@ -412,10 +422,11 @@ def step_all_physiology(
 
         ate_obj = world_bundle.objects.get(ent.last_ate_id) if ent.last_ate_id > 0 else None
         ate_canon = canonical_yum_food_id(ate_obj) if ate_obj is not None else 0
-        if ent.satisfied_craving_pending or (
+        satisfied_craving = ent.satisfied_craving_pending or (
             ent.craving_id > 0
             and (ent.last_ate_id == ent.craving_id or ate_canon == ent.craving_id)
-        ):
+        )
+        if satisfied_craving:
             ent.satisfied_craving_pending = False
             if edible_pool is None:
                 edible_pool = build_edible_craving_pool(world_bundle.objects)
@@ -431,6 +442,14 @@ def step_all_physiology(
         age_int = int(ent.age)
         cur_home = (ent.home_x, ent.home_y, ent.has_home)
         cur_dying = ent.starving_since_ms > 0 and ent.food <= 0
+        emit_physiology_edge_hints(
+            ent,
+            prev_dying=ent.last_sent_dying,
+            cur_dying=cur_dying,
+            satisfied_craving=satisfied_craving,
+            now_ms=now_ms,
+            per_session=per_session,
+        )
         if (
             ent.food != ent.last_sent_food
             or age_int != ent.last_sent_age_int

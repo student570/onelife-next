@@ -21,6 +21,19 @@ from onelife_server.world.biome_gen_noise import (
 from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord, ChunkGrid, TileState
 
 
+def _violates_stateless_seam(tx: int, ty: int, l_rad: int, r_rad: int) -> bool:
+    """Stateless chunk-seam clearance rule identical across all neighboring chunks."""
+    lx = tx % CHUNK_SIZE
+    ly = ty % CHUNK_SIZE
+    if lx == 0 or ly == 0:
+        return True
+    if (l_rad > 0 or r_rad > 0) and (lx <= 0 or lx >= CHUNK_SIZE - 1):
+        return True
+    if l_rad > 0 and lx - l_rad <= 0:
+        return True
+    return r_rad > 0 and lx + r_rad >= CHUNK_SIZE
+
+
 def has_blocking_conflict(
     wx: int,
     wy: int,
@@ -152,6 +165,10 @@ def generate_chunk_if_absent(
                     tx = cx_base + (h_x % gx)
                     ty = cy_base + (h_y % gy)
                     if tx == 0 and ty == 0:
+                        continue
+                    if spec.blocks_walking and _violates_stateless_seam(
+                        tx, ty, spec.left_blocking_radius, spec.right_blocking_radius
+                    ):
                         continue
                     lx = tx - base_x
                     ly = ty - base_y

@@ -3,18 +3,10 @@ extends RefCounted
 ## Stateless formatting, stats binding, debug overlay, visibility, and session reset helpers for HudPanel.
 
 static func safe_int_val(v: Variant, fallback: int = 0) -> int:
-	if v == null:
-		return fallback
-	if v is int or v is float or v is bool or v is String:
-		return int(v)
-	return fallback
+	return int(v) if (v != null and (v is int or v is float or v is bool or v is String)) else fallback
 
 static func safe_float_val(v: Variant, fallback: float = 0.0) -> float:
-	if v == null:
-		return fallback
-	if v is float or v is int or v is bool or v is String:
-		return float(v)
-	return fallback
+	return float(v) if (v != null and (v is float or v is int or v is bool or v is String)) else fallback
 
 static func safe_int(d: Dictionary, key: String, fallback: int = 0) -> int:
 	return safe_int_val(d.get(key, fallback), fallback)
@@ -68,9 +60,7 @@ static func age_stage_label(age: float) -> String:
 		return "少年"
 	if age < 40.0:
 		return "青年"
-	if age < 55.0:
-		return "中年"
-	return "老年"
+	return "中年" if age < 55.0 else "老年"
 
 static func temp_stage_label(temp: float) -> String:
 	if temp < StatusVignette.TEMP_COLD_THRESHOLD:
@@ -79,9 +69,7 @@ static func temp_stage_label(temp: float) -> String:
 		return "偏冷"
 	if temp <= 0.65:
 		return "适温"
-	if temp <= StatusVignette.TEMP_HOT_THRESHOLD:
-		return "偏热"
-	return "过热"
+	return "偏热" if temp <= StatusVignette.TEMP_HOT_THRESHOLD else "过热"
 
 static func net_dot_color(status_txt: String) -> Color:
 	var low: String = status_txt.to_lower()
@@ -105,10 +93,12 @@ static func refresh_condition(hud: HudPanel) -> void:
 		parts.append("诅咒: C+ (被诅咒)")
 	if not parts.is_empty():
 		hud._curse_lbl.text = " | ".join(parts)
+		hud._curse_lbl.tooltip_text = "\n".join(parts)
 		var col: Color = UiTheme.COLOR_CRIMSON if (hud._is_dying or hud._is_bleeding or hud._is_cursed) else Color(1.0, 0.72, 0.16)
 		hud._curse_lbl.add_theme_color_override("font_color", col)
 	else:
 		hud._curse_lbl.text = "状态: 正常"
+		hud._curse_lbl.tooltip_text = ""
 		hud._curse_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
 
 static func refresh_lineage(hud: HudPanel) -> void:
@@ -151,17 +141,26 @@ static func apply_welcome(hud: HudPanel, msg: Dictionary) -> void:
 	refresh_lineage(hud)
 
 static func _sync_equipment_world_view(hud: HudPanel) -> void:
-	if hud.equipment_bar == null:
-		return
-	if hud.equipment_bar.world_view != null and is_instance_valid(hud.equipment_bar.world_view):
+	if hud.equipment_bar == null or (hud.equipment_bar.world_view != null and is_instance_valid(hud.equipment_bar.world_view)):
 		return
 	var parent_node: Node = hud.get_parent()
 	if parent_node != null and is_instance_valid(parent_node):
 		var raw_wv: Variant = parent_node.get("world_view")
-		if raw_wv is WorldView:
-			var wv: WorldView = raw_wv
-			if is_instance_valid(wv):
-				hud.equipment_bar.world_view = wv
+		if raw_wv is WorldView and is_instance_valid(raw_wv):
+			hud.equipment_bar.world_view = raw_wv
+
+static func _trigger_hungry_alert(hud: HudPanel, is_hungry: bool) -> void:
+	var parent_node: Node = hud.get_parent()
+	if parent_node == null or not is_instance_valid(parent_node):
+		return
+	var raw_alerts: Variant = parent_node.get("_survival_alerts")
+	if raw_alerts is SurvivalAlertController:
+		var alerts: SurvivalAlertController = raw_alerts
+		var raw_am: Variant = parent_node.get("audio_manager")
+		var am: AudioManager = raw_am if raw_am is AudioManager else null
+		var _al: String = alerts.check_and_trigger(am, hud._is_bleeding, hud._is_fever, hud._is_dying, -1, is_hungry)
+		if is_hungry:
+			alerts.mark_hud_hungry_synced()
 
 static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
 	var raw_name: Variant = ed.get("name", "")
@@ -193,7 +192,7 @@ static func apply_local_entity_info(hud: HudPanel, ed: Dictionary) -> void:
 		hud._is_bleeding = safe_bool(ed, "bleeding", false)
 	if ed.has("fever"):
 		hud._is_fever = safe_bool(ed, "fever", false)
-	hud.status_vignette.update_state(hud._last_temperature, hud._is_dying, hud._is_bleeding, hud._is_fever)
+	hud.status_vignette.update_state(hud._last_temperature, hud._is_dying, hud._is_bleeding, hud._is_fever, hud._is_hungry)
 	refresh_condition(hud)
 	if name_changed:
 		refresh_lineage(hud)
@@ -242,6 +241,8 @@ static func apply_visibility(hud: HudPanel) -> void:
 	refresh_chat_button(hud)
 	if not show_game or ClientSettings.get_int("tutorialEnabled", 1) == 0:
 		hud._hint_panel.visible = false
+	if hud.tutorial_banner != null:
+		hud.tutorial_banner.visible = show_game and hud.tutorial_banner.is_tutorial_active()
 	HudModalCoordinator.sync_invite_banner_suppression(hud)
 
 static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
@@ -263,8 +264,11 @@ static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
 	hud._is_bleeding = safe_bool(msg, "bleeding", false)
 	if msg.has("fever"):
 		hud._is_fever = safe_bool(msg, "fever", false)
+	var is_hungry: bool = food > 0 and food <= 3
+	hud._is_hungry = is_hungry
 	refresh_condition(hud)
-	hud.status_vignette.update_state(temp, hud._is_dying, hud._is_bleeding, hud._is_fever)
+	hud.status_vignette.update_state(temp, hud._is_dying, hud._is_bleeding, hud._is_fever, is_hungry)
+	_trigger_hungry_alert(hud, is_hungry)
 	hud._temp_gauge.set_temperature(temp)
 	hud._food_bar.max_value = maxf(1.0, float(max_food))
 	hud._food_bar.value = float(food)
@@ -276,8 +280,14 @@ static func apply_stats(hud: HudPanel, msg: Dictionary) -> void:
 	var state_tag: String = "饱足" if (max_food > 0 and food >= max_food) else ("饥饿!" if food <= 3 else "适中")
 	var yum_txt: String = ("YUM +%d (x%d)" % [yum, yum_chain]) if yum_chain > 0 else ("YUM +%d" % yum)
 	hud._food_lbl.text = "饱食: %d/%d (%s) | %s" % [food, max_food, state_tag, yum_txt]
-	var crave_name: String = hud._resolve_food_name(safe_int(msg, "craving_id", 0))
-	hud._craving_lbl.text = "渴望: " + (crave_name if crave_name != "" else "无")
+	hud._food_lbl.tooltip_text = "饱食 %d/%d (%s) | 美食加成 %s" % [food, max_food, state_tag, yum_txt]
+	var crave_id: int = safe_int(msg, "craving_id", 0)
+	var crave_name: String = hud._resolve_food_name(crave_id)
+	var held_oid: int = hud.equipment_bar.get_held_object_id() if hud.equipment_bar != null else 0
+	var crave_held: bool = crave_id > 0 and held_oid == crave_id
+	hud._craving_lbl.text = ("渴望: %s [已手持·按F]" % crave_name) if crave_held else ("渴望: " + (crave_name if crave_name != "" else "无"))
+	hud._craving_lbl.add_theme_color_override("font_color", UiTheme.COLOR_MINT if crave_held else UiTheme.COLOR_GOLD)
+	hud._craving_lbl.tooltip_text = ("渴望食物: %s（食用可获得额外美食加成）" % crave_name) if crave_name != "" else "当前无特定渴望食物"
 	var ate_name: String = hud._resolve_food_name(safe_int(msg, "last_ate_id", 0))
 	hud._last_ate_lbl.text = "上次进食: " + ate_name if ate_name != "" else ""
 	hud._last_ate_lbl.visible = ate_name != ""
@@ -296,6 +306,7 @@ static func reset_session(hud: HudPanel) -> void:
 	hud.equipment_bar.reset()
 	hud.compass_widget.reset()
 	hud.status_vignette.reset()
+	hud.set_tutorial_mode(false)
 	for btn: Button in [hud._chat_btn, hud._social_btn, hud._recipe_btn, hud._help_btn, hud._admin_btn]:
 		btn.visible = false
 	hud._chat_open = false
@@ -310,7 +321,10 @@ static func reset_session(hud: HudPanel) -> void:
 	hud._yum_bar.value = 0.0
 	hud._temp_gauge.set_temperature(0.5)
 	hud._food_lbl.text = "饱食: 0/20 | YUM +0"
+	hud._food_lbl.tooltip_text = ""
 	hud._craving_lbl.text = "渴望: 无"
+	hud._craving_lbl.add_theme_color_override("font_color", UiTheme.COLOR_GOLD)
+	hud._craving_lbl.tooltip_text = ""
 	hud._temp_lbl.text = "体温: 适温 (0.50)"
 	hud._temp_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CREAM)
 	hud._home_lbl.text = "归巢: 无"
@@ -352,6 +366,7 @@ static func reset_session(hud: HudPanel) -> void:
 	hud._is_dying = false
 	hud._is_bleeding = false
 	hud._is_fever = false
+	hud._is_hungry = false
 	hud._last_temperature = 0.5
 	refresh_condition(hud)
 	hud._lineage_label.text = "谱系: 未进入世界"
@@ -362,8 +377,7 @@ static func set_chat_panel_visible(hud: HudPanel, open: bool) -> void:
 		return
 	var can_open: bool = open and hud._game_ui_active and hud._local_entity_id > 0
 	hud._chat_open = can_open
-	var allow_visible: bool = can_open and ClientSettings.get_int("hideGameUI", 0) == 0
-	hud.chat_panel.set_panel_visible(allow_visible)
+	hud.chat_panel.set_panel_visible(can_open and ClientSettings.get_int("hideGameUI", 0) == 0)
 	refresh_chat_button(hud)
 
 static func on_chat_panel_toggled(hud: HudPanel, is_open: bool) -> void:
@@ -376,7 +390,5 @@ static func refresh_chat_button(hud: HudPanel) -> void:
 	var unread: int = hud.chat_panel.get_unread_count() if hud.chat_panel != null else 0
 	if hud._chat_open and hud.chat_panel != null and hud.chat_panel.visible:
 		hud._chat_btn.text = "收起聊天"
-	elif unread > 0:
-		hud._chat_btn.text = "聊天 (%d)" % unread
 	else:
-		hud._chat_btn.text = "聊天 [Enter]"
+		hud._chat_btn.text = ("聊天 (%d)" % unread) if unread > 0 else "聊天 [Enter]"

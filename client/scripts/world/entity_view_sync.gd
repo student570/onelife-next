@@ -34,21 +34,9 @@ static func setup_nodes(ev: EntityView) -> void:
 	ev._name_label.visible = false
 	ev.add_child(ev._name_label)
 
-	ev._bubble_label = Label.new()
-	ev._bubble_label.position = Vector2(-125.0, -148.0)
-	ev._bubble_label.custom_minimum_size = Vector2(250.0, 22.0)
-	ev._bubble_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ev._bubble_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
-	ev._bubble_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	ev._bubble_label.grow_vertical = Control.GROW_DIRECTION_BEGIN
-	ev._bubble_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ev._bubble_label.z_index = 21
-	ev._bubble_label.add_theme_font_override("font", world_font)
-	ev._bubble_label.add_theme_font_size_override("font_size", 14)
-	ev._bubble_label.add_theme_constant_override("outline_size", 3)
-	ev._bubble_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.92))
-	ev._bubble_label.visible = false
-	ev.add_child(ev._bubble_label)
+	ev._speech_bubble = SpeechBubbleView.new(world_font)
+	ev.add_child(ev._speech_bubble)
+	ev._bubble_label = ev._speech_bubble.label
 
 	ev._leader_badge = EntityViewBadges.LeaderBadgeView.new(world_font)
 	ev._leader_badge.position = Vector2(0.0, -118.0)

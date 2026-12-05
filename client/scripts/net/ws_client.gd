@@ -37,6 +37,7 @@ signal social_update_received(msg: Dictionary)
 signal chat_event_received(msg: Dictionary)
 signal admin_resp_received(msg: Dictionary)
 signal vog_state_received(msg: Dictionary)
+signal tutorial_state_received(msg: Dictionary)
 signal pong_received(msg: Dictionary)
 signal disconnected(reason: String)
 signal protocol_error(err: String)
@@ -50,13 +51,15 @@ var _ping_sent_ms: int = 0
 var _pending_identifier: String = ""
 var _pending_key: String = ""
 var _pending_data_version: int = GeneratedProtocol.DEFAULT_DATA_VERSION
+var _tutorial_mode: int = 0
+var _next_tutorial_mode: int = 0
+var last_tutorial_done: bool = false
 var _seq: int = 1
 var _in_close_drain: bool = false
 var _local_close_reason: String = ""
 var _deferred_chunk_packets: Array[PackedByteArray] = []
 var _deferred_chunk_head: int = 0
 var _dropped_deferred_chunk_count: int = 0
-
 
 func _exit_tree() -> void:
 	_clear_credentials()
@@ -65,24 +68,26 @@ func _exit_tree() -> void:
 		_peer.close(1000, "client_exit")
 	_state = State.DISCONNECTED
 
-
 func _clear_credentials() -> void:
 	_pending_identifier = ""
 	_pending_key = ""
-
 
 func _clear_deferred_chunks() -> void:
 	_deferred_chunk_packets.clear()
 	_deferred_chunk_head = 0
 
-
 func get_deferred_chunk_count() -> int:
 	return maxi(0, _deferred_chunk_packets.size() - _deferred_chunk_head)
-
 
 func get_state() -> State:
 	return _state
 
+func set_next_tutorial_mode(mode: int) -> void:
+	_next_tutorial_mode = clampi(mode, 0, 2)
+
+func connect_and_auth(url: String, identifier: String, key: String, data_version: int = GeneratedProtocol.DEFAULT_DATA_VERSION, tutorial_mode: int = 0) -> int:
+	set_next_tutorial_mode(tutorial_mode)
+	return connect_to_server(url, identifier, key, data_version)
 
 func connect_to_server(url: String, identifier: String, key: String, data_version: int = GeneratedProtocol.DEFAULT_DATA_VERSION) -> int:
 	if _peer.get_ready_state() != WebSocketPeer.STATE_CLOSED:
@@ -94,6 +99,8 @@ func connect_to_server(url: String, identifier: String, key: String, data_versio
 	_pending_identifier = identifier
 	_pending_key = key
 	_pending_data_version = data_version
+	_tutorial_mode = clampi(_next_tutorial_mode, 0, 2)
+	_next_tutorial_mode = 0
 	_state = State.CONNECTING
 	var now_ms: int = Time.get_ticks_msec()
 	_state_entered_ms = now_ms
@@ -110,10 +117,10 @@ func connect_to_server(url: String, identifier: String, key: String, data_versio
 		disconnected.emit("connect_failed:%d" % err)
 	return err
 
-
 func disconnect_from_server(reason: String = "client_exit") -> void:
 	_clear_credentials()
 	_clear_deferred_chunks()
+	_next_tutorial_mode = 0
 	_pending_pong = false
 	_local_close_reason = reason
 	if _state == State.CLOSING:
@@ -128,15 +135,12 @@ func disconnect_from_server(reason: String = "client_exit") -> void:
 		if was_active and not _in_close_drain:
 			disconnected.emit("1000:%s" % reason)
 
-
 func is_connected_ready() -> bool:
 	return _state == State.READY and _peer.get_ready_state() == WebSocketPeer.STATE_OPEN
-
 
 func _abort_with_timeout(timeout_tag: String) -> void:
 	protocol_error.emit(timeout_tag)
 	disconnect_from_server(timeout_tag)
-
 
 func poll_network() -> void:
 	if _state == State.DISCONNECTED:
@@ -159,9 +163,7 @@ func poll_network() -> void:
 			_state = State.AUTHENTICATING
 			_state_entered_ms = now_ms
 			_last_rx_ms = now_ms
-			var enc: MsgPack.EncodeResult = WSPacketCodec.encode_auth_login(
-				_pending_identifier, _pending_key, _pending_data_version
-			)
+			var enc: MsgPack.EncodeResult = WSPacketCodec.encode_auth_login(_pending_identifier, _pending_key, _pending_data_version, _tutorial_mode)
 			_clear_credentials()
 			if not enc.ok:
 				protocol_error.emit(enc.error)
@@ -212,14 +214,11 @@ func poll_network() -> void:
 		_state = State.DISCONNECTED
 		disconnected.emit("%d:%s" % [code, reason])
 
-
 static func _is_raw_chunk_delta(raw: PackedByteArray) -> bool:
 	return WSPacketCodec.is_raw_chunk_delta(raw)
 
-
 static func _should_defer_chunk_packet(raw: PackedByteArray, has_deferred: bool = false) -> bool:
 	return WSPacketCodec.should_defer_chunk_packet(raw, SMALL_CHUNK_DELTA_BYTES, has_deferred)
-
 
 func _enqueue_deferred_chunk(pkt: PackedByteArray) -> void:
 	if _deferred_chunk_head > 0 and _deferred_chunk_packets.size() >= MAX_DEFERRED_CHUNK_PACKETS:
@@ -233,7 +232,6 @@ func _enqueue_deferred_chunk(pkt: PackedByteArray) -> void:
 		_deferred_chunk_head = 0
 	_deferred_chunk_packets.append(pkt)
 
-
 func _route_inbound_packet(pkt: PackedByteArray, force_all: bool, priority_pkts: Array[PackedByteArray]) -> void:
 	var has_deferred: bool = _deferred_chunk_head < _deferred_chunk_packets.size()
 	var is_chunk: bool = _is_raw_chunk_delta(pkt)
@@ -241,7 +239,6 @@ func _route_inbound_packet(pkt: PackedByteArray, force_all: bool, priority_pkts:
 		_enqueue_deferred_chunk(pkt)
 	else:
 		priority_pkts.append(pkt)
-
 
 func _drain_inbound_packets(force_all: bool = false) -> void:
 	var active_peer: WebSocketPeer = _peer
@@ -285,13 +282,11 @@ func _drain_inbound_packets(force_all: bool = false) -> void:
 		_deferred_chunk_packets = _deferred_chunk_packets.slice(_deferred_chunk_head)
 		_deferred_chunk_head = 0
 
-
 func _send_encoded(enc: MsgPack.EncodeResult) -> bool:
 	if not enc.ok:
 		protocol_error.emit(enc.error)
 		return false
 	return _send_frame(enc.bytes)
-
 
 func send_move(target_x: int, target_y: int) -> bool:
 	if not is_connected_ready():
@@ -301,7 +296,6 @@ func send_move(target_x: int, target_y: int) -> bool:
 	_seq += 1
 	return true
 
-
 func send_tile_action(action: String, x: int, y: int, slot_index: int = -1) -> bool:
 	if not is_connected_ready():
 		return false
@@ -309,7 +303,6 @@ func send_tile_action(action: String, x: int, y: int, slot_index: int = -1) -> b
 		return false
 	_seq += 1
 	return true
-
 
 func send_ping() -> bool:
 	if not is_connected_ready():
@@ -322,24 +315,20 @@ func send_ping() -> bool:
 		_ping_sent_ms = now_ms
 	return true
 
-
 func send_say_chat(text: String) -> bool:
 	if not is_connected_ready():
 		return false
 	return _send_encoded(WSPacketCodec.encode_say_chat(text))
-
 
 func send_social_cmd(op: String, bond_type: String = "", target: String = "") -> bool:
 	if not is_connected_ready():
 		return false
 	return _send_encoded(WSPacketCodec.encode_social_cmd(op, bond_type, target))
 
-
 func send_admin_cmd(raw_command: String) -> bool:
 	if not is_connected_ready():
 		return false
 	return _send_encoded(WSPacketCodec.encode_admin_cmd(raw_command))
-
 
 func _send_frame(raw: PackedByteArray) -> bool:
 	if raw.size() > MAX_WS_FRAME_BYTES:
@@ -350,7 +339,6 @@ func _send_frame(raw: PackedByteArray) -> bool:
 		protocol_error.emit("ws_send_failed:%d" % send_err)
 		return false
 	return true
-
 
 func _handle_inbound_packet(raw: PackedByteArray) -> void:
 	_last_rx_ms = Time.get_ticks_msec()
@@ -367,13 +355,18 @@ func _handle_inbound_packet(raw: PackedByteArray) -> void:
 	match res.tag:
 		"auth_result":
 			var ok: bool = bool(res.data.get("ok", false))
+			last_tutorial_done = bool(res.data.get("tutorial_done", false))
+			if last_tutorial_done:
+				ClientSettings.ensure_loaded()
+				ClientSettings.set_value("tutorialDone", 1, true)
 			if ok:
 				if _state == State.AUTHENTICATING:
 					_state = State.AUTHED
 					_state_entered_ms = Time.get_ticks_msec()
+				auth_received.emit(res.data)
 			else:
 				disconnect_from_server("auth_rejected")
-			auth_received.emit(res.data)
+				auth_received.emit(res.data)
 		"welcome":
 			if _state != State.AUTHED:
 				protocol_error.emit("unexpected_welcome_state:%d" % int(_state))
@@ -382,6 +375,9 @@ func _handle_inbound_packet(raw: PackedByteArray) -> void:
 			_state = State.READY
 			_state_entered_ms = Time.get_ticks_msec()
 			welcome_received.emit(res.data)
+		GeneratedProtocol.TAG_TUTORIAL_STATE:
+			if _state == State.READY or (_state == State.CLOSING and _local_close_reason == ""):
+				tutorial_state_received.emit(res.data)
 		"pong":
 			_pending_pong = false
 			pong_received.emit(res.data)

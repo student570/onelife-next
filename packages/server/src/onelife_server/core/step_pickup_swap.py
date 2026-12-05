@@ -5,7 +5,12 @@ from __future__ import annotations
 import msgspec
 from onelife_schema import TileAction
 
-from onelife_server.core.containers import compute_effective_speed_mult, is_never_drop
+from onelife_server.core.containers import (
+    compute_effective_speed_mult,
+    is_never_drop,
+    move_contained_metadata_ids,
+    swap_contained_metadata_ids,
+)
 from onelife_server.core.step_helpers import (
     auto_decay_eta,
     lookup_generic_drop_rule,
@@ -81,6 +86,9 @@ def handle_pickup(
     )
     new_speed = compute_effective_speed_mult(
         ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=cur_obj
+    )
+    move_contained_metadata_ids(
+        ("ground", msg.x, msg.y), cur_obj, ("held", p.entity_id, 0), cur_obj, tile.contained_ids
     )
     ctx.local_tiles[coord] = TileSnapshot(object_id=0, metadata_id=0, floor_id=tile.floor_id)
     ctx.local_players[p.entity_id] = msgspec.structs.replace(
@@ -166,6 +174,14 @@ def handle_swap(
     )
     new_speed = compute_effective_speed_mult(
         ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=cur_obj
+    )
+    swap_contained_metadata_ids(
+        ("ground", msg.x, msg.y),
+        cur_obj,
+        tile.contained_ids,
+        ("held", p.entity_id, 0),
+        old_held,
+        p.held_contained_ids,
     )
     ctx.local_tiles[coord] = TileSnapshot(
         object_id=old_held,

@@ -243,6 +243,12 @@ def test_godot_asset_bundle_loader(tmp_path: Path) -> None:
     assert "ASSET_LOADER_OK" in proc.stdout
 
 
+def _godot_no_auto_assets_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["ONELIFE_ASSETS_DIR"] = "none"
+    return env
+
+
 def test_godot_main_scene_smoke() -> None:
     godot = _find_godot()
     proc = subprocess.run(
@@ -256,6 +262,7 @@ def test_godot_main_scene_smoke() -> None:
         ],
         capture_output=True,
         text=True,
+        env=_godot_no_auto_assets_env(),
         timeout=30,
     )
     assert proc.returncode == 0, f"Godot main.tscn smoke failed:\n{proc.stdout}\n{proc.stderr}"

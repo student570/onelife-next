@@ -96,10 +96,17 @@ class ServerRuntime:
                 outbound_queue_size=self._config.outbound_queue_size,
                 tick_engine=tick_engine,
                 persistence=self._persistence,
+                world_bundle=self._world_bundle,
                 idle_timeout_sec=self._config.idle_timeout_sec,
                 allowed_origins=self._config.allowed_origins,
                 allowed_paths=self._config.allowed_paths,
+                max_tutorial_engines=self._config.max_tutorial_engines,
             )
+
+            def _kick_account(email: str, soul_id: str | None = None) -> None:
+                tick_engine.queue_kick_account(email, soul_id)
+                ws_gateway.kick_account_sessions(email, soul_id)
+
             admin_server = InternalAdminServer(
                 host=self._config.admin_host,
                 port=self._config.admin_port,
@@ -110,7 +117,7 @@ class ServerRuntime:
                     connections=ws_gateway.connection_count(),
                 ),
                 account_store=tick_engine.account_store,
-                kick_account_fn=tick_engine.queue_kick_account,
+                kick_account_fn=_kick_account,
             )
 
             stop_event = anyio.Event()
@@ -225,6 +232,7 @@ class ServerRuntime:
                 or ws_gateway.has_pending_disconnects()
             ):
                 ws_gateway.dispatch_broadcast(broadcast)
+            await ws_gateway.step_tutorial_engines(int(time.time() * 1000))
             now = anyio.current_time()
             elapsed = now - t0
             if elapsed > interval:

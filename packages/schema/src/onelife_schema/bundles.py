@@ -226,6 +226,17 @@ class ServerObjectDef(msgspec.Struct, frozen=True):
     cont_tags: tuple[str, ...] = ()
 
 
+class TutorialTileSpec(msgspec.Struct, frozen=True, array_like=True):
+    """Single tile specification from OneLifeData7 `tutorialMaps/*.txt`."""
+
+    x: int
+    y: int
+    biome: int
+    floor_id: int
+    object_id: int
+    contained_ids: tuple[int, ...] = ()
+
+
 class ServerWorldBundle(msgspec.Struct, frozen=True):
     """Standalone gameplay-only MessagePack artifact loaded by packages/server."""
 
@@ -237,6 +248,7 @@ class ServerWorldBundle(msgspec.Struct, frozen=True):
     transitions: tuple[TransitionRule, ...]
     ground_heat: dict[int, float]
     content_settings: dict[str, str] = msgspec.field(default_factory=dict)
+    tutorial_maps: dict[str, tuple[TutorialTileSpec, ...]] = msgspec.field(default_factory=dict)
 
 
 # --- 2. Client Catalog Bundle (Visual metadata + inheritance deltas) ---

@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 import urllib.parse
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -77,6 +78,7 @@ class InitialWorldState:
     curses: list[tuple[str, str]]
     world_meta: dict[str, str]
     property_claims: list[PropertyClaimRow]
+    completed_tutorials: set[str] = field(default_factory=set)
 
 
 def open_readonly_connection(db_path: Path) -> sqlite3.Connection:
@@ -156,6 +158,10 @@ def open_wal_connection(db_path: Path) -> sqlite3.Connection:
                 owner_ancestor_ids_json TEXT NOT NULL DEFAULT '[]',
                 PRIMARY KEY (x, y)
             );
+            CREATE TABLE IF NOT EXISTS tutorial_completions (
+                account_key TEXT PRIMARY KEY,
+                completed_at REAL NOT NULL
+            );
             """
         )
         pc_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(property_claims)").fetchall()}
@@ -222,12 +228,15 @@ def load_initial_world_state(
         )
         for r in pc_rows
     ]
+    tc_rows = conn.execute("SELECT account_key FROM tutorial_completions").fetchall()
+    initial_tutorials = {str(r[0]).strip().lower() for r in tc_rows if str(r[0]).strip()}
     return InitialWorldState(
         chunks=initial_chunks,
         metadata=initial_metadata,
         curses=initial_curses,
         world_meta=initial_world_meta,
         property_claims=initial_property_claims,
+        completed_tutorials=initial_tutorials,
     )
 
 
@@ -254,3 +263,62 @@ def query_chunk_with_retry(
             if attempt == 1:
                 raise
     return None
+
+
+def commit_tutorial_completions(
+    conn: sqlite3.Connection,
+    rows: dict[str, float],
+) -> None:
+    """Persist tutorial completion timestamps with exponential retry on transient lock/busy."""
+    if not rows:
+        return
+    items = list(rows.items())
+    for attempt in range(_COMMIT_MAX_RETRIES):
+        started = False
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            started = True
+            conn.executemany(
+                "INSERT OR REPLACE INTO tutorial_completions(account_key, completed_at) "
+                "VALUES (?, ?)",
+                items,
+            )
+            conn.execute("COMMIT")
+            return
+        except sqlite3.OperationalError as exc:
+            if started and getattr(conn, "in_transaction", True):
+                conn.execute("ROLLBACK")
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt + 1 < _COMMIT_MAX_RETRIES:
+                time.sleep(min(0.5, 0.05 * (2**attempt)))
+                continue
+            raise
+        except BaseException:
+            if started and getattr(conn, "in_transaction", True):
+                conn.execute("ROLLBACK")
+            raise
+
+
+def query_tutorial_completed_with_retry(
+    account_key: str,
+    *,
+    get_conn: Callable[[], sqlite3.Connection],
+    reset_conn: Callable[[], None],
+) -> bool:
+    """Check if account_key exists in tutorial_completions via read-only connection."""
+    for attempt in range(2):
+        try:
+            row = (
+                get_conn()
+                .execute(
+                    "SELECT 1 FROM tutorial_completions WHERE account_key = ? LIMIT 1",
+                    (account_key,),
+                )
+                .fetchone()
+            )
+            return row is not None
+        except sqlite3.Error:
+            reset_conn()
+            if attempt == 1:
+                raise
+    return False

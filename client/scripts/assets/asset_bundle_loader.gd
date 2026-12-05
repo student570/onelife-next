@@ -90,19 +90,19 @@ static func decode_catalog_payload(catalog_path: String, progress_slot: AssetAsy
 func _apply_decoded_catalog(payload: Dictionary, assets_root: String) -> Dictionary:
 	_assets_root = assets_root
 	clear_runtime_texture_caches()
-	_resolved_cache.clear()
-	_search_index.clear()
-	_recipes_by_oid.clear()
-	base_objects.clear()
-	dummy_overrides.clear()
-	sprites.clear()
-	atlas_entries.clear()
-	atlas_pages.clear()
-	ground_textures.clear()
-	sounds.clear()
-	music.clear()
-	i18n_objects_chinese.clear()
-	transitions.clear()
+	_resolved_cache = {}
+	_search_index = []
+	_recipes_by_oid = {}
+	base_objects = {}
+	dummy_overrides = {}
+	sprites = {}
+	atlas_entries = {}
+	atlas_pages = []
+	ground_textures = {}
+	sounds = {}
+	music = {}
+	i18n_objects_chinese = {}
+	transitions = []
 	schema_version = 0
 	data_version = 0
 	loaded = false
@@ -123,7 +123,21 @@ func _apply_decoded_catalog(payload: Dictionary, assets_root: String) -> Diction
 	transitions = _to_arr(payload.get("transitions", []))
 	loaded = true
 	catalog_generation += 1
-	_build_search_and_recipe_indices()
+	if bool(payload.get("prebuilt_indices", false)):
+		var pre_search: Variant = payload.get("search_index", null)
+		if pre_search is Array[Dictionary]:
+			var typed_search: Array[Dictionary] = pre_search
+			_search_index = typed_search
+		else:
+			for entry_v: Variant in _to_arr(pre_search):
+				if entry_v is Dictionary:
+					_search_index.append(entry_v)
+		_recipes_by_oid = _to_dict(payload.get("recipes_by_oid", {}))
+		var pre_resolved: Variant = payload.get("resolved_cache", null)
+		if pre_resolved is Dictionary:
+			_resolved_cache = pre_resolved
+	else:
+		_build_search_and_recipe_indices()
 	return {
 		"ok": true,
 		"schema_version": schema_version,

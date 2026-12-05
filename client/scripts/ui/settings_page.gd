@@ -18,6 +18,7 @@ signal music_volume_changed(volume: float)
 signal hover_highlight_changed(enabled: bool)
 signal check_update_requested(manifest_url: String)
 signal debug_flags_changed(show_fps: bool, show_ping: bool, show_net: bool)
+signal replay_tutorial_requested(mode: int)
 
 var _fs_check: CheckButton = null
 var _bl_check: CheckButton = null
@@ -26,6 +27,9 @@ var _fps_cap_opt: OptionButton = null
 var _ekey_check: CheckButton = null
 var _hover_hi_check: CheckButton = null
 var _tut_check: CheckButton = null
+var _tut_status_lbl: Label = null
+var _replay_tut_btn: Button = null
+var _replay_tut2_btn: Button = null
 var _nochat_check: CheckButton = null
 var _hideui_check: CheckButton = null
 var _mute_check: CheckButton = null
@@ -196,6 +200,9 @@ func open_panel(in_game: bool = false, show_fps: bool = false, show_ping: bool =
 	_ekey_check.button_pressed = ClientSettings.get_int("eKeyForRightClick", 0) == 1
 	_hover_hi_check.button_pressed = ClientSettings.get_int("showMouseOverHighlights", 1) == 1
 	_tut_check.button_pressed = ClientSettings.get_int("tutorialEnabled", 1) == 1
+	if _tut_status_lbl != null:
+		var tut_done: bool = ClientSettings.get_int("tutorialDone", 0) == 1
+		_tut_status_lbl.text = "新手教程状态: 已完成" if tut_done else "新手教程状态: 未完成"
 	_nochat_check.button_pressed = ClientSettings.get_int("noChat", 0) == 1
 	_hideui_check.button_pressed = ClientSettings.get_int("hideGameUI", 0) == 1
 	_mute_check.button_pressed = ClientSettings.get_int("soundEffectsOff", 0) == 1
@@ -324,3 +331,8 @@ func _on_check_update_pressed() -> void:
 		_initial_state["updateManifestUrl"] = url
 	_set_hint("正在检查更新...")
 	check_update_requested.emit(url)
+
+
+func _on_replay_tutorial_pressed(mode: int = 1) -> void:
+	close_panel(true)
+	replay_tutorial_requested.emit(clampi(mode, 1, 2))

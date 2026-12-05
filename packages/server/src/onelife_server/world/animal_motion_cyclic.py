@@ -37,6 +37,10 @@ _NON_CYCLIC_ANIMAL_KEYWORDS: tuple[str, ...] = (
     "rotten",
     "fed ",
     "wounded",
+    "lasso",
+    "roped",
+    "leashed",
+    "paver",
 )
 _STANDALONE_JUVENILE_KEYWORDS: tuple[str, ...] = (
     "lamb",

@@ -66,7 +66,14 @@ def parse_query_int(
     raw = values[0].strip()
     if not raw or not (raw.isascii() and raw.isdigit()):
         return default
-    return max(min_val, min(int(raw), max_val))
+    digits = raw.lstrip("0")
+    if not digits:
+        val = 0
+    elif len(digits) > 18:
+        val = max_val
+    else:
+        val = int(digits)
+    return max(min_val, min(val, max_val))
 
 
 def normalize_and_validate_path(raw_path: str) -> str | None:
@@ -305,7 +312,12 @@ async def send_redirect(stream: SocketStream, conn: h11.Connection, location: st
 
 
 async def send_html(
-    stream: SocketStream, conn: h11.Connection, status_code: int, html: str
+    stream: SocketStream,
+    conn: h11.Connection,
+    status_code: int,
+    html: str,
+    *,
+    head_only: bool = False,
 ) -> None:
     raw = html.encode("utf-8")
     hdrs: list[tuple[bytes, bytes]] = [
@@ -316,6 +328,9 @@ async def send_html(
         (b"connection", b"close"),
     ]
     resp = h11.Response(status_code=status_code, headers=hdrs)
+    if head_only:
+        await stream.send(conn.send(resp) + conn.send(h11.EndOfMessage()))
+        return
     await stream.send(
         conn.send(resp) + conn.send(h11.Data(data=raw)) + conn.send(h11.EndOfMessage())
     )
@@ -381,6 +396,7 @@ async def send_json(
     payload: dict[str, object],
     *,
     extra_headers: list[tuple[bytes, bytes]] | None = None,
+    head_only: bool = False,
 ) -> None:
     safe_payload = sanitize_json_value(payload)
     raw = json.dumps(safe_payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -393,6 +409,9 @@ async def send_json(
     if extra_headers:
         hdrs.extend(extra_headers)
     resp = h11.Response(status_code=status_code, headers=hdrs)
+    if head_only:
+        await stream.send(conn.send(resp) + conn.send(h11.EndOfMessage()))
+        return
     await stream.send(
         conn.send(resp) + conn.send(h11.Data(data=raw)) + conn.send(h11.EndOfMessage())
     )

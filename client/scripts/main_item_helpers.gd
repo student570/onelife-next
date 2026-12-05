@@ -50,9 +50,9 @@ static func is_object_rideable(obj_def: Dictionary) -> bool:
 	if is_floor:
 		return false
 	var speed_mult: float = float(obj_def.get("speed_mult", 1.0))
-	if is_nan(speed_mult) or is_inf(speed_mult) or speed_mult <= 0.0:
-		return false
-	if int(obj_def.get("food_value", 0)) > 0:
+	var num_slots: int = int(obj_def.get("num_slots", 0))
+	var blocks_walk: bool = bool(obj_def.get("blocks_walking", false)) or bool(tags.get("blocks_walking", false))
+	if is_nan(speed_mult) or is_inf(speed_mult) or speed_mult <= 0.0 or (blocks_walk and speed_mult <= 1.0 and num_slots <= 0) or int(obj_def.get("food_value", 0)) > 0:
 		return false
 	var hay: String = (
 		str(obj_def.get("base_name", "")) + " "
@@ -188,7 +188,7 @@ static func is_deadly_weapon(obj_def: Dictionary) -> bool:
 
 static func get_entity_trigger_distance(hdef: Dictionary) -> int:
 	if is_deadly_weapon(hdef):
-		return maxi(2, get_deadly_distance(hdef))
+		return maxi(1, get_deadly_distance(hdef))
 	return 2
 
 

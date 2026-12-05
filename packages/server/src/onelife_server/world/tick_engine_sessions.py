@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
-from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 import msgspec
-from onelife_schema import ChunkDeltaBatch, RoleLevel, TileDelta
+from onelife_schema import ChatEvent, ChunkDeltaBatch, RoleLevel, TileDelta
 
 from onelife_server.core.movement import is_tile_blocked
 from onelife_server.persistence.sqlite_writer import AppendEvent, WriterHealth
-from onelife_server.world.advanced_ops import GridTileView, is_environmental_hazard
-from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord
-from onelife_server.world.decay_ops import find_nearest_empty_tile
+from onelife_server.world.advanced_ops import GridTileView
+from onelife_server.world.chunk_grid import ChunkCoord
 from onelife_server.world.entities import PlayerEntity
 from onelife_server.world.lifecycle_ops import drop_player_belongings
+from onelife_server.world.soul_ops import build_birth_welcome_text
+from onelife_server.world.spawn_safety_ops import (
+    find_reachable_safe_birth_tile_grid,
+    find_safe_eve_spawn,
+    find_unblocked_spawn_tile_grid,
+    has_hazard_within_radius_grid,
+    is_eve_tile_safe,
+)
 
 if TYPE_CHECKING:
     from onelife_server.world.tick_engine import TickEngine
@@ -23,63 +29,58 @@ if TYPE_CHECKING:
 
 def has_hazard_within_radius(engine: TickEngine, cx: int, cy: int, *, radius: int = 2) -> bool:
     objs = engine._world_bundle.objects  # pyright: ignore[reportPrivateUsage]
-    for dy in range(-radius, radius + 1):
-        for dx in range(-radius, radius + 1):
-            t = engine.grid.get_tile(cx + dx, cy + dy)
-            if t.object_id > 0 and is_environmental_hazard(objs.get(t.object_id)):
-                return True
-    return False
+    return has_hazard_within_radius_grid(engine.grid, objs, cx, cy, radius=radius)
 
 
 def find_reachable_safe_birth_tile(
     engine: TickEngine, cx: int, cy: int, now_ms: int, *, max_radius: int = 8
 ) -> tuple[int, int] | None:
     """BFS within connected non-blocking tiles so newborns never teleport through solid walls."""
-    tile_view = GridTileView(engine.grid)
-    world_objects = engine._world_bundle.objects  # pyright: ignore[reportPrivateUsage]
-    visited: set[tuple[int, int]] = {(cx, cy)}
-    queue: deque[tuple[int, int]] = deque([(cx, cy)])
-    while queue:
-        qx, qy = queue.popleft()
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            nx, ny = qx + dx, qy + dy
-            if (nx, ny) in visited or max(abs(nx - cx), abs(ny - cy)) > max_radius:
-                continue
-            visited.add((nx, ny))
-            cc = (nx // CHUNK_SIZE, ny // CHUNK_SIZE)
-            if not engine.grid.has_chunk(cc):
-                engine._ensure_chunk_loaded(cc, now_ms)  # pyright: ignore[reportPrivateUsage]
-            if is_tile_blocked(nx, ny, tile_view, world_objects):
-                continue
-            if engine.grid.get_tile(nx, ny).object_id == 0 and not has_hazard_within_radius(
-                engine, nx, ny, radius=2
-            ):
-                return (nx, ny)
-            queue.append((nx, ny))
-    return None
+    return find_reachable_safe_birth_tile_grid(
+        engine.grid,
+        engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+        cx,
+        cy,
+        ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+        max_radius=max_radius,
+    )
+
+
+def _is_eve_tile_safe(engine: TickEngine, tx: int, ty: int, now_ms: int, ent: PlayerEntity) -> bool:
+    return is_eve_tile_safe(
+        engine.grid,
+        engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+        engine.property_manager,
+        tx,
+        ty,
+        now_ms,
+        ent,
+        ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+        load_persisted_fn=lambda cc: engine._load_persisted_chunk_if_present(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+    )
 
 
 def find_unblocked_spawn_tile(
-    engine: TickEngine, cx: int, cy: int, now_ms: int, *, max_radius: int = 12
+    engine: TickEngine,
+    cx: int,
+    cy: int,
+    now_ms: int,
+    *,
+    max_radius: int = 12,
+    eve_ent: PlayerEntity | None = None,
 ) -> tuple[int, int] | None:
-    tile_view = GridTileView(engine.grid)
-    world_objects = engine._world_bundle.objects  # pyright: ignore[reportPrivateUsage]
-    for r in range(1, max_radius + 1):
-        for dy in range(-r, r + 1):
-            for dx in range(-r, r + 1):
-                if abs(dx) != r and abs(dy) != r:
-                    continue
-                tx, ty = cx + dx, cy + dy
-                cc = (tx // CHUNK_SIZE, ty // CHUNK_SIZE)
-                if not engine.grid.has_chunk(cc):
-                    engine._ensure_chunk_loaded(cc, now_ms)  # pyright: ignore[reportPrivateUsage]
-                if (
-                    engine.grid.get_tile(tx, ty).object_id == 0
-                    and not is_tile_blocked(tx, ty, tile_view, world_objects)
-                    and not has_hazard_within_radius(engine, tx, ty, radius=2)
-                ):
-                    return (tx, ty)
-    return None
+    return find_unblocked_spawn_tile_grid(
+        engine.grid,
+        engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+        engine.property_manager,
+        cx,
+        cy,
+        now_ms,
+        ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+        load_persisted_fn=lambda cc: engine._load_persisted_chunk_if_present(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+        max_radius=max_radius,
+        eve_ent=eve_ent,
+    )
 
 
 def spawn_player_session_impl(
@@ -192,28 +193,24 @@ def spawn_player_session_impl(
         soul_id=soul_id,
         account_email=account_email,
     )
-    if birth.mother_entity_id is not None:
-        mother = engine.entities.get_by_entity_id(birth.mother_entity_id)
-        if mother is not None and mother.has_home:
-            ent.home_x = mother.home_x
-            ent.home_y = mother.home_y
-            ent.has_home = True
-        else:
-            ent.home_x = birth.birth_x
-            ent.home_y = birth.birth_y
-            ent.has_home = True
+    mother = (
+        engine.entities.get_by_entity_id(birth.mother_entity_id)
+        if birth.mother_entity_id is not None
+        else None
+    )
+    if mother is not None and mother.has_home:
+        ent.home_x, ent.home_y = mother.home_x, mother.home_y
     else:
-        ent.home_x = birth.birth_x
-        ent.home_y = birth.birth_y
-        ent.has_home = True
+        ent.home_x, ent.home_y = birth.birth_x, birth.birth_y
+    ent.has_home = True
     if engine._persistence.health == WriterHealth.HEALTHY:  # pyright: ignore[reportPrivateUsage]
-        engine._persistence.enqueue_world_meta(  # pyright: ignore[reportPrivateUsage]
-            "next_entity_id", str(engine.entities.peek_next_id())
-        )
+        pers = engine._persistence  # pyright: ignore[reportPrivateUsage]
+        pers.enqueue_world_meta("next_entity_id", str(engine.entities.peek_next_id()))
         if birth.is_eve:
-            engine._persistence.enqueue_world_meta(  # pyright: ignore[reportPrivateUsage]
-                "eve_spawn_count",
-                str(engine._lineage.eve_spawn_count),  # pyright: ignore[reportPrivateUsage]
+            pers.enqueue_world_meta("eve_spawn_count", str(engine._lineage.eve_spawn_count))  # pyright: ignore[reportPrivateUsage]
+            pers.enqueue_world_meta(
+                "cursed_spawn_count",
+                str(engine._lineage.cursed_spawn_count),  # pyright: ignore[reportPrivateUsage]
             )
     if prior_curse > 0:
         ent.curse_score = prior_curse
@@ -233,21 +230,23 @@ def spawn_player_session_impl(
     world_objects = engine._world_bundle.objects  # pyright: ignore[reportPrivateUsage]
     tile_blocked = is_tile_blocked(ent.x, ent.y, tile_view, world_objects)
     need_relocate = (
-        tile_blocked
-        or (birth.is_eve and engine.grid.get_tile(ent.x, ent.y).object_id != 0)
-        or has_hazard_within_radius(engine, ent.x, ent.y, radius=2)
+        not _is_eve_tile_safe(engine, ent.x, ent.y, now_ms, ent)
+        if birth.is_eve
+        else (tile_blocked or has_hazard_within_radius(engine, ent.x, ent.y, radius=2))
     )
     if need_relocate:
         if birth.is_eve:
-            clear_spot = find_unblocked_spawn_tile(engine, ent.x, ent.y, now_ms, max_radius=12)
-            if clear_spot is None:
-                clear_spot = find_nearest_empty_tile(
-                    engine.grid,
-                    ent.x,
-                    ent.y,
-                    max_radius=8,
-                    ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
-                )
+            clear_spot = find_safe_eve_spawn(
+                engine.grid,
+                world_objects,
+                engine.property_manager,
+                ent.x,
+                ent.y,
+                now_ms,
+                ent,
+                ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+                load_persisted_fn=lambda cc: engine._load_persisted_chunk_if_present(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
+            )
         else:
             clear_spot = find_reachable_safe_birth_tile(engine, ent.x, ent.y, now_ms, max_radius=8)
             if clear_spot is None and tile_blocked:
@@ -259,8 +258,35 @@ def spawn_player_session_impl(
             ready_aoi = engine._prepare_login_aoi(ent.x, ent.y, now_ms)  # pyright: ignore[reportPrivateUsage]
     ent.aoi_chunks = ready_aoi
     engine._pending_dirty_eids.add(ent.entity_id)  # pyright: ignore[reportPrivateUsage]
+    if not engine.is_tutorial and ent.session_id > 0:
+        welcome_pkt = msgspec.msgpack.encode(
+            ChatEvent(0, "SYSTEM", build_birth_welcome_text(ent), is_system=True)
+        )
+        engine._pending_social_packets.setdefault(ent.session_id, []).append(welcome_pkt)  # pyright: ignore[reportPrivateUsage]
     batches = [engine.grid.build_chunk_delta_batch(c) for c in sorted(ready_aoi)]
     return ent, batches
+
+
+def _drop_belongings(
+    engine: TickEngine,
+    ent: PlayerEntity,
+    now_ms: int,
+    changed_tiles_by_chunk: dict[ChunkCoord, list[TileDelta]],
+    ensure_chunk_fn: Callable[[ChunkCoord], None],
+) -> None:
+    drop_player_belongings(
+        ent,
+        grid=engine.grid,
+        timing_wheel=engine.timing_wheel,
+        transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
+        epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
+        now_ms=now_ms,
+        changed_tiles_by_chunk=changed_tiles_by_chunk,
+        ensure_chunk_fn=ensure_chunk_fn,
+        world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
+        property_manager=engine.property_manager,
+        entities=engine.entities,
+    )
 
 
 def handle_player_disconnect_impl(
@@ -278,18 +304,12 @@ def handle_player_disconnect_impl(
         engine.entities.detach_session(session_id, now_ms)
         engine._pending_dirty_eids.add(ent.entity_id)  # pyright: ignore[reportPrivateUsage]
         return
-    drop_player_belongings(
+    _drop_belongings(
+        engine,
         ent,
-        grid=engine.grid,
-        timing_wheel=engine.timing_wheel,
-        transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
-        epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
-        now_ms=now_ms,
-        changed_tiles_by_chunk=engine._pending_tile_changes,  # pyright: ignore[reportPrivateUsage]
-        ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
-        world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
-        property_manager=engine.property_manager,
-        entities=engine.entities,
+        now_ms,
+        engine._pending_tile_changes,  # pyright: ignore[reportPrivateUsage]
+        lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
     )
     engine.property_manager.handle_owner_death(
         ent,
@@ -307,18 +327,12 @@ def shutdown_drop_all_players_impl(engine: TickEngine) -> int:
         now_ms = engine._last_tick_ms  # pyright: ignore[reportPrivateUsage]
     dropped_count = 0
     for ent in list(engine.entities.all_entities()):
-        drop_player_belongings(
+        _drop_belongings(
+            engine,
             ent,
-            grid=engine.grid,
-            timing_wheel=engine.timing_wheel,
-            transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
-            epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
-            now_ms=now_ms,
-            changed_tiles_by_chunk=engine._pending_tile_changes,  # pyright: ignore[reportPrivateUsage]
-            ensure_chunk_fn=lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
-            world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
-            property_manager=engine.property_manager,
-            entities=engine.entities,
+            now_ms,
+            engine._pending_tile_changes,  # pyright: ignore[reportPrivateUsage]
+            lambda cc: engine._ensure_chunk_loaded(cc, now_ms),  # pyright: ignore[reportPrivateUsage]
         )
         engine._release_carry_links(ent)  # pyright: ignore[reportPrivateUsage]
         engine._lineage.clear_entity(ent.entity_id)  # pyright: ignore[reportPrivateUsage]
@@ -328,15 +342,15 @@ def shutdown_drop_all_players_impl(engine: TickEngine) -> int:
         dropped_count += 1
     engine._flush_dirty_chunks()  # pyright: ignore[reportPrivateUsage]
     if engine._persistence.health == WriterHealth.HEALTHY:  # pyright: ignore[reportPrivateUsage]
-        engine._persistence.enqueue_world_meta(  # pyright: ignore[reportPrivateUsage]
-            "next_entity_id", str(engine.entities.peek_next_id())
-        )
-        engine._persistence.enqueue_world_meta(  # pyright: ignore[reportPrivateUsage]
-            "eve_spawn_count",
-            str(engine._lineage.eve_spawn_count),  # pyright: ignore[reportPrivateUsage]
+        pers = engine._persistence  # pyright: ignore[reportPrivateUsage]
+        pers.enqueue_world_meta("next_entity_id", str(engine.entities.peek_next_id()))
+        pers.enqueue_world_meta("eve_spawn_count", str(engine._lineage.eve_spawn_count))  # pyright: ignore[reportPrivateUsage]
+        pers.enqueue_world_meta(
+            "cursed_spawn_count",
+            str(engine._lineage.cursed_spawn_count),  # pyright: ignore[reportPrivateUsage]
         )
         for mk, mv in engine._advanced.export_world_meta().items():  # pyright: ignore[reportPrivateUsage]
-            engine._persistence.enqueue_world_meta(mk, mv)  # pyright: ignore[reportPrivateUsage]
+            pers.enqueue_world_meta(mk, mv)
     return dropped_count
 
 
@@ -349,19 +363,7 @@ def _expire_detached_entity(
     ensure_chunk_fn: Callable[[ChunkCoord], None],
 ) -> None:
     """Drop belongings, release carry/social/lineage state, and remove a detached entity."""
-    drop_player_belongings(
-        ent,
-        grid=engine.grid,
-        timing_wheel=engine.timing_wheel,
-        transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
-        epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
-        now_ms=now_ms,
-        changed_tiles_by_chunk=changed_tiles_by_chunk,
-        ensure_chunk_fn=ensure_chunk_fn,
-        world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
-        property_manager=engine.property_manager,
-        entities=engine.entities,
-    )
+    _drop_belongings(engine, ent, now_ms, changed_tiles_by_chunk, ensure_chunk_fn)
     engine._release_carry_links(ent)  # pyright: ignore[reportPrivateUsage]
     ent.aoi_chunks.clear()
     engine.property_manager.handle_owner_death(
@@ -423,19 +425,7 @@ def process_kicked_players(
 
     def _drop_once(ent: PlayerEntity) -> None:
         if ent.entity_id not in dropped_kicked_eids:
-            drop_player_belongings(
-                ent,
-                grid=engine.grid,
-                timing_wheel=engine.timing_wheel,
-                transition_index=engine._transition_index,  # pyright: ignore[reportPrivateUsage]
-                epoch_seconds=engine._epoch_seconds,  # pyright: ignore[reportPrivateUsage]
-                now_ms=now_ms,
-                changed_tiles_by_chunk=changed_tiles_by_chunk,
-                ensure_chunk_fn=ensure_chunk_fn,
-                world_objects=engine._world_bundle.objects,  # pyright: ignore[reportPrivateUsage]
-                property_manager=engine.property_manager,
-                entities=engine.entities,
-            )
+            _drop_belongings(engine, ent, now_ms, changed_tiles_by_chunk, ensure_chunk_fn)
             dropped_kicked_eids.add(ent.entity_id)
 
     def _remove_offline(ent: PlayerEntity) -> None:

@@ -181,8 +181,9 @@ func _test_keybinds_and_reconnect_and_death() -> void:
 	_assert(hud.close_active_secondary_modal() and not hud.keybinds_modal.visible, "ESC must close KeybindsModal")
 
 	# ReconnectModal signals & return to login
-	var counts: Dictionary = {"reconn": 0}
+	var counts: Dictionary = {"reconn": 0, "death_rejoin": 0}
 	var _ce: int = hud.reconnect_requested.connect(func() -> void: counts["reconn"] = int(counts["reconn"]) + 1)
+	_ce = hud.death_rejoin_requested.connect(func() -> void: counts["death_rejoin"] = int(counts["death_rejoin"]) + 1)
 	hud.show_reconnect_modal("服务端重启维护", true)
 	_assert(hud.reconnect_modal.is_modal_open() and hud.reconnect_modal.get_reason_text().contains("服务端重启维护"), "ReconnectModal must show reason")
 	hud.reconnect_modal._on_reconnect_pressed()
@@ -195,7 +196,10 @@ func _test_keybinds_and_reconnect_and_death() -> void:
 	hud.show_death_modal({"character_name": "Lin", "age_years": 31, "death_reason": "suicide", "yum_bonus": 4, "active_bond_count": 1})
 	_assert(hud.death_modal.get_summary_text().contains("自我了断"), "suicide must map to 自我了断")
 	hud.death_modal._on_rejoin_pressed()
-	_assert(int(counts["reconn"]) == 2 and not hud.death_modal.is_modal_open(), "Rejoin button must emit reconnect_requested and close modal")
+	_assert(
+		int(counts["death_rejoin"]) == 1 and int(counts["reconn"]) == 1 and not hud.death_modal.visible and not hud.death_modal.is_modal_open(),
+		"Rejoin button must emit death_rejoin_requested without incrementing reconnect_requested and close modal"
+	)
 	hud.free()
 
 

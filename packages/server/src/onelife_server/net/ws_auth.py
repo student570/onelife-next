@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from typing import cast
 
 import anyio
 import msgspec
@@ -15,6 +17,7 @@ from onelife_schema import (
     AuthErrorCode,
     AuthLogin,
     AuthResult,
+    ChunkDeltaBatch,
     ClientMsg,
     DeathSummary,
     EntityDeltaBatch,
@@ -29,17 +32,19 @@ from wsproto.frame_protocol import CloseReason
 from onelife_server.observability.logging import get_logger
 from onelife_server.persistence.sqlite_writer import PersistenceWorker
 from onelife_server.world.broadcaster import encode_chunk_batches_bounded
+from onelife_server.world.entities import PlayerEntity
 from onelife_server.world.tick_engine import TickEngine
 
 WsSendFn = Callable[[wsproto.events.Event], Awaitable[None]]
+SpawnTutorialFn = Callable[
+    [int, str, int, RoleLevel, str | None, str, str],
+    tuple[PlayerEntity, list[ChunkDeltaBatch], TickEngine],
+]
 _log = get_logger("ws_auth")
 
-_LOGIN_FAIL_WINDOW_SEC: float = 60.0
-_LOGIN_FAIL_THRESHOLD: int = 5
-_LOGIN_IP_FAIL_THRESHOLD: int = 20
-_LOGIN_MAX_BACKOFF_SEC: float = 60.0
-_LOGIN_TRACKER_MAX_KEYS: int = 4096
-_LOGIN_MAX_INFLIGHT_PER_IP: int = 4
+_LOGIN_FAIL_WINDOW_SEC, _LOGIN_FAIL_THRESHOLD = 60.0, 5
+_LOGIN_IP_FAIL_THRESHOLD, _LOGIN_MAX_BACKOFF_SEC = 20, 60.0
+_LOGIN_TRACKER_MAX_KEYS, _LOGIN_MAX_INFLIGHT_PER_IP = 4096, 4
 
 
 class LoginRateLimiter:
@@ -185,8 +190,7 @@ async def _reject_login(
     err_pkt = encode_msg(AuthResult(ok=False, error_code=error_code, message=message))
     with anyio.move_on_after(1.0):
         await ws_send(wsproto.events.Message(data=err_pkt))
-    # Give WebSocket clients (e.g. Godot WebSocketPeer) a brief window to drain AuthResult
-    # before the Close frame + TCP FIN clears their inbound buffer.
+    # Brief drain window for clients before Close frame + TCP FIN.
     await anyio.sleep(0.05)
     await send_close_bounded(ws_send, close_reason, close_text or error_code)
     return False
@@ -247,6 +251,8 @@ async def handle_unauthenticated_login(
     peer_ip: str = "",
     rate_limiter: LoginRateLimiter | None = None,
     pending_post_auth_packets: list[bytes] | None = None,
+    spawn_tutorial_fn: SpawnTutorialFn | None = None,
+    on_auth_account: Callable[[int, str, str | None], None] | None = None,
 ) -> bool:
     """Validate AuthLogin, authenticate, spawn player, and emit WelcomeSnapshot + AOI."""
     if not isinstance(msg, AuthLogin):
@@ -334,11 +340,17 @@ async def handle_unauthenticated_login(
         )
 
     limiter.reset(peer_ip, msg.identifier)
+    account_key = (auth_dec.canonical_email or auth_dec.soul_id or msg.identifier).strip().lower()
+    is_done_fn: object = getattr(persistence, "is_tutorial_completed", None)
+    tutorial_done = bool(is_done_fn(account_key)) if callable(is_done_fn) and account_key else False
+    is_tutorial = msg.tutorial_mode in (1, 2) and spawn_tutorial_fn is not None
 
-    # When local auth is disabled and no real account matched, prevent unauthenticated
-    # identifier spoofing from hijacking another player's disconnected entity.
     spawn_identifier = (msg.identifier or "").strip() or "player"
-    if not tick_engine.account_store.require_local_auth and auth_dec.canonical_email == "":
+    if (
+        not is_tutorial
+        and not tick_engine.account_store.require_local_auth
+        and auth_dec.canonical_email == ""
+    ):
         detached = tick_engine.entities.find_disconnected_by_account(
             soul_id=None, account_email="", identifier=spawn_identifier.strip()
         )
@@ -346,36 +358,50 @@ async def handle_unauthenticated_login(
             spawn_identifier = f"guest_{session_id}_{secrets.token_hex(4)}"
 
     try:
-        ent, aoi_batches = tick_engine.spawn_player_session(
-            session_id,
-            spawn_identifier,
-            role=auth_dec.role,
-            soul_id=auth_dec.soul_id,
-            account_email=auth_dec.canonical_email,
-        )
+        if is_tutorial and spawn_tutorial_fn is not None:
+            ent, aoi_batches, active_engine = spawn_tutorial_fn(
+                session_id,
+                spawn_identifier,
+                msg.tutorial_mode,
+                auth_dec.role,
+                auth_dec.soul_id,
+                auth_dec.canonical_email,
+                account_key,
+            )
+        else:
+            ent, aoi_batches = tick_engine.spawn_player_session(
+                session_id,
+                spawn_identifier,
+                role=auth_dec.role,
+                soul_id=auth_dec.soul_id,
+                account_email=auth_dec.canonical_email,
+            )
+            active_engine = tick_engine
     except (OverflowError, RuntimeError) as exc:
         _log.warning("ws_login_spawn_rejected", session_id=session_id, error=str(exc))
+        is_tut_full = isinstance(exc, RuntimeError) and str(exc) == "tutorial_capacity_full"
         return await _reject_login(
             ws_send=ws_send,
             send_close_bounded=send_close_bounded,
-            error_code="server_busy",
-            message="persistence_backpressure",
+            error_code=AuthErrorCode.SERVER_BUSY,
+            message="当前教程人数较多，请稍后再试" if is_tut_full else "persistence_backpressure",
             close_reason=CloseReason.TRY_AGAIN_LATER,
         )
 
-    snapshot_tick = tick_engine.tick_count
+    if on_auth_account is not None and bool(auth_dec.canonical_email or auth_dec.soul_id):
+        on_auth_account(session_id, account_key, auth_dec.soul_id)
+    snapshot_tick = active_engine.tick_count
     try:
-        birth = tick_engine.get_birth_context(ent)
-        await _enqueue_with_timeout(
-            send_stream,
-            encode_msg(
-                AuthResult(
-                    ok=True,
-                    role=ent.role,
-                    soul_id=ent.soul_id if ent.age >= 18.0 else None,
-                )
-            ),
+        birth = active_engine.get_birth_context(ent)
+        auth_pkt = encode_msg(
+            AuthResult(
+                ok=True,
+                role=ent.role,
+                soul_id=ent.soul_id if ent.age >= 18.0 else None,
+                tutorial_done=tutorial_done,
+            )
         )
+        await _enqueue_with_timeout(send_stream, auth_pkt)
         await _enqueue_with_timeout(
             send_stream,
             encode_msg(
@@ -392,6 +418,8 @@ async def handle_unauthenticated_login(
                     home_x=ent.home_x,
                     home_y=ent.home_y,
                     has_home=ent.has_home,
+                    is_tutorial=is_tutorial,
+                    tutorial_map=active_engine.tutorial_map if is_tutorial else "",
                 )
             ),
         )
@@ -405,36 +433,23 @@ async def handle_unauthenticated_login(
             ):
                 await _enqueue_with_timeout(send_stream, frame)
         now_ms = int(time.time() * 1000)
-        await _enqueue_with_timeout(
-            send_stream,
-            encode_msg(
-                EntityDeltaBatch(
-                    server_tick=snapshot_tick,
-                    entities=(ent.to_delta(now_ms=now_ms),),
-                )
-            ),
+        ent_pkt = encode_msg(
+            EntityDeltaBatch(server_tick=snapshot_tick, entities=(ent.to_delta(now_ms=now_ms),))
         )
-        if tick_engine.social.bond_count(ent.entity_id) > 0:
+        await _enqueue_with_timeout(send_stream, ent_pkt)
+        if active_engine.social.bond_count(ent.entity_id) > 0:
             await _enqueue_with_timeout(
                 send_stream,
-                tick_engine.social.build_social_update(ent.entity_id, tick_engine.entities),
+                active_engine.social.build_social_update(ent.entity_id, active_engine.entities),
             )
-        pending_invite_pkt = tick_engine.social.build_pending_invite_event(
-            ent.entity_id, tick_engine.entities, now_ms
+        pending_invite_pkt = active_engine.social.build_pending_invite_event(
+            ent.entity_id, active_engine.entities, now_ms
         )
         if pending_invite_pkt is not None:
             await _enqueue_with_timeout(send_stream, pending_invite_pkt)
         if ent.vog_enabled and ent.role == RoleLevel.ADMIN:
-            await _enqueue_with_timeout(
-                send_stream,
-                encode_msg(
-                    VogStateUpdate(
-                        enabled=True,
-                        center_x=ent.x,
-                        center_y=ent.y,
-                    )
-                ),
-            )
+            vog_pkt = encode_msg(VogStateUpdate(enabled=True, center_x=ent.x, center_y=ent.y))
+            await _enqueue_with_timeout(send_stream, vog_pkt)
         if pending_post_auth_packets is not None:
             while pending_post_auth_packets:
                 queued = list(pending_post_auth_packets)
@@ -450,11 +465,22 @@ async def handle_unauthenticated_login(
         anyio.BrokenResourceError,
     ):
         await _flush_terminal_pending_packets(pending_post_auth_packets, ws_send)
-        tick_engine.handle_player_disconnect(session_id)
+        active_engine.handle_player_disconnect(session_id, force_drop=is_tutorial)
         return False
     except BaseException:
         if pending_post_auth_packets is not None:
             pending_post_auth_packets.clear()
-        tick_engine.handle_player_disconnect(session_id)
+        active_engine.handle_player_disconnect(session_id, force_drop=is_tutorial)
         raise
     return True
+
+
+def resolve_tutorial_factory() -> Callable[..., TickEngine]:
+    raw: object = getattr(
+        importlib.import_module("onelife_server.world.tutorial_ops"),
+        "create_tutorial_engine",
+        None,
+    )
+    if not callable(raw):
+        raise RuntimeError("tutorial_ops.create_tutorial_engine is unavailable")
+    return cast(Callable[..., TickEngine], raw)

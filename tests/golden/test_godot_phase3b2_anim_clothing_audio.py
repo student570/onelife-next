@@ -283,10 +283,21 @@ def test_godot_phase3b2_anim_clothing_audio(tmp_path: Path) -> None:
         "--assets-root",
         str(assets_dir),
     ]
-    real_dir = REPO_ROOT / "dist" / "assets" / "v437"
-    if (real_dir / "client_animations.msgpack").is_file():
+    real_dir: Path | None = None
+    for candidate in (REPO_ROOT / "dist" / "assets", REPO_ROOT / "dist" / "assets" / "v437"):
+        if (candidate / "client_catalog.msgpack").is_file() and (
+            candidate / "client_animations.msgpack"
+        ).is_file():
+            real_dir = candidate
+            break
+    if real_dir is not None:
         cmd.extend(["--real-root", str(real_dir)])
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        timeout=90 if real_dir is not None else 30,
+    )
     assert proc.returncode == 0, f"Godot Phase 3B-2.5 test failed:\n{proc.stdout}\n{proc.stderr}"
     assert "PHASE3B2_ANIM_CLOTHING_AUDIO_OK" in proc.stdout

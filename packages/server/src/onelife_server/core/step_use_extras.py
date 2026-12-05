@@ -424,3 +424,25 @@ def maybe_append_bare_hand_animal_hint(
         ctx.system_hints.append(
             (p.entity_id, f"无法空手猎杀 {label}，请手持弓箭、小刀或套索等工具进行互动")
         )
+
+
+CLEAR_HELD_FIELDS: dict[str, object] = {
+    "held_object_id": 0,
+    "held_contained_ids": (),
+    "held_contained_etas_ms": (),
+    "held_decay_eta_ms": 0,
+    "held_decay_time_stretch": 1.0,
+    "held_metadata_id": 0,
+    "held_contained_sub_ids": (),
+    "held_contained_sub_etas_ms": (),
+}
+CLEAR_MOUNT_FIELDS: dict[str, object] = {
+    "mounted_object_id": 0,
+    "mounted_contained_ids": (),
+    "mounted_contained_etas_ms": (),
+    "mounted_decay_eta_ms": 0,
+    "mounted_metadata_id": 0,
+    "mounted_decay_time_stretch": 1.0,
+    "mounted_contained_sub_ids": (),
+    "mounted_contained_sub_etas_ms": (),
+}

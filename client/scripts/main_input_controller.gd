@@ -221,12 +221,14 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 					main._handle_right_click(base_tile, m_tile)
 			elif is_instance_valid(main.ws_client):
 				var _ok: bool = main.ws_client.send_tile_action("pickup", base_tile.x, base_tile.y)
+				main.world_view.play_local_action_feedback("pickup", 0)
 		KEY_Q:
 			if main._vog_active:
 				return
 			main._clear_click_path()
 			if is_instance_valid(main.ws_client):
 				var _ok: bool = main.ws_client.send_tile_action("drop", base_tile.x, base_tile.y)
+				main.world_view.play_local_action_feedback("drop", 0)
 		KEY_F:
 			if main._vog_active:
 				return
@@ -249,6 +251,7 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 			main._clear_click_path()
 			if is_instance_valid(main.ws_client):
 				var _ok: bool = main.ws_client.send_tile_action("swap", base_tile.x, base_tile.y)
+				main.world_view.play_local_action_feedback("swap", 0)
 		KEY_M:
 			if main._vog_active:
 				return
@@ -262,6 +265,15 @@ static func _handle_gameplay_key(main: OneLifeMain, kev: InputEventKey, vp: View
 					var mount_tile: Vector2i = main._find_mount_target_tile(base_tile)
 					var _ok: bool = main.ws_client.send_tile_action("mount", mount_tile.x, mount_tile.y)
 		KEY_T:
+			if kev.shift_pressed and main._has_last_hover_tile and is_instance_valid(main.hud) and is_instance_valid(main.hud.recipe_panel):
+				var hover_oid: int = WorldViewQueries.get_hover_object_id_for_tile(main.world_view, main._last_hover_tile)
+				if hover_oid > 0:
+					if not main.hud.recipe_panel.visible:
+						_toggle_modal_panel(main, "recipe", vp)
+					main.hud.recipe_panel.select_object(hover_oid)
+					if vp != null:
+						vp.set_input_as_handled()
+					return
 			_toggle_modal_panel(main, "recipe", vp)
 		KEY_H:
 			_toggle_modal_panel(main, "keybinds", vp)
@@ -309,10 +321,13 @@ static func _handle_mouse_button(main: OneLifeMain, mev: InputEventMouseButton) 
 	if not mev.pressed:
 		return
 	if mev.button_index == MOUSE_BUTTON_WHEEL_UP:
-		main.world_view.adjust_zoom(0.1)
+		main.world_view.adjust_zoom(1.0)
 		return
 	if mev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-		main.world_view.adjust_zoom(-0.1)
+		main.world_view.adjust_zoom(-1.0)
+		return
+	if mev.button_index == MOUSE_BUTTON_MIDDLE:
+		main.world_view.reset_zoom()
 		return
 	if not main._vog_active:
 		var tile: Vector2i = main.world_view.screen_to_tile(mev.position)

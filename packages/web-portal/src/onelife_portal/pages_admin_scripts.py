@@ -200,7 +200,7 @@ ADMIN_SCRIPT: str = """  <script>
       clearNode(body);
       for (const x of (d.items || [])) {
         const ts = x.tsMs || x.ts_ms || '';
-        const act = x.action || x.event_type || '';
+        const act = x.action || x.event_type || (x.cmd ? 'ingame_cmd' : '');
         const detail = {};
         const skip = new Set(['seq', 'tsMs', 'ts_ms', 'action', 'event_type']);
         for (const [k, v] of Object.entries(x)) {

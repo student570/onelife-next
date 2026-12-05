@@ -30,6 +30,13 @@ class PendingInvite:
     expires_at_ms: int
 
 
+_BOND_TYPE_ZH: dict[str, str] = {
+    "lover": "恋人",
+    "bestie": "挚友",
+    "bro": "兄弟",
+    "family": "家人",
+}
+
 _BOND_REASON_ZH: dict[str, str] = {
     "invalid_bond_type": "无效的关系类型（仅支持 lover/bestie/bro/family）",
     "invalid_partner": "无效的目标玩家",
@@ -53,6 +60,18 @@ class RelationHistoryRecord(msgspec.Struct, frozen=True):
 def _public_label(ent: PlayerEntity) -> str:
     """Return safe public player label without ever exposing private `identifier`."""
     return ent.character_name.upper()[:32] if ent.character_name else f"#{ent.entity_id}"
+
+
+def _bond_label(bond_type: str) -> str:
+    return _BOND_TYPE_ZH.get(bond_type, bond_type)
+
+
+def _direction_zh(dx: int, dy: int) -> str:
+    if dx == 0 and dy == 0:
+        return "同格"
+    ew = "东" if dx > 0 else ("西" if dx < 0 else "")
+    ns = "北" if dy > 0 else ("南" if dy < 0 else "")
+    return f"{ew}{ns}" if (ew and ns) else (ew or ns)
 
 
 def _enqueue_pkt(ent: PlayerEntity, raw: bytes, per_session: dict[int, list[bytes]]) -> None:
@@ -133,7 +152,9 @@ def handle_social_command(
             expires_in_sec=INVITE_EXPIRE_MS / 1000.0,
         )
         _enqueue_pkt(target, msgspec.msgpack.encode(inv_evt), per_session)
-        send_social_sys(actor, f"已向 {_public_label(target)} 发送 {btype} 邀约", per_session)
+        send_social_sys(
+            actor, f"已向 {_public_label(target)} 发送 {_bond_label(btype)} 邀约", per_session
+        )
     elif op == "accept":
         inv = manager._invites_by_target.pop(actor.entity_id, None)  # pyright: ignore[reportPrivateUsage]
         if inv is None or inv.expires_at_ms < now_ms:
@@ -194,14 +215,15 @@ def handle_social_command(
             manager.build_social_update(actor.entity_id, entities, "结缘成功", clear_invite=True),
             per_session,
         )
+        bond_zh = _bond_label(inv.bond_type)
         send_social_sys(
             sender,
-            f"已与 {_public_label(actor)} 结缘 ({inv.bond_type})",
+            f"已与 {_public_label(actor)} 结缘（{bond_zh}）",
             per_session,
         )
         send_social_sys(
             actor,
-            f"已与 {_public_label(sender)} 结缘 ({inv.bond_type})",
+            f"已与 {_public_label(sender)} 结缘（{bond_zh}）",
             per_session,
         )
         rec = RelationHistoryRecord(
@@ -323,7 +345,7 @@ def handle_social_command(
                 for pid, bt in my_bonds.items():
                     peer = entities.get_by_entity_id(pid)
                     label = _public_label(peer) if peer is not None else f"#{pid}"
-                    parts.append(f"{bt}:{label}")
+                    parts.append(f"{_bond_label(bt)}:{label}")
                 send_social_sys(actor, f"当前关系: {', '.join(parts)}", per_session)
             else:
                 send_social_sys(actor, "当前暂无社交关系", per_session)
@@ -346,7 +368,11 @@ def handle_social_command(
         for pid, bt in manager._bonds.get(actor.entity_id, {}).items():  # pyright: ignore[reportPrivateUsage]
             if (p := entities.get_by_entity_id(pid)) is not None:
                 label = _public_label(p)
-                lines.append(f"{bt}:{label}({p.x - actor.x:+d},{p.y - actor.y:+d})")
+                dx = p.x - actor.x
+                dy = p.y - actor.y
+                dist = max(abs(dx), abs(dy))
+                direction = _direction_zh(dx, dy)
+                lines.append(f"{_bond_label(bt)}:{label}({dx:+d},{dy:+d}) 距{dist}格 {direction}")
         find_msg = ", ".join(lines) if lines else "暂无伙伴"
         _enqueue_pkt(
             actor,

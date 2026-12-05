@@ -8,6 +8,8 @@ from onelife_schema import ServerObjectDef, TileAction
 from onelife_server.core.containers import (
     compute_effective_speed_mult,
     is_never_drop,
+    move_contained_metadata_ids,
+    sync_transformed_container_metadata,
     transform_container_contents_with_subs,
 )
 from onelife_server.core.movement import is_tile_blocked
@@ -220,6 +222,17 @@ def _handle_transition_drop(
     new_speed = compute_effective_speed_mult(
         ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=new_actor
     )
+    sync_transformed_container_metadata(
+        ("held", p.entity_id, 0),
+        dropped_id,
+        p.held_contained_ids,
+        ("held", p.entity_id, 0),
+        new_actor,
+        kept_h_ids,
+        dst_b_key=("ground", t_drop_coord[0], t_drop_coord[1]),
+        dst_b_oid=new_obj_id,
+        dst_b_ids=kept_t_ids,
+    )
     ctx.local_tiles[t_drop_coord] = TileSnapshot(
         object_id=new_obj_id,
         contained_ids=kept_t_ids,
@@ -426,6 +439,13 @@ def handle_drop_object(
     )
     new_speed = compute_effective_speed_mult(
         ctx.world_objects, dict(p.clothing_slots), p.mounted_object_id, held_object_id=0
+    )
+    move_contained_metadata_ids(
+        ("held", p.entity_id, 0),
+        dropped_id,
+        ("ground", drop_coord[0], drop_coord[1]),
+        dropped_id,
+        p.held_contained_ids,
     )
     ctx.local_tiles[drop_coord] = TileSnapshot(
         object_id=dropped_id,

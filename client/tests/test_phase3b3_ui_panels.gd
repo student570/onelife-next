@@ -88,6 +88,7 @@ func _run_ui_tests() -> bool:
 		push_error("make_social_cmd bounds check failed")
 		return false
 
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
 	var main_node: Node = packed.instantiate()
 	root.add_child(main_node)

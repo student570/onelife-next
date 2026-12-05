@@ -7,6 +7,7 @@ const DEFAULT_ENDPOINT_FILE: String = "res://assets/client_endpoint.txt"
 const FALLBACK_WS_URL: String = "ws://127.0.0.1:8005"
 
 signal login_requested(url: String, identifier: String, key: String)
+signal tutorial_requested(url: String, identifier: String, key: String)
 signal cancel_login_requested
 signal settings_requested
 signal quit_game_requested
@@ -16,6 +17,7 @@ var id_edit: LineEdit = null
 var key_edit: LineEdit = null
 var status_lbl: Label = null
 var login_btn: Button = null
+var tutorial_btn: Button = null
 var cancel_btn: Button = null
 var key_toggle_btn: Button = null
 var version_badge_lbl: Label = null
@@ -153,6 +155,14 @@ func _init() -> void:
 	)
 	login_row.add_child(cancel_btn)
 
+	# Tutorial entry button
+	tutorial_btn = UiTheme.make_button("新手教程（推荐）")
+	tutorial_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tutorial_btn.custom_minimum_size = Vector2(0.0, 32.0)
+	_ce = tutorial_btn.pressed.connect(submit_tutorial)
+	vbox.add_child(tutorial_btn)
+	refresh_tutorial_button()
+
 	# Footer actions
 	var foot_row: HBoxContainer = HBoxContainer.new()
 	foot_row.add_theme_constant_override("separation", 8)
@@ -281,6 +291,42 @@ func submit_login() -> void:
 	login_requested.emit(_pending_url, _pending_identifier, key)
 
 
+func refresh_tutorial_button() -> void:
+	if tutorial_btn == null:
+		return
+	ClientSettings.ensure_loaded()
+	var done: bool = ClientSettings.get_int("tutorialDone", 0) == 1
+	if done:
+		tutorial_btn.text = "重玩新手教程（已完成）"
+		tutorial_btn.add_theme_color_override("font_color", UiTheme.COLOR_MINT)
+		tutorial_btn.add_theme_stylebox_override("normal", UiTheme._make_button_style(Color(0.11, 0.21, 0.14, 0.94), UiTheme.COLOR_MINT, 1))
+		tutorial_btn.add_theme_stylebox_override("hover", UiTheme._make_button_style(Color(0.15, 0.28, 0.18, 0.98), UiTheme.COLOR_CREAM, 1))
+	else:
+		tutorial_btn.text = "新手教程（推荐）"
+		tutorial_btn.add_theme_color_override("font_color", UiTheme.COLOR_GOLD)
+		tutorial_btn.add_theme_stylebox_override("normal", UiTheme._make_button_style(Color(0.26, 0.18, 0.08, 0.96), UiTheme.COLOR_GOLD, 2))
+		tutorial_btn.add_theme_stylebox_override("hover", UiTheme._make_button_style(Color(0.34, 0.24, 0.11, 0.98), UiTheme.COLOR_GOLD, 2))
+
+
+func submit_tutorial() -> void:
+	if tutorial_btn != null and tutorial_btn.disabled:
+		return
+	var url: String = url_edit.text.strip_edges() if url_edit != null else ""
+	var identifier: String = id_edit.text.strip_edges() if id_edit != null else ""
+	if not is_valid_ws_url(url):
+		set_login_feedback("服务器地址无效，必须以 ws:// 或 wss:// 开头", true)
+		return
+	if identifier == "":
+		set_login_feedback("请输入账号邮箱或灵魂 ID", true)
+		return
+	_pending_url = url
+	_pending_identifier = identifier
+	var key: String = key_edit.text.strip_edges() if key_edit != null else ""
+	set_login_busy(true)
+	set_login_feedback("正在进入新手教程...", false)
+	tutorial_requested.emit(_pending_url, _pending_identifier, key)
+
+
 func commit_pending_prefs() -> void:
 	if _pending_url != "" or _pending_identifier != "":
 		save_login_prefs(_pending_url, _pending_identifier)
@@ -312,6 +358,8 @@ func set_login_busy(busy: bool) -> void:
 	if login_btn != null:
 		login_btn.disabled = busy
 		login_btn.text = "连接中..." if busy else "登录并进入世界"
+	if tutorial_btn != null:
+		tutorial_btn.disabled = busy
 	if cancel_btn != null:
 		cancel_btn.visible = busy
 

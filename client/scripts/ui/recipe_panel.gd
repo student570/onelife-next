@@ -4,6 +4,7 @@ extends PanelContainer
 
 const MAX_SEARCH_RESULTS: int = 25
 const MAX_RECIPES_PER_SECTION: int = 48
+const MAX_RECENT_OIDS: int = 6
 const TAB_CRAFT: String = "craft"
 const TAB_MATERIAL: String = "material_uses"
 const TAB_TOOL: String = "tool_uses"
@@ -28,6 +29,7 @@ var _held_object_id: int = 0
 var _selected_oid: int = 0
 var _active_tab: String = TAB_CRAFT
 var _history_stack: Array[int] = []
+var _recent_oids: Array[int] = []
 var _current_structured: Dictionary = {"craft": [], "material_uses": [], "tool_uses": []}
 
 
@@ -136,6 +138,10 @@ func get_history_depth() -> int:
 	return _history_stack.size()
 
 
+func get_recent_object_ids() -> Array[int]:
+	return _recent_oids.duplicate()
+
+
 func get_selected_object_id() -> int:
 	return _selected_oid
 
@@ -192,6 +198,7 @@ func reset() -> void:
 	_selected_oid = 0
 	_active_tab = TAB_CRAFT
 	_history_stack.clear()
+	_recent_oids.clear()
 	_current_structured = {"craft": [], "material_uses": [], "tool_uses": []}
 	_update_back_button()
 	_update_tab_labels()
@@ -247,8 +254,20 @@ func _on_list_item_clicked(oid: int) -> void:
 	_show_recipes(oid)
 
 
+func _record_recent(oid: int) -> void:
+	if oid <= 0:
+		return
+	var idx: int = _recent_oids.find(oid)
+	if idx >= 0:
+		_recent_oids.remove_at(idx)
+	_recent_oids.push_front(oid)
+	while _recent_oids.size() > MAX_RECENT_OIDS:
+		var _drop: Variant = _recent_oids.pop_back()
+
+
 func _show_recipes(oid: int) -> void:
 	_selected_oid = oid
+	_record_recent(oid)
 	if _recipe_log == null:
 		return
 	_recipe_log.clear()

@@ -44,6 +44,7 @@ const TAG_CHAT_EVENT: String = "chat_event"
 const TAG_ADMIN_RESP: String = "admin_resp"
 const TAG_VOG_STATE: String = "vog_state"
 const TAG_DEATH_SUMMARY: String = "death_summary"
+const TAG_TUTORIAL_STATE: String = "tutorial_state"
 const TAG_PONG: String = "pong"
 
 # RoleLevel constants
@@ -75,7 +76,7 @@ const AUTH_ERROR_CODES: Dictionary = {
 }
 
 const CLIENT_TAGS: Dictionary = {
-	"auth_login": ["protocol_version", "identifier", "key", "client_tag", "language", "data_version"],
+	"auth_login": ["protocol_version", "identifier", "key", "client_tag", "language", "data_version", "tutorial_mode"],
 	"player_move": ["seq", "target_x", "target_y"],
 	"tile_action": ["seq", "action", "x", "y", "slot_index"],
 	"say_chat": ["text"],
@@ -105,8 +106,8 @@ const CLIENT_REQUIRED_FIELD_TYPES: Dictionary = {
 }
 
 const SERVER_TAGS: Dictionary = {
-	"auth_result": ["ok", "role", "soul_id", "error_code", "message"],
-	"welcome": ["protocol_version", "data_version", "player_entity_id", "is_eve", "mother_name", "birth_x", "birth_y", "lineage_eve_id", "role", "home_x", "home_y", "has_home"],
+	"auth_result": ["ok", "role", "soul_id", "error_code", "message", "tutorial_done"],
+	"welcome": ["protocol_version", "data_version", "player_entity_id", "is_eve", "mother_name", "birth_x", "birth_y", "lineage_eve_id", "role", "home_x", "home_y", "has_home", "is_tutorial", "tutorial_map"],
 	"chunk_delta": ["chunk_x", "chunk_y", "tiles", "biome_quads", "biome_grid"],
 	"entity_delta": ["server_tick", "entities", "removed_ids"],
 	"stats_update": ["age", "food", "max_food", "temperature", "yum_bonus", "last_ate_id", "craving_id", "home_x", "home_y", "has_home", "bleeding", "dying", "fever", "yum_chain"],
@@ -117,6 +118,7 @@ const SERVER_TAGS: Dictionary = {
 	"admin_resp": ["ok", "text"],
 	"vog_state": ["enabled", "center_x", "center_y"],
 	"death_summary": ["age_years", "character_name", "lineage_eve_id", "death_reason", "yum_bonus", "active_bond_count", "soul_id"],
+	"tutorial_state": ["active", "map_name", "step_tag", "completed", "message"],
 	"pong": ["client_ts_ms", "server_ts_ms"],
 }
 
@@ -133,6 +135,7 @@ const SERVER_REQUIRED_FIELDS: Dictionary = {
 	"admin_resp": ["ok", "text"],
 	"vog_state": ["enabled", "center_x", "center_y"],
 	"death_summary": ["age_years", "character_name", "lineage_eve_id", "death_reason", "yum_bonus", "active_bond_count"],
+	"tutorial_state": [],
 	"pong": ["client_ts_ms", "server_ts_ms"],
 }
 
@@ -149,5 +152,6 @@ const SERVER_REQUIRED_FIELD_TYPES: Dictionary = {
 	"admin_resp": {"ok": "bool", "text": "string"},
 	"vog_state": {"enabled": "bool", "center_x": "int", "center_y": "int"},
 	"death_summary": {"age_years": "int", "character_name": "string", "lineage_eve_id": "int", "death_reason": "string", "yum_bonus": "int", "active_bond_count": "int"},
+	"tutorial_state": {},
 	"pong": {"client_ts_ms": "int", "server_ts_ms": "int"},
 }

@@ -28,6 +28,7 @@ var local_entity_id: int = 0
 
 var _ground_layer: Node2D = null
 var _hover_overlay: Node2D = null
+var _path_overlay: WorldPathOverlay = null
 var _tile_layer: Node2D = null
 var _entity_layer: Node2D = null
 var _ground_renderer: GroundRenderer = GroundRenderer.new()
@@ -89,23 +90,21 @@ func _on_hover_overlay_draw() -> void:
 		return
 	var center: Vector2 = Vector2(float(_hover_tile.x), -float(_hover_tile.y)) * TILE_SIZE
 	var rect: Rect2 = Rect2(center - Vector2(TILE_SIZE * 0.5, TILE_SIZE * 0.5), Vector2(TILE_SIZE, TILE_SIZE))
-	_hover_overlay.draw_rect(rect, Color(1.0, 0.92, 0.55, 0.14), true)
-	_hover_overlay.draw_rect(rect, Color(1.0, 0.92, 0.55, 0.65), false, 2.0)
+	var border_col: Color = WorldHoverHintHelper.resolve_hover_border_color(self, _hover_tile)
+	_hover_overlay.draw_rect(rect, Color(border_col.r, border_col.g, border_col.b, 0.14), true)
+	_hover_overlay.draw_rect(rect, Color(border_col.r, border_col.g, border_col.b, 0.78), false, 2.0)
 
 
 func _queue_hover_redraw() -> void:
 	if _hover_overlay != null and is_instance_valid(_hover_overlay):
 		_hover_overlay.queue_redraw()
 
-
 func set_hover_highlight_enabled(enabled: bool) -> void:
 	_hover_highlight_enabled = enabled
 	_queue_hover_redraw()
 
-
 func is_hover_highlight_enabled() -> bool:
 	return _hover_highlight_enabled
-
 
 func set_hover_tile(tile: Vector2i, active: bool = true) -> void:
 	if _has_hover_tile == active and (not active or _hover_tile == tile):
@@ -114,14 +113,11 @@ func set_hover_tile(tile: Vector2i, active: bool = true) -> void:
 	_hover_tile = tile
 	_queue_hover_redraw()
 
-
 func get_loaded_chunk_biomes() -> Dictionary:
 	return _loaded_chunk_biomes.duplicate()
 
-
 func get_chunk_biome_bytes(chunk_key: Vector2i) -> PackedByteArray:
 	return _ground_renderer.get_chunk_biome_bytes(chunk_key)
-
 
 func get_pending_cull_count() -> int:
 	return _pending_cull_queue.size()
@@ -162,6 +158,16 @@ func set_local_visual_target(tile: Vector2i) -> void:
 
 func clear_local_visual_target() -> void:
 	_local_visual_queue.clear()
+	clear_click_path_preview()
+
+func set_click_path_preview(path: Array[Vector2i], has_pending_action: bool = false) -> void:
+	_ensure_layers()
+	if _path_overlay != null and is_instance_valid(_path_overlay):
+		_path_overlay.set_path(path, has_pending_action)
+
+func clear_click_path_preview() -> void:
+	if _path_overlay != null and is_instance_valid(_path_overlay):
+		_path_overlay.clear_path()
 
 
 func _ensure_layers() -> void:
@@ -178,6 +184,9 @@ func _ensure_layers() -> void:
 		_hover_overlay.z_index = -5
 		var _ce_hover: int = _hover_overlay.draw.connect(_on_hover_overlay_draw)
 		add_child(_hover_overlay)
+	if _path_overlay == null or not is_instance_valid(_path_overlay):
+		_path_overlay = WorldPathOverlay.new()
+		add_child(_path_overlay)
 	if _tile_layer == null or not is_instance_valid(_tile_layer):
 		_tile_layer = Node2D.new()
 		_tile_layer.name = "TileLayer"
@@ -337,8 +346,11 @@ func toggle_camera_pause() -> bool:
 	return _camera_paused
 
 
-func adjust_zoom(delta_step: float) -> void:
-	_target_zoom = clampf(_target_zoom + delta_step, ZOOM_MIN, ZOOM_MAX)
+func adjust_zoom(steps: float) -> void:
+	_target_zoom = clampf(_target_zoom * pow(1.12, steps), ZOOM_MIN, ZOOM_MAX)
+
+func reset_zoom() -> void:
+	_target_zoom = 1.0
 
 
 func pan_vog(dir: Vector2i, delta: float) -> void:

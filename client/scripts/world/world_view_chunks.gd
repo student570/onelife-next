@@ -2,48 +2,29 @@ class_name WorldViewChunks
 extends RefCounted
 ## Chunk delta ingestion, far-chunk culling, hydration budget, and view pool draining for WorldView.
 
+static func _free_detached_nodes(nodes: Array, in_exit_tree: bool) -> void:
+	for n_v: Variant in nodes:
+		if n_v is Node and is_instance_valid(n_v):
+			var n: Node = n_v
+			if n.get_parent() == null:
+				n.free()
+			elif not in_exit_tree:
+				n.queue_free()
+	nodes.clear()
 
 static func free_pooled_views(wv: WorldView, in_exit_tree: bool = false) -> void:
-	for pv: LayeredObjectView in wv._view_pool:
-		if is_instance_valid(pv):
-			if pv.get_parent() == null:
-				pv.free()
-			elif not in_exit_tree:
-				pv.queue_free()
-	wv._view_pool.clear()
-	for rv: LayeredObjectView in wv._pending_recycle_views:
-		if is_instance_valid(rv):
-			if rv.get_parent() == null:
-				rv.free()
-			elif not in_exit_tree:
-				rv.queue_free()
-	wv._pending_recycle_views.clear()
-	for cn: Node in wv._pending_cull_queue:
-		if is_instance_valid(cn):
-			if cn.get_parent() == null:
-				cn.free()
-			elif not in_exit_tree:
-				cn.queue_free()
-	wv._pending_cull_queue.clear()
-
+	_free_detached_nodes(wv._view_pool, in_exit_tree)
+	_free_detached_nodes(wv._pending_recycle_views, in_exit_tree)
+	_free_detached_nodes(wv._pending_cull_queue, in_exit_tree)
 
 static func clear_world(wv: WorldView) -> void:
 	wv._ground_renderer.clear()
-	for fn_v: Variant in wv._floor_nodes.values():
-		if fn_v is Node:
-			var n: Node = fn_v
-			if is_instance_valid(n):
-				n.queue_free()
-	for sp_v: Variant in wv._tile_nodes.values():
-		if sp_v is Node:
-			var n: Node = sp_v
-			if is_instance_valid(n):
-				n.queue_free()
-	for en_v: Variant in wv._entity_nodes.values():
-		if en_v is Node:
-			var n: Node = en_v
-			if is_instance_valid(n):
-				n.queue_free()
+	for bucket: Dictionary in [wv._floor_nodes, wv._tile_nodes, wv._entity_nodes]:
+		for n_v: Variant in bucket.values():
+			if n_v is Node:
+				var n: Node = n_v
+				if is_instance_valid(n):
+					n.queue_free()
 	free_pooled_views(wv, false)
 	wv._floor_nodes.clear()
 	wv._tiles.clear()
@@ -78,7 +59,6 @@ static func clear_world(wv: WorldView) -> void:
 		wv._camera.reset_smoothing()
 	wv._queue_hover_redraw()
 
-
 static func drain_cull_queue(wv: WorldView) -> void:
 	if wv._pending_cull_queue.is_empty():
 		return
@@ -96,7 +76,6 @@ static func drain_cull_queue(wv: WorldView) -> void:
 				node.get_parent().remove_child(node)
 			node.queue_free()
 
-
 static func drain_recycle_queue(wv: WorldView) -> void:
 	if wv._pending_recycle_views.is_empty():
 		return
@@ -109,15 +88,80 @@ static func drain_recycle_queue(wv: WorldView) -> void:
 		if processed >= 8 and (Time.get_ticks_usec() - start_usec) >= WorldView.RECYCLE_BUDGET_USEC:
 			break
 
+static func _active_cull_chunk(wv: WorldView) -> Vector2i:
+	if wv._vog_enabled:
+		var vt: Vector2i = Vector2i(roundi(wv._vog_pos.x / WorldView.TILE_SIZE), roundi(-wv._vog_pos.y / WorldView.TILE_SIZE))
+		return ChunkHydrationQueue.tile_to_chunk(vt, WorldView.CHUNK_SIZE)
+	if wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id):
+		return ChunkHydrationQueue.tile_to_chunk(wv.get_local_tile_pos(), WorldView.CHUNK_SIZE)
+	return wv._last_cull_chunk
+
+static func _is_chunk_outside_cull(wv: WorldView, ck: Vector2i) -> bool:
+	if not wv._vog_enabled and (wv.local_entity_id <= 0 or not wv._entities.has(wv.local_entity_id)):
+		return false
+	var center: Vector2i = _active_cull_chunk(wv)
+	var limit: int = WorldView.CULL_RADIUS_CHUNKS if wv._vog_enabled else (WorldView.CULL_RADIUS_CHUNKS + 1)
+	return maxi(absi(ck.x - center.x), absi(ck.y - center.y)) > limit
+
+static func _has_biome_payload(biome_grid_raw: Variant, quads: Array) -> bool:
+	if not quads.is_empty():
+		return true
+	if biome_grid_raw is PackedByteArray:
+		var pb: PackedByteArray = biome_grid_raw
+		return not pb.is_empty()
+	if biome_grid_raw is Array:
+		var ba: Array = biome_grid_raw
+		return not ba.is_empty()
+	return false
+
+static func _enqueue_cull_node(wv: WorldView, raw_v: Variant) -> void:
+	if raw_v is CanvasItem:
+		var ci: CanvasItem = raw_v
+		if is_instance_valid(ci):
+			ci.visible = false
+	if raw_v is Node:
+		var nd: Node = raw_v
+		if is_instance_valid(nd):
+			wv._pending_cull_queue.append(nd)
+
+static func _purge_chunk_tiles(wv: WorldView, ck: Vector2i, purge_queue: bool) -> void:
+	if purge_queue:
+		wv._hydration_queue.purge_chunk(ck, WorldView.CHUNK_SIZE)
+	if wv._chunk_tile_coords.has(ck):
+		var tcoords: Dictionary = wv._chunk_tile_coords[ck]
+		for c_v: Variant in tcoords.keys():
+			var c: Vector2i = c_v
+			var _et: bool = wv._tiles.erase(c)
+			var _ec: bool = wv._tile_contained_cache.erase(c)
+			var _ea: bool = wv._animated_tile_keys.erase(c)
+			var _em: bool = wv._moving_tiles.erase(c)
+			if wv._tile_nodes.has(c):
+				_enqueue_cull_node(wv, wv._tile_nodes[c])
+				var _etn: bool = wv._tile_nodes.erase(c)
+		var _ect: bool = wv._chunk_tile_coords.erase(ck)
+	if wv._chunk_floor_coords.has(ck):
+		var fcoords: Dictionary = wv._chunk_floor_coords[ck]
+		for fc_v: Variant in fcoords.keys():
+			var fc: Vector2i = fc_v
+			if wv._floor_nodes.has(fc):
+				_enqueue_cull_node(wv, wv._floor_nodes[fc])
+				var _efn: bool = wv._floor_nodes.erase(fc)
+		var _ecf: bool = wv._chunk_floor_coords.erase(ck)
 
 static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 	wv._ensure_layers()
 	var has_chunk_key: bool = msg.has("chunk_x") and msg.has("chunk_y")
 	var chunk_key: Vector2i = Vector2i(HudStatsBinder.safe_int(msg, "chunk_x", 0), HudStatsBinder.safe_int(msg, "chunk_y", 0))
-
+	var quads: Array = wv._to_arr(msg.get("biome_quads", [])) if has_chunk_key else []
+	var biome_grid_raw: Variant = msg.get("biome_grid", null) if has_chunk_key else null
+	var has_biome_payload: bool = has_chunk_key and _has_biome_payload(biome_grid_raw, quads)
+	if has_chunk_key and _is_chunk_outside_cull(wv, chunk_key):
+		return
 	if has_chunk_key:
-		var quads: Array = wv._to_arr(msg.get("biome_quads", []))
-		var biome_grid_raw: Variant = msg.get("biome_grid", null)
+		if has_biome_payload:
+			_purge_chunk_tiles(wv, chunk_key, true)
+			var _eh_rst: bool = wv._hydrated_chunks.erase(chunk_key)
+			var _esync_rst: bool = wv._chunk_syncing_chunks.erase(chunk_key)
 		var updated_biomes: bool = wv._ground_renderer.update_chunk(chunk_key, biome_grid_raw, quads, wv.asset_loader)
 		if updated_biomes:
 			var biome_bytes: PackedByteArray = wv._ground_renderer.get_chunk_biome_bytes(chunk_key)
@@ -166,9 +210,11 @@ static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 			var floor_m: int = int(mtd.get("floor_id", 0))
 			var dur_ms: int = int(mtd.get("move_duration_ms", 0))
 			var facing_m: int = int(mtd.get("facing", 0))
+			var dck_m: Vector2i = chunk_key if has_chunk_key else ChunkHydrationQueue.tile_to_chunk(coord_m, WorldView.CHUNK_SIZE)
+			if _is_chunk_outside_cull(wv, dck_m):
+				continue
 			var m_hydrated: bool = is_hydrated
 			if not has_chunk_key:
-				var dck_m: Vector2i = ChunkHydrationQueue.tile_to_chunk(coord_m, WorldView.CHUNK_SIZE)
 				m_hydrated = wv._hydrated_chunks.has(dck_m) and not wv._chunk_syncing_chunks.has(dck_m)
 				derived_chunks[dck_m] = true
 			wv._tiles[coord_m] = mtd
@@ -188,12 +234,14 @@ static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 		var ty: int = int(td.get("y", 0))
 		var oid: int = int(td.get("object_id", 0))
 		var coord: Vector2i = Vector2i(tx, ty)
+		var derived_ck: Vector2i = chunk_key if has_chunk_key else ChunkHydrationQueue.tile_to_chunk(coord, WorldView.CHUNK_SIZE)
+		if _is_chunk_outside_cull(wv, derived_ck):
+			continue
 		wv._tiles[coord] = td
 		wv._register_chunk_coord(wv._chunk_tile_coords, coord)
 		var floor_id: int = int(td.get("floor_id", 0))
 		var tile_hydrated: bool = is_hydrated
 		if not has_chunk_key:
-			var derived_ck: Vector2i = ChunkHydrationQueue.tile_to_chunk(coord, WorldView.CHUNK_SIZE)
 			tile_hydrated = wv._hydrated_chunks.has(derived_ck) and not wv._chunk_syncing_chunks.has(derived_ck)
 			derived_chunks[derived_ck] = true
 		if sync_apply:
@@ -215,34 +263,31 @@ static func apply_chunk_delta(wv: WorldView, msg: Dictionary) -> void:
 	_requeue_evicted_chunks(wv)
 
 	if has_chunk_key:
-		if sync_apply and not wv._chunk_syncing_chunks.has(chunk_key):
+		var has_biome_key: bool = msg.has("biome_grid") or msg.has("biome_quads")
+		if sync_apply and not wv._chunk_syncing_chunks.has(chunk_key) and (not has_biome_key or has_biome_payload or wv._loaded_chunk_biomes.has(chunk_key)):
 			wv._hydrated_chunks[chunk_key] = true
 	else:
 		for dck_v: Variant in derived_chunks.keys():
 			var dck: Vector2i = dck_v
-			if not wv._chunk_syncing_chunks.has(dck):
+			if not wv._chunk_syncing_chunks.has(dck) and wv._loaded_chunk_biomes.has(dck):
 				wv._hydrated_chunks[dck] = true
 
-
 static func maybe_cull_far_chunks(wv: WorldView) -> void:
-	var has_center: bool = false
-	var cull_tile: Vector2i = Vector2i.ZERO
+	var p_chunk: Vector2i = Vector2i.ZERO
 	if wv._vog_enabled:
-		has_center = true
-		cull_tile = Vector2i(roundi(wv._vog_pos.x / WorldView.TILE_SIZE), roundi(-wv._vog_pos.y / WorldView.TILE_SIZE))
+		p_chunk = _active_cull_chunk(wv)
 	elif wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id):
-		has_center = true
-		cull_tile = wv.get_local_tile_pos()
-	if not has_center:
+		p_chunk = ChunkHydrationQueue.tile_to_chunk(wv.get_local_tile_pos(), WorldView.CHUNK_SIZE)
+	else:
 		return
-	var p_chunk: Vector2i = ChunkHydrationQueue.tile_to_chunk(cull_tile, WorldView.CHUNK_SIZE)
 	if not wv._has_cull_chunk or p_chunk != wv._last_cull_chunk:
 		wv._has_cull_chunk = true
 		wv._last_cull_chunk = p_chunk
 		cull_far_chunks(wv, p_chunk)
 
-
 static func cull_far_chunks(wv: WorldView, center_chunk: Vector2i) -> void:
+	wv._has_cull_chunk = true
+	wv._last_cull_chunk = center_chunk
 	var candidate_chunks: Dictionary = wv._hydrated_chunks.duplicate()
 	for sck_v: Variant in wv._chunk_syncing_chunks:
 		candidate_chunks[sck_v] = true
@@ -262,56 +307,13 @@ static func cull_far_chunks(wv: WorldView, center_chunk: Vector2i) -> void:
 		var _eh: bool = wv._hydrated_chunks.erase(ck)
 		var _es: bool = wv._chunk_syncing_chunks.erase(ck)
 		var _eb: bool = wv._loaded_chunk_biomes.erase(ck)
-		if wv._chunk_tile_coords.has(ck):
-			var tcoords: Dictionary = wv._chunk_tile_coords[ck]
-			for c_v: Variant in tcoords.keys():
-				var c: Vector2i = c_v
-				var _et: bool = wv._tiles.erase(c)
-				var _ec: bool = wv._tile_contained_cache.erase(c)
-				var _ea: bool = wv._animated_tile_keys.erase(c)
-				var _em: bool = wv._moving_tiles.erase(c)
-				if wv._tile_nodes.has(c):
-					var tn_v: Variant = wv._tile_nodes[c]
-					if tn_v is CanvasItem:
-						var tci: CanvasItem = tn_v
-						if is_instance_valid(tci):
-							tci.visible = false
-					if tn_v is Node:
-						var tnode: Node = tn_v
-						if is_instance_valid(tnode):
-							wv._pending_cull_queue.append(tnode)
-					var _etn: bool = wv._tile_nodes.erase(c)
-			var _ect: bool = wv._chunk_tile_coords.erase(ck)
-		if wv._chunk_floor_coords.has(ck):
-			var fcoords: Dictionary = wv._chunk_floor_coords[ck]
-			for fc_v: Variant in fcoords.keys():
-				var fc: Vector2i = fc_v
-				if wv._floor_nodes.has(fc):
-					var fn_v: Variant = wv._floor_nodes[fc]
-					if fn_v is CanvasItem:
-						var fci: CanvasItem = fn_v
-						if is_instance_valid(fci):
-							fci.visible = false
-					if fn_v is Node:
-						var fnode: Node = fn_v
-						if is_instance_valid(fnode):
-							wv._pending_cull_queue.append(fnode)
-					var _efn: bool = wv._floor_nodes.erase(fc)
-			var _ecf: bool = wv._chunk_floor_coords.erase(ck)
-
+		_purge_chunk_tiles(wv, ck, false)
 
 static func _force_cull_far_chunks_for_overflow(wv: WorldView) -> void:
-	var has_center: bool = false
-	var cull_tile: Vector2i = Vector2i.ZERO
 	if wv._vog_enabled:
-		has_center = true
-		cull_tile = Vector2i(roundi(wv._vog_pos.x / WorldView.TILE_SIZE), roundi(-wv._vog_pos.y / WorldView.TILE_SIZE))
+		cull_far_chunks(wv, _active_cull_chunk(wv))
 	elif wv.local_entity_id > 0 and wv._entities.has(wv.local_entity_id):
-		has_center = true
-		cull_tile = wv.get_local_tile_pos()
-	if has_center:
-		cull_far_chunks(wv, ChunkHydrationQueue.tile_to_chunk(cull_tile, WorldView.CHUNK_SIZE))
-
+		cull_far_chunks(wv, ChunkHydrationQueue.tile_to_chunk(wv.get_local_tile_pos(), WorldView.CHUNK_SIZE))
 
 static func _get_view_oid(raw_node: Variant) -> int:
 	if raw_node is LayeredObjectView and is_instance_valid(raw_node):
@@ -319,14 +321,12 @@ static func _get_view_oid(raw_node: Variant) -> int:
 		return lv.object_id
 	return 0
 
-
 static func _requeue_evicted_chunks(wv: WorldView) -> void:
 	for ev_c: Vector2i in wv._hydration_queue.drain_evicted_coords():
 		if wv._tiles.has(ev_c):
 			var ev_ck: Vector2i = ChunkHydrationQueue.tile_to_chunk(ev_c, WorldView.CHUNK_SIZE)
 			wv._hydration_queue.mark_overflow_chunk(ev_ck)
 			wv._chunk_syncing_chunks[ev_ck] = true
-
 
 static func _refill_overflow_chunks(wv: WorldView) -> void:
 	if not wv._hydration_queue.has_overflow_chunks() or wv._hydration_queue.remaining_capacity() <= 0:
@@ -365,7 +365,6 @@ static func _refill_overflow_chunks(wv: WorldView) -> void:
 		else:
 			break
 	_requeue_evicted_chunks(wv)
-
 
 static func process_hydration_budget(wv: WorldView) -> void:
 	_refill_overflow_chunks(wv)

@@ -36,6 +36,8 @@ _DEFAULT_IDLE_TIMEOUT_SEC: float = 60.0
 _DEFAULT_SEND_TIMEOUT_SEC: float = 5.0
 _REJECT_CONCURRENCY_LIMIT: int = 32
 _MAX_HANDSHAKE_BYTES: int = 16384
+_PRE_CLOSE_DRAIN_SEC: float = 0.16
+_POST_CLOSE_GRACE_SEC: float = 0.06
 
 
 @dataclass
@@ -214,12 +216,13 @@ async def run_writer_loop(
             async for payload in recv_stream:
                 await ws_send(wsproto.events.Message(data=payload))
         with anyio.move_on_after(1.0):
+            await anyio.sleep(_PRE_CLOSE_DRAIN_SEC)
             await ws_send(
                 wsproto.events.CloseConnection(
                     code=CloseReason.NORMAL_CLOSURE, reason="session_ended"
                 )
             )
-            await anyio.sleep(0.25)
+            await anyio.sleep(_POST_CLOSE_GRACE_SEC)
     except (RemoteProtocolError, LocalProtocolError) as exc:
         log.warning("ws_writer_protocol_error", error=str(exc))
     except (anyio.ClosedResourceError, anyio.BrokenResourceError, TimeoutError, OSError):

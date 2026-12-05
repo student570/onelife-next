@@ -105,12 +105,21 @@ func is_modal_open() -> bool:
 
 
 func _has_valid_plan() -> bool:
+	if bool(_plan.get("engine_upgrade_required", false)):
+		return false
 	if not _plan.has("delta_files"):
 		return false
 	var files_raw: Variant = _plan.get("delta_files", null)
 	if not (files_raw is Array):
 		return false
-	return str(_plan.get("latest_version", "")).strip_edges() != ""
+	var latest_ver: String = str(_plan.get("latest_version", "")).strip_edges()
+	if latest_ver == "" or not UpdateFileOps.is_safe_version_tag(latest_ver):
+		return false
+	var files_arr: Array = files_raw
+	if not files_arr.is_empty():
+		return true
+	var needs_up: bool = bool(_plan.get("needs_update", false)) or bool(_plan.get("has_update", false)) or bool(_plan.get("forced", false))
+	return needs_up
 
 
 func show_update_plan(plan: Dictionary) -> void:
@@ -127,6 +136,7 @@ func show_update_plan(plan: Dictionary) -> void:
 	var delta_cnt: int = int(plan.get("delta_file_count", 0))
 	var skip_cnt: int = int(plan.get("skipped_file_count", 0))
 	var total_b: int = int(plan.get("total_download_bytes", 0))
+	var valid_plan: bool = _has_valid_plan()
 
 	if _title_lbl != null:
 		_title_lbl.text = "必须更新客户端" if _is_forced else "发现客户端新版本"
@@ -135,6 +145,8 @@ func show_update_plan(plan: Dictionary) -> void:
 	if _summary_lbl != null:
 		if engine_up:
 			_summary_lbl.text = "本次更新包含引擎升级，请点击下方按钮前往下载新版安装包。"
+		elif delta_cnt == 0 and valid_plan:
+			_summary_lbl.text = "本地文件已与最新版本一致（自动跳过 %d 个未变文件），点击确认即可同步版本号。" % skip_cnt
 		else:
 			_summary_lbl.text = "增量更新仅需下载 %d 个变更文件（%s），自动跳过 %d 个未变文件。" % [
 				delta_cnt,
@@ -158,7 +170,6 @@ func show_update_plan(plan: Dictionary) -> void:
 	if _status_lbl != null:
 		_status_lbl.text = "当前版本过旧，请更新后继续连接服务器。" if _is_forced else "更新过程中不会覆盖你的本地设置。"
 		_status_lbl.add_theme_color_override("font_color", UiTheme.COLOR_CRIMSON if _is_forced else UiTheme.COLOR_MUTED)
-	var valid_plan: bool = _has_valid_plan()
 	if _primary_btn != null:
 		_primary_btn.disabled = false
 		if engine_up:

@@ -85,6 +85,7 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 			if eid == wv.local_entity_id and not wv._local_visual_queue.is_empty():
 				if ev.position.distance_to(auth_pos) > snap_dist_px:
 					wv._local_visual_queue.clear()
+					wv.clear_click_path_preview()
 				else:
 					var front_tile: Vector2i = wv._local_visual_queue[0]
 					target_pos = Vector2(float(front_tile.x), -float(front_tile.y)) * WorldView.TILE_SIZE
@@ -94,6 +95,7 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 				ev.position = auth_pos
 				if eid == wv.local_entity_id:
 					wv._local_visual_queue.clear()
+					wv.clear_click_path_preview()
 					if wv._camera != null and is_instance_valid(wv._camera) and not wv._vog_enabled and not wv._camera_paused:
 						wv._camera.position = ev.position
 						wv._camera.reset_smoothing()
@@ -108,6 +110,8 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 						rem_px = maxf(0.0, rem_px - seg_dist_px)
 						var reached_tile: Vector2i = wv._local_visual_queue[0]
 						wv._local_visual_queue.remove_at(0)
+						if wv._path_overlay != null and is_instance_valid(wv._path_overlay):
+							wv._path_overlay.advance_to_tile(reached_tile)
 						var next_tile: Vector2i = wv._local_visual_queue[0]
 						target_pos = Vector2(float(next_tile.x), -float(next_tile.y)) * WorldView.TILE_SIZE
 						if ev.has_method("notify_predicted_move"):
@@ -150,7 +154,11 @@ static func process_entities_and_camera(wv: WorldView, delta: float) -> void:
 		var cur_z: float = wv._camera.zoom.x
 		if absf(cur_z - wv._target_zoom) > 0.002:
 			var nz: float = lerpf(cur_z, wv._target_zoom, minf(1.0, delta * 12.0))
+			if absf(nz - wv._target_zoom) <= 0.002:
+				nz = wv._target_zoom
 			wv._camera.zoom = Vector2(nz, nz)
+		elif cur_z != wv._target_zoom:
+			wv._camera.zoom = Vector2(wv._target_zoom, wv._target_zoom)
 		if wv._vog_enabled:
 			wv._camera.position = wv._vog_pos
 		elif not wv._camera_paused and wv._entity_nodes.has(wv.local_entity_id):
@@ -205,11 +213,14 @@ static func refresh_entity_visual(wv: WorldView, eid: int, ed: Dictionary) -> vo
 			wv._camera.reset_smoothing()
 	ev.update_from_delta(ed, wv.asset_loader)
 	var cur_step_tile: Vector2i = Vector2i(roundi(HudStatsBinder.safe_float(ed, "x", 0.0)), roundi(HudStatsBinder.safe_float(ed, "y", 0.0)))
+	if eid == wv.local_entity_id and wv._path_overlay != null and is_instance_valid(wv._path_overlay):
+		wv._path_overlay.advance_to_tile(cur_step_tile)
 	if eid == wv.local_entity_id and not wv._local_visual_queue.is_empty():
 		var hit_idx: int = wv._local_visual_queue.find(cur_step_tile)
 		if hit_idx >= 0:
 			if hit_idx == wv._local_visual_queue.size() - 1:
 				wv._local_visual_queue.clear()
+				wv.clear_click_path_preview()
 			else:
 				var cur_tile_px: Vector2 = Vector2(float(cur_step_tile.x), -float(cur_step_tile.y)) * WorldView.TILE_SIZE
 				if ev.position.distance_to(cur_tile_px) <= WorldView.TILE_SIZE * 0.35:

@@ -95,11 +95,13 @@ static func setup_mock_catalog(loader: AssetBundleLoader) -> void:
 		trs.append([101, 102, 102, 102])
 	trs.append([102, 102, 101, 0])
 	trs.append([600, 102, 101, 600])
+	trs.append([200, 101, 200, 102])
 	loader.transitions = trs
 	loader._build_search_and_recipe_indices()
 
 
 static func build_test_main(root_node: Node) -> Dictionary:
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	var main_node: OneLifeMain = OneLifeMain.new()
 	root_node.add_child(main_node)
 	# Replace ws_client and world_view with mock/spy while keeping signal wiring

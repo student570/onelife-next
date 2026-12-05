@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -53,7 +54,112 @@ PLAYER_COMMAND_HELP: str = (
     "/accept /decline /rel /unrel /find /soul\n"
     "  诅咒与宽恕: /curse <名> /forgive <名>\n"
     "  角色表情: /happy /sad /mad /angry /ill /joy /shock /love /wink /blush\n"
-    "  发言指令: I AM <名> | YOU ARE <名> | CURSE <名> | CURSE YOU <名> | FORGIVE <名>"
+    "  发言指令: I AM <名> | YOU ARE <名> | CURSE <名> | CURSE YOU <名> | FORGIVE <名>\n"
+    "  分类详查: /help <基础|家族|领地|社交|表情>"
+)
+_HELP_SECTIONS: dict[str, str] = {
+    "基础": (
+        "【基础与生存指令】\n"
+        "  /help [分类] — 查看指令总览或指定分类详情\n"
+        "  /home — 查看家园坐标、距离与方位\n"
+        "  /kin — 查看亲属与家族信息\n"
+        "  /bandage / /heal — 使用绷带或治疗伤势\n"
+        "  /write <内容> / /read — 书写或阅读纸张/墓碑/告示\n"
+        "  /die — 结束当前生命"
+    ),
+    "家族": (
+        "【家族与领袖指令】\n"
+        "  /name <名> 或 I AM <名> — 自命名（夏娃>=14岁，其他>=18岁）\n"
+        "  YOU ARE <名> — 母亲为附近 8 格内无名子女命名\n"
+        "  /follow <名> / /unfollow — 追随或取消追随领袖\n"
+        "  /lead <名> / /leader <名> — 查看或指定领袖\n"
+        "  /exile <名> / /order <号令> — 领袖流放成员或发布号令\n"
+        "  /curse <名> / /forgive <名> — 诅咒或宽恕玩家"
+    ),
+    "领地": (
+        "【领地与信任指令】\n"
+        "  /prop info — 查看当前所在领地信息\n"
+        "  /prop trust <名> 或 /trust <名> — 授权玩家访问你的领地\n"
+        "  /prop untrust <名> 或 /untrust <名> — 取消玩家领地授权\n"
+        "  /prop release — 主动释放名下领地"
+    ),
+    "社交": (
+        "【社交与羁绊指令】\n"
+        "  /invite <lover|bestie|bro|family> [名] — 发起恋人/挚友/兄弟/家人邀约\n"
+        "  /accept / /decline — 接受或拒绝收到的邀约\n"
+        "  /rel — 查看当前所有社交羁绊\n"
+        "  /unrel [名] — 解除与指定或最近伙伴的关系\n"
+        "  /find — 查看在线伙伴的距离与方位\n"
+        "  /soul — 查看个人灵魂 ID（满 18 岁可见）"
+    ),
+    "表情": ("【角色表情指令】\n  /happy /sad /mad /angry /ill /joy /shock /love /wink /blush"),
+}
+_HELP_CATEGORY_ALIASES: dict[str, str] = {
+    "基础": "基础",
+    "生存": "基础",
+    "basic": "基础",
+    "base": "基础",
+    "survival": "基础",
+    "家族": "家族",
+    "领袖": "家族",
+    "family": "家族",
+    "lineage": "家族",
+    "leader": "家族",
+    "领地": "领地",
+    "信任": "领地",
+    "prop": "领地",
+    "property": "领地",
+    "land": "领地",
+    "trust": "领地",
+    "社交": "社交",
+    "羁绊": "社交",
+    "social": "社交",
+    "bond": "社交",
+    "bonds": "社交",
+    "表情": "表情",
+    "emote": "表情",
+    "emotes": "表情",
+    "emoji": "表情",
+}
+_ALL_PLAYER_SLASH_OPS: tuple[str, ...] = (
+    "/help",
+    "/die",
+    "/home",
+    "/kin",
+    "/bandage",
+    "/heal",
+    "/write",
+    "/read",
+    "/name",
+    "/lead",
+    "/leader",
+    "/follow",
+    "/unfol",
+    "/unfollow",
+    "/exile",
+    "/order",
+    "/prop",
+    "/trust",
+    "/untrust",
+    "/invite",
+    "/accept",
+    "/decline",
+    "/rel",
+    "/unrel",
+    "/find",
+    "/soul",
+    "/curse",
+    "/forgive",
+    "/happy",
+    "/sad",
+    "/mad",
+    "/angry",
+    "/ill",
+    "/joy",
+    "/shock",
+    "/love",
+    "/wink",
+    "/blush",
 )
 
 
@@ -194,10 +300,22 @@ def dispatch_chat_social_admin(
             first_split = txt.split(maxsplit=1)
             head = first_split[0].lower() if first_split else ""
             if head == "/help":
-                help_text = PLAYER_COMMAND_HELP
-                if actor.role == RoleLevel.ADMIN:
-                    help_text = f"{help_text}\n{ADMIN_COMMAND_HELP}"
-                send_social_sys(actor, help_text, per_session)
+                topic = first_split[1].strip().lower() if len(first_split) > 1 else ""
+                if topic:
+                    cat = _HELP_CATEGORY_ALIASES.get(topic)
+                    if cat is not None:
+                        send_social_sys(actor, _HELP_SECTIONS[cat], per_session)
+                    else:
+                        send_social_sys(
+                            actor,
+                            f"未知帮助分类: {topic}，可选分类: 基础 / 家族 / 领地 / 社交 / 表情",
+                            per_session,
+                        )
+                else:
+                    help_text = PLAYER_COMMAND_HELP
+                    if actor.role == RoleLevel.ADMIN:
+                        help_text = f"{help_text}\n{ADMIN_COMMAND_HELP}"
+                    send_social_sys(actor, help_text, per_session)
             elif head == "/die":
                 if suicide_eids_out is not None:
                     suicide_eids_out.append(actor.entity_id)
@@ -251,7 +369,16 @@ def dispatch_chat_social_admin(
                     entity_dirty = True
                 disconnect_sids.extend(kicked)
             elif txt.startswith("/"):
-                send_social_sys(actor, f"未知命令: {head}，输入 /help 查看可用命令", per_session)
+                candidates = list(_ALL_PLAYER_SLASH_OPS)
+                if actor.role == RoleLevel.ADMIN:
+                    candidates.extend(_ADMIN_SLASH_OPS)
+                suggestions = difflib.get_close_matches(head, candidates, n=2, cutoff=0.6)
+                if suggestions:
+                    sug_str = " 或 ".join(suggestions)
+                    unk_msg = f"未知命令: {head}，你可能想输入: {sug_str}；输入 /help 查看可用命令"
+                else:
+                    unk_msg = f"未知命令: {head}，输入 /help 查看可用命令"
+                send_social_sys(actor, unk_msg, per_session)
             else:
                 prev_names = {
                     e.entity_id: e.character_name

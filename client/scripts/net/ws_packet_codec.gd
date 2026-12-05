@@ -93,8 +93,8 @@ static func get_simple_signal_name(tag: String) -> String:
 	return str(SIMPLE_TAG_SIGNALS.get(tag, ""))
 
 
-static func encode_auth_login(identifier: String, key: String, data_version: int) -> MsgPack.EncodeResult:
-	return ProtocolCodec.make_auth_login(identifier, key, data_version)
+static func encode_auth_login(identifier: String, key: String, data_version: int, tutorial_mode: int = 0) -> MsgPack.EncodeResult:
+	return ProtocolCodec.make_auth_login(identifier, key, data_version, "Chinese", "godot4_thin", tutorial_mode)
 
 
 static func encode_player_move(seq: int, target_x: int, target_y: int) -> MsgPack.EncodeResult:

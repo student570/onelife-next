@@ -2,12 +2,23 @@
 
 from __future__ import annotations
 
+from onelife_portal.pages_portal_i18n import PORTAL_I18N_JS, render_top_nav
 from onelife_portal.pages_styles import BASE_CSS
+
+_PORTAL_NAV: str = render_top_nav("/portal")
+_ACTIVATE_NAV: str = render_top_nav("/activate")
 
 PORTAL_HTML: str = f"""<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><title>OneLife 玩家灵魂门户</title><style>{BASE_CSS}</style></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OneLife 玩家灵魂门户</title>
+  <style>{BASE_CSS}</style>
+</head>
 <body>
+<div class="page-wrap">
+  {_PORTAL_NAV}
   <h1>OneLife 玩家灵魂门户 (/portal)</h1>
   <div class="card">
     <h2>玩家登录</h2>
@@ -34,12 +45,14 @@ PORTAL_HTML: str = f"""<!doctype html>
   <div class="card">
     <h2>排行榜</h2>
     <div class="row">
-      <button onclick="loadBoards('longevity')">长寿榜</button>
-      <button onclick="loadBoards('evergreen')">常青榜</button>
-      <button onclick="loadBoards('bonds')">羁绊榜</button>
+      <button class="tab-btn active" data-tab="longevity"
+        onclick="loadBoards('longevity')">长寿榜</button>
+      <button class="tab-btn" data-tab="evergreen" onclick="loadBoards('evergreen')">常青榜</button>
+      <button class="tab-btn" data-tab="bonds" onclick="loadBoards('bonds')">羁绊榜</button>
       <button id="refreshBoardsBtn" onclick="loadBoards(currentBoardTab, true)">刷新榜单</button>
     </div>
-    <table id="boardTbl"><thead></thead><tbody></tbody></table>
+    <div id="boardSummary" class="summary-bar muted"></div>
+    <div class="table-wrap"><table id="boardTbl"><thead></thead><tbody></tbody></table></div>
   </div>
   <div class="card">
     <h2>生平检索</h2>
@@ -54,29 +67,32 @@ PORTAL_HTML: str = f"""<!doctype html>
       <button id="nextPageBtn" onclick="changeHistoryPage(1)" disabled>下一页</button>
       <span id="histMeta" class="muted"></span>
     </div>
-    <table id="histTbl">
-      <thead><tr><th>生命ID</th><th>角色</th><th>灵魂</th>
-      <th>享年</th><th>死因</th><th>坐标</th></tr></thead>
-      <tbody></tbody>
-    </table>
+    <div class="table-wrap">
+      <table id="histTbl">
+        <thead><tr><th>生命ID</th><th>角色</th><th>灵魂</th>
+        <th>享年</th><th>死因</th><th>坐标</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
     <h3 style="margin-top:16px">关系记录</h3>
     <div id="relMeta" class="muted"></div>
-    <table id="relTbl">
-      <thead><tr><th>时间</th><th>灵魂A</th><th>灵魂B</th>
-      <th>羁绊类型</th><th>事件</th></tr></thead>
-      <tbody></tbody>
-    </table>
+    <div class="table-wrap">
+      <table id="relTbl">
+        <thead><tr><th>时间</th><th>灵魂A</th><th>灵魂B</th>
+        <th>羁绊类型</th><th>事件</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
   </div>
+</div>
   <script>
     const BASE = location.pathname.startsWith('/admin') ? '/admin' : '';
+{PORTAL_I18N_JS}
     let boardsCache = null;
     let currentBoardTab = 'longevity';
     let playerAuthed = false;
     let currentHistPage = 1;
     let currentHistTotalPages = 1;
-    function clearNode(el) {{
-      while (el.firstChild) el.removeChild(el.firstChild);
-    }}
     function isSafeUrl(raw) {{
       if (typeof raw !== 'string') return false;
       const u = raw.trim();
@@ -84,18 +100,13 @@ PORTAL_HTML: str = f"""<!doctype html>
       if (/^https?:\\/\\//i.test(u)) return true;
       return u.startsWith('/') && !u.startsWith('//') && !u.startsWith('/\\\\');
     }}
-    function appendRow(parent, cells, tagName) {{
-      const tr = document.createElement('tr');
-      for (const val of cells) {{
-        const cell = document.createElement(tagName || 'td');
-        cell.textContent = val == null ? '' : String(val);
-        tr.appendChild(cell);
-      }}
-      parent.appendChild(tr);
-    }}
     function clearHistoryView(msg) {{
-      clearNode(document.querySelector('#histTbl tbody'));
-      clearNode(document.querySelector('#relTbl tbody'));
+      const hBody = document.querySelector('#histTbl tbody');
+      const rBody = document.querySelector('#relTbl tbody');
+      clearNode(hBody);
+      clearNode(rBody);
+      appendEmptyRow(hBody, 6, msg || '暂无生平记录');
+      appendEmptyRow(rBody, 5, '暂无关系记录');
       currentHistPage = 1;
       currentHistTotalPages = 1;
       document.getElementById('prevPageBtn').disabled = true;
@@ -121,9 +132,10 @@ PORTAL_HTML: str = f"""<!doctype html>
     async function loadMe() {{
       const [s, d] = await api('/api/portal/me');
       const bindBox = document.getElementById('bindSoulBox');
+      const meBox = document.getElementById('me');
       if (s === 200) {{
         playerAuthed = true;
-        document.getElementById('me').textContent = JSON.stringify(d);
+        renderAccountCard(meBox, d);
         const soulId = d && d.account ? d.account.soulId : '';
         if (!soulId) {{
           bindBox.style.display = 'block';
@@ -135,7 +147,8 @@ PORTAL_HTML: str = f"""<!doctype html>
       }}
       playerAuthed = false;
       bindBox.style.display = 'none';
-      document.getElementById('me').textContent = s === 0 ? (d.error || '网络请求失败') : '未登录';
+      clearNode(meBox);
+      meBox.textContent = s === 0 ? errText(d.error, s) : '未登录';
       return false;
     }}
     async function login() {{
@@ -145,8 +158,9 @@ PORTAL_HTML: str = f"""<!doctype html>
         method: 'POST', headers: {{'content-type': 'application/json'}},
         body: JSON.stringify({{identifier: id, key: key}})
       }});
-      document.getElementById('me').textContent =
-        s === 200 ? '登录成功' : (d.error || '登录失败');
+      const meBox = document.getElementById('me');
+      clearNode(meBox);
+      meBox.textContent = s === 200 ? '登录成功' : errText(d.error, s);
       if (s === 200) {{
         const ok = await loadMe();
         if (ok) await loadHistory(1);
@@ -180,7 +194,7 @@ PORTAL_HTML: str = f"""<!doctype html>
         const ok = await loadMe();
         if (ok) await loadHistory(1);
       }} else {{
-        document.getElementById('bindMsg').textContent = '绑定失败: ' + (d.error || s);
+        document.getElementById('bindMsg').textContent = '绑定失败: ' + errText(d.error, s);
       }}
     }}
     async function loadModules() {{
@@ -216,9 +230,9 @@ PORTAL_HTML: str = f"""<!doctype html>
           header.appendChild(badgeEl);
         }}
         box.appendChild(header);
+        const contentWrap = document.createElement('div');
+        contentWrap.className = 'mod-content';
         if (m.type === 'link') {{
-          const contentWrap = document.createElement('div');
-          contentWrap.className = 'mod-content';
           if (isSafeUrl(m.url)) {{
             const a = document.createElement('a');
             a.href = m.url.trim();
@@ -229,37 +243,53 @@ PORTAL_HTML: str = f"""<!doctype html>
           }} else {{
             contentWrap.textContent = m.content || '链接协议不安全，已拦截';
           }}
-          box.appendChild(contentWrap);
         }} else {{
-          const bodyEl = document.createElement('div');
-          bodyEl.className = 'mod-content';
-          bodyEl.textContent = m.content == null ? '' : String(m.content);
-          box.appendChild(bodyEl);
+          contentWrap.textContent = m.content == null ? '' : String(m.content);
         }}
+        box.appendChild(contentWrap);
         container.appendChild(box);
       }}
     }}
     async function loadBoards(tab, forceRefresh) {{
       currentBoardTab = tab || currentBoardTab || 'longevity';
+      for (const btn of document.querySelectorAll('.tab-btn')) {{
+        btn.classList.toggle('active', btn.dataset.tab === currentBoardTab);
+      }}
       if (forceRefresh || !boardsCache) {{
         const [s, d] = await api('/api/portal/leaderboards');
         if (s === 200) boardsCache = d;
       }}
       if (!boardsCache) return;
+      const sum = boardsCache.summary || {{}};
+      document.getElementById('boardSummary').textContent =
+        `全服总览：累计 ${{sum.totalLives ?? 0}} 世生平 · `
+        + `${{sum.totalSouls ?? 0}} 位灵魂 · ${{sum.totalRelations ?? 0}} 条羁绊记录`;
       const rows = boardsCache[currentBoardTab] || [];
       const head = document.querySelector('#boardTbl thead');
       const body = document.querySelector('#boardTbl tbody');
       clearNode(head);
       clearNode(body);
       if (currentBoardTab === 'bonds') {{
-        appendRow(head, ['灵魂ID', '总羁绊', '金色', '伙伴'], 'th');
-        for (const r of rows) {{
-          appendRow(body, [r.soulId, r.formedCount, r.goldenCoupleCount, r.uniquePartners]);
+        appendRow(head, ['排名', '灵魂ID', '总羁绊', '金婚', '伙伴数'], 'th');
+        if (!rows.length) {{
+          appendEmptyRow(body, 5, '暂无羁绊榜单数据');
+        }} else {{
+          rows.forEach((r, idx) => {{
+            appendRow(body, [
+              idx + 1, r.soulId, r.formedCount, r.goldenCoupleCount, r.uniquePartners
+            ]);
+          }});
         }}
       }} else {{
-        appendRow(head, ['灵魂ID', '最高龄', '角色', '生命', '年数'], 'th');
-        for (const r of rows) {{
-          appendRow(body, [r.soulId, r.bestAge, r.bestLifeChar, r.totalLives, r.totalYears]);
+        appendRow(head, ['排名', '灵魂ID', '最高享年', '代表角色', '历世数', '累计年数'], 'th');
+        if (!rows.length) {{
+          appendEmptyRow(body, 6, '暂无榜单数据');
+        }} else {{
+          rows.forEach((r, idx) => {{
+            appendRow(body, [
+              idx + 1, r.soulId, r.bestAge, r.bestLifeChar || '-', r.totalLives, r.totalYears
+            ]);
+          }});
         }}
       }}
     }}
@@ -289,25 +319,41 @@ PORTAL_HTML: str = f"""<!doctype html>
         return;
       }}
       if (s !== 200) {{
-        document.getElementById('histMeta').textContent = '查询失败: ' + (d.error || s);
+        document.getElementById('histMeta').textContent = '查询失败: ' + errText(d.error, s);
         return;
       }}
       const body = document.querySelector('#histTbl tbody');
       clearNode(body);
-      for (const i of (d.items || [])) {{
-        appendRow(body, [
-          i.lifeId,
-          i.characterName,
-          i.soulId || '',
-          i.age,
-          i.cause,
-          `(${{i.deathX}},${{i.deathY}})`
-        ]);
+      const items = d.items || [];
+      if (!items.length) {{
+        appendEmptyRow(body, 6, '未找到符合条件的生平记录');
+      }} else {{
+        for (const i of items) {{
+          appendRow(body, [
+            i.lifeId,
+            i.characterName || '-',
+            i.soulId || '-',
+            i.age,
+            CAUSE_ZH[i.cause] || i.cause || '-',
+            `(${{i.deathX}},${{i.deathY}})`
+          ]);
+        }}
       }}
       const relBody = document.querySelector('#relTbl tbody');
       clearNode(relBody);
-      for (const r of (d.relations || [])) {{
-        appendRow(relBody, [r.ts, r.soulA || '', r.soulB || '', r.type || '', r.event || '']);
+      const rels = d.relations || [];
+      if (!rels.length) {{
+        appendEmptyRow(relBody, 5, '暂无相关羁绊记录');
+      }} else {{
+        for (const r of rels) {{
+          appendRow(relBody, [
+            fmtTs(r.ts),
+            r.soulA || '-',
+            r.soulB || '-',
+            BOND_ZH[r.type] || r.type || '-',
+            REL_EVENT_ZH[r.event] || r.event || '-'
+          ]);
+        }}
       }}
       const total = Number(d.total || 0);
       const relationsTotal = Number(
@@ -324,6 +370,9 @@ PORTAL_HTML: str = f"""<!doctype html>
       document.getElementById('relMeta').textContent = `共 ${{relationsTotal}} 条关系记录`;
     }}
     async function initPortal() {{
+      bindEnter(['id', 'key'], login);
+      bindEnter(['bindSoulInput'], bindSoul);
+      bindEnter(['q', 'minAge'], () => loadHistory(1, true));
       loadModules();
       loadBoards('longevity', true);
       const ok = await loadMe();
@@ -341,8 +390,15 @@ PORTAL_HTML: str = f"""<!doctype html>
 
 ACTIVATE_HTML: str = f"""<!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><title>OneLife 白名单账号激活</title><style>{BASE_CSS}</style></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OneLife 白名单账号激活</title>
+  <style>{BASE_CSS}</style>
+</head>
 <body>
+<div class="page-wrap">
+  {_ACTIVATE_NAV}
   <h1>OneLife 白名单激活 (/activate)</h1>
   <div class="card">
     <div class="row">
@@ -353,8 +409,10 @@ ACTIVATE_HTML: str = f"""<!doctype html>
     </div>
     <div id="res" class="msg"></div>
   </div>
+</div>
   <script>
     const BASE = location.pathname.startsWith('/admin') ? '/admin' : '';
+{PORTAL_I18N_JS}
     const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
     const queryParams = new URLSearchParams(location.search);
     const urlTok = hashParams.get('token') || queryParams.get('token');
@@ -364,7 +422,9 @@ ACTIVATE_HTML: str = f"""<!doctype html>
         window.history.replaceState(null, '', location.pathname);
       }}
     }}
+    bindEnter(['tok', 'soul', 'key'], activate);
     async function activate() {{
+      const resBox = document.getElementById('res');
       let r;
       try {{
         r = await fetch(BASE + '/api/activate', {{
@@ -376,7 +436,7 @@ ACTIVATE_HTML: str = f"""<!doctype html>
           }})
         }});
       }} catch (_e) {{
-        document.getElementById('res').textContent = '网络请求失败，请检查连接后重试';
+        resBox.textContent = '网络请求失败，请检查连接后重试';
         return;
       }}
       let d = {{}};
@@ -385,8 +445,19 @@ ACTIVATE_HTML: str = f"""<!doctype html>
       }} catch (_e) {{
         d = {{}};
       }}
-      document.getElementById('res').textContent =
-        r.ok ? '激活成功，可返回客户端登录' : ('失败: ' + (d.error || r.status));
+      while (resBox.firstChild) resBox.removeChild(resBox.firstChild);
+      if (r.ok) {{
+        const tip = document.createElement('div');
+        tip.textContent = '激活成功，可返回客户端登录，或前往玩家门户查看灵魂档案：';
+        const link = document.createElement('a');
+        link.href = BASE + '/portal';
+        link.className = 'cta-link';
+        link.textContent = '前往玩家门户 (/portal)';
+        resBox.appendChild(tip);
+        resBox.appendChild(link);
+      }} else {{
+        resBox.textContent = '失败: ' + errText(d.error, r.status);
+      }}
     }}
   </script>
 </body>

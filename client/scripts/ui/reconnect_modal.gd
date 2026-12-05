@@ -75,10 +75,35 @@ func _init() -> void:
 	btn_row.add_child(_return_btn)
 
 
+static func format_disconnect_reason(reason: String) -> String:
+	var trimmed: String = reason.strip_edges()
+	var normalized: String = trimmed
+	if normalized.begins_with("已断开:"):
+		normalized = normalized.substr(4).strip_edges()
+	elif normalized.begins_with("已断开："):
+		normalized = normalized.substr(4).strip_edges()
+	var lower: String = normalized.to_lower()
+	if normalized == "" or normalized == "-1" or normalized == "-1:" or normalized == "1006" or normalized == "1006:":
+		return "与服务器的连接已意外中断，请检查网络或服务端状态"
+	if lower == "4001:session_replaced" or lower.contains("session_replaced") or lower.begins_with("4001:"):
+		return "你的账号已在其他设备登录，当前连接已断开"
+	if lower == "1000:session_ended" or lower == "session_ended" or lower == "1000:" or lower == "1000":
+		return "当前游戏会话已结束，请重新连接"
+	if lower.begins_with("1001:"):
+		return "服务端正在重启或维护，请稍后重连"
+	if lower.begins_with("1006:"):
+		return "与服务器的连接已意外中断，请检查网络或服务端状态"
+	if lower.begins_with("connect_failed:"):
+		return "无法连接到服务器，请检查服务器地址或网络状态"
+	if lower == "network_timeout" or lower == "timeout":
+		return "网络连接超时，请检查网络后重试"
+	return trimmed
+
+
 func show_disconnected(reason: String = "", can_reconnect: bool = true) -> void:
 	_busy = false
 	if _reason_lbl != null:
-		_reason_lbl.text = reason if reason != "" else "网络连接中断，请检查网络或服务端状态"
+		_reason_lbl.text = format_disconnect_reason(reason)
 	if _reconnect_btn != null:
 		_reconnect_btn.visible = can_reconnect
 		_reconnect_btn.disabled = false

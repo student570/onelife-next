@@ -10,6 +10,7 @@ func _process(_delta: float) -> bool:
 	if _done:
 		return true
 	_done = true
+	OS.set_environment("ONELIFE_ASSETS_DIR", "none")
 	_test_ground_renderer()
 	_test_animal_move_reuse_and_animation()
 	_test_entity_view_move_hold_and_emote()

@@ -45,7 +45,7 @@ static func is_safe_rel_path(rel_path: String) -> bool:
 
 
 static func decode_catalog_payload(catalog_path: String, progress_slot: AssetAsyncLoader.TaskSlot = null) -> Dictionary:
-	## Thread-safe off-main-thread file read + MsgPack decode + pure data normalization.
+	## Thread-safe off-main-thread file read + MsgPack decode + normalization + recipe/search indexing.
 	if progress_slot != null:
 		progress_slot.mutex.lock()
 		progress_slot.stage = "reading"
@@ -85,20 +85,32 @@ static func decode_catalog_payload(catalog_path: String, progress_slot: AssetAsy
 		if rel_m != "" and is_safe_rel_path(rel_m):
 			parsed_music[str(mk)] = rel_m
 	var i18n_dict: Dictionary = to_dict(root.get("i18n", {}))
+	var norm_base_objects: Dictionary = normalize_int_keys(to_dict(root.get("base_objects", {})))
+	var norm_dummy_overrides: Dictionary = normalize_int_keys(to_dict(root.get("dummy_overrides", {})))
+	var norm_i18n_zh: Dictionary = normalize_int_keys(to_dict(i18n_dict.get("objects_chinese", {})))
+	var norm_transitions: Array = to_arr(root.get("transitions", [])).duplicate()
+	var resolved_cache: Dictionary = {}
+	var prebuilt_indices: Dictionary = AssetRecipeIndex.build_indices_from_data(
+		norm_base_objects, norm_dummy_overrides, norm_transitions, norm_i18n_zh, resolved_cache
+	)
 	return {
 		"ok": true,
 		"schema_version": schema_ver,
 		"data_version": int(root.get("data_version", 0)),
-		"base_objects": normalize_int_keys(to_dict(root.get("base_objects", {}))),
-		"dummy_overrides": normalize_int_keys(to_dict(root.get("dummy_overrides", {}))),
+		"base_objects": norm_base_objects,
+		"dummy_overrides": norm_dummy_overrides,
 		"sprites": normalize_int_keys(to_dict(root.get("sprites", {}))),
 		"atlas_entries": normalize_int_keys(to_dict(root.get("atlas_entries", {}))),
 		"atlas_pages": to_arr(root.get("atlas_pages", [])).duplicate(),
 		"ground_textures": normalize_int_keys(to_dict(root.get("ground_textures", {}))),
 		"sounds": normalize_int_keys(to_dict(root.get("sounds", {}))),
 		"music": parsed_music,
-		"i18n_objects_chinese": normalize_int_keys(to_dict(i18n_dict.get("objects_chinese", {}))),
-		"transitions": to_arr(root.get("transitions", [])).duplicate(),
+		"i18n_objects_chinese": norm_i18n_zh,
+		"transitions": norm_transitions,
+		"prebuilt_indices": true,
+		"search_index": prebuilt_indices["search_index"],
+		"recipes_by_oid": prebuilt_indices["recipes_by_oid"],
+		"resolved_cache": resolved_cache,
 	}
 
 

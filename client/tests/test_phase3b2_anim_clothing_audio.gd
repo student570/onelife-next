@@ -30,6 +30,11 @@ func _run_tests() -> bool:
 		elif args[i] == "--real-root" and i + 1 < args.size():
 			real_root = args[i + 1]
 
+	if cat_path == "" or anim_path == "":
+		printerr("Usage: godot --headless --path client --script res://tests/test_phase3b2_anim_clothing_audio.gd -- --catalog <path> --animations <path> --assets-root <dir> [--real-root <dir>]")
+		printerr("Hint: run via pytest wrapper: env -u PYTHONPATH uv run --no-sync pytest -v tests/golden/test_godot_phase3b2_anim_clothing_audio.py")
+		return false
+
 	var loader: AssetBundleLoader = AssetBundleLoader.new()
 	if not bool(loader.load_catalog(cat_path, assets_root).get("ok", false)):
 		push_error("load_catalog failed")

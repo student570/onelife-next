@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from onelife_schema import ServerObjectDef
 
-from onelife_server.world.chunk_grid import ChunkGrid
+from onelife_server.world.chunk_grid import CHUNK_SIZE, ChunkCoord, ChunkGrid
 
 DEFAULT_INDOORS_BFS_RADIUS: int = 12
 
@@ -20,6 +20,7 @@ def compute_indoors_status(
     y: int,
     *,
     radius: int = DEFAULT_INDOORS_BFS_RADIUS,
+    ensure_chunk_fn: Callable[[ChunkCoord], None] | None = None,
 ) -> tuple[bool, float]:
     """Return `(is_indoors, boundary_avg_r)` via bounded wall/door-enclosed airspace BFS."""
     if radius <= 0:
@@ -36,6 +37,10 @@ def compute_indoors_status(
 
     while queue:
         cx, cy = queue.popleft()
+        if ensure_chunk_fn is not None:
+            cc = (cx // CHUNK_SIZE, cy // CHUNK_SIZE)
+            if not grid.has_chunk(cc):
+                ensure_chunk_fn(cc)
         tile = grid.get_tile(cx, cy)
         floor_obj = world_objects.get(tile.floor_id) if tile.floor_id > 0 else None
         if floor_obj is not None and math.isfinite(floor_obj.r_value) and floor_obj.r_value > 0.0:
@@ -48,6 +53,10 @@ def compute_indoors_status(
                 return False, 0.0
             if (nx, ny) in visited:
                 continue
+            if ensure_chunk_fn is not None:
+                ncc = (nx // CHUNK_SIZE, ny // CHUNK_SIZE)
+                if not grid.has_chunk(ncc):
+                    ensure_chunk_fn(ncc)
             ntile = grid.get_tile(nx, ny)
             nobj = world_objects.get(ntile.object_id) if ntile.object_id > 0 else None
             is_wall = (

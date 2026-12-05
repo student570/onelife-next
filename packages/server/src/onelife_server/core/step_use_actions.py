@@ -17,6 +17,7 @@ from onelife_server.core.container_worn_transitions import (
 from onelife_server.core.containers import (
     can_mount_object,
     compute_effective_speed_mult,
+    sync_use_action_container_metadata,
     transform_container_contents_with_subs,
 )
 from onelife_server.core.movement import is_tile_blocked
@@ -42,6 +43,8 @@ from onelife_server.core.step_types import (
     TileSnapshot,
 )
 from onelife_server.core.step_use_extras import (
+    CLEAR_HELD_FIELDS,
+    CLEAR_MOUNT_FIELDS,
     apply_hungry_work_cost,
     check_hungry_work_cost,
     is_animal_target,
@@ -273,9 +276,7 @@ def handle_use(
         )
     )
 
-    # Cross-end container migration (actor <-> tile) before spilling to ground
-    prev_t_len = len(kept_t_ids)
-    prev_h_len = len(kept_h_ids)
+    prev_t_len, prev_h_len = len(kept_t_ids), len(kept_h_ids)
     kept_t_ids, kept_t_etas, kept_t_sub_ids, kept_t_sub_etas, h_overflow = (
         absorb_overflow_into_container_with_subs(
             world_objects=ctx.world_objects,
@@ -320,6 +321,20 @@ def handle_use(
 
     route_to_mount = new_actor_is_mount or (used_mount_actor and outcome.new_actor == 0)
     tile_overflow = (*t_overflow, *h_overflow) if (route_to_mount and h_overflow) else t_overflow
+    sync_use_action_container_metadata(
+        use_coord,
+        p.entity_id,
+        old_t_src,
+        use_tile.contained_ids,
+        new_obj_id,
+        kept_t_ids,
+        used_mount_actor,
+        route_to_mount,
+        src_actor_id,
+        src_actor_c_ids,
+        outcome.new_actor,
+        kept_h_ids,
+    )
 
     tile_changed = (
         used_floor_target
@@ -372,12 +387,10 @@ def handle_use(
 
     if new_t_obj is not None and new_t_obj.home_marker:
         ctx.home_changes.append(HomeChangedDelta(p.entity_id, use_coord[0], use_coord[1]))
-
     new_actor_eta = resolve_use_actor_decay_eta(
         ctx, p, use_tile, route_to_mount, used_mount_actor, old_t_src, new_obj_id, outcome.new_actor
     )
     new_actor_stretch = 1.0 if outcome.new_actor != src_actor_id else src_actor_stretch
-
     if route_to_mount:
         new_held_after = 0 if (not used_mount_actor and p.held_object_id > 0) else p.held_object_id
         new_speed = compute_effective_speed_mult(
@@ -396,17 +409,7 @@ def handle_use(
             speed_mult=new_speed,
         )
         if not used_mount_actor and p.held_object_id > 0:
-            updated_p = msgspec.structs.replace(
-                updated_p,
-                held_object_id=0,
-                held_contained_ids=(),
-                held_contained_etas_ms=(),
-                held_decay_eta_ms=0,
-                held_decay_time_stretch=1.0,
-                held_metadata_id=0,
-                held_contained_sub_ids=(),
-                held_contained_sub_etas_ms=(),
-            )
+            updated_p = msgspec.structs.replace(updated_p, **CLEAR_HELD_FIELDS)
             ctx.held_changes.append(HeldChangedDelta(p.entity_id, 0, held_metadata_id=0))
         ctx.local_players[p.entity_id] = updated_p
         ctx.mount_changes.append(
@@ -430,16 +433,7 @@ def handle_use(
                 ctx.world_objects, dict(p.clothing_slots), 0, outcome.new_actor
             )
             updated_p = msgspec.structs.replace(
-                updated_p,
-                mounted_object_id=0,
-                mounted_contained_ids=(),
-                mounted_contained_etas_ms=(),
-                mounted_decay_eta_ms=0,
-                mounted_metadata_id=0,
-                mounted_decay_time_stretch=1.0,
-                mounted_contained_sub_ids=(),
-                mounted_contained_sub_etas_ms=(),
-                speed_mult=new_speed,
+                updated_p, speed_mult=new_speed, **CLEAR_MOUNT_FIELDS
             )
             ctx.mount_changes.append(MountChangedDelta(p.entity_id, 0, new_speed))
         held_changed = (

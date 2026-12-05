@@ -16,9 +16,14 @@ static func step_animation(
 		ev._predicted_facing_lock_sec = maxf(0.0, ev._predicted_facing_lock_sec - delta)
 	if ev._bubble_timer > 0.0:
 		ev._bubble_timer -= delta
-		if ev._bubble_timer <= 0.0 and ev._bubble_label != null:
-			ev._bubble_label.visible = false
+		if ev._bubble_timer <= 0.0:
+			if ev._speech_bubble != null:
+				ev._speech_bubble.hide_bubble()
+			elif ev._bubble_label != null:
+				ev._bubble_label.visible = false
 			ev._update_label_offsets(ev._render_age, ev._cached_mounted_id > 0)
+		elif ev._bubble_timer < 0.5 and ev._speech_bubble != null:
+			ev._speech_bubble.set_fade_alpha(ev._bubble_timer / 0.5)
 	if ev._emote_timer > 0.0:
 		ev._emote_timer -= delta
 		if ev._emote_timer <= 0.0:
