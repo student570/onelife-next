@@ -110,14 +110,14 @@ func _test_item_4_sync_carried_pose_flips(loader: AssetBundleLoader) -> void:
 	}, loader)
 	baby.sync_carried_pose(carrier)
 	_assert_true(baby.body_view.scale.x < 0.0, "Item 4: carried baby body_view must flip with carrier")
-	_assert_true(baby.held_view.scale.x < 0.0, "Item 4: carried baby held_view must flip with carrier")
+	_assert_true(baby.held_view.get_global_transform().x.x < 0.0, "Item 4: carried baby held_view must flip with carrier")
 	var shoe_view: LayeredObjectView = baby.clothing_views["s"]
-	_assert_true(shoe_view.visible and shoe_view.scale.x < 0.0, "Item 4: carried baby visible clothing_views must flip with carrier")
+	_assert_true(shoe_view.visible and shoe_view.get_global_transform().x.x < 0.0, "Item 4: carried baby visible clothing_views must flip with carrier")
 
 	carrier.update_from_delta({"entity_id": 1, "object_id": 100, "age": 25.0, "facing": 1}, loader)
 	baby.sync_carried_pose(carrier)
-	_assert_true(baby.held_view.scale.x > 0.0, "Item 4: carried baby held_view must unflip when carrier faces right")
-	_assert_true(shoe_view.scale.x > 0.0, "Item 4: carried baby clothing_views must unflip when carrier faces right")
+	_assert_true(baby.held_view.get_global_transform().x.x > 0.0, "Item 4: carried baby held_view must unflip when carrier faces right")
+	_assert_true(shoe_view.get_global_transform().x.x > 0.0, "Item 4: carried baby clothing_views must unflip when carrier faces right")
 	carrier.queue_free()
 	baby.queue_free()
 

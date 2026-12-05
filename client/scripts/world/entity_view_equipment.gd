@@ -2,7 +2,7 @@ class_name EntityViewEquipment
 extends RefCounted
 ## Body anchor scanning, clothing slots, held/mount offsets, and contained-item diff helpers for EntityView.
 
-const SLOT_DRAW_ORDER: Array[String] = ["s2", "p", "b", "t", "s", "h"]
+const SLOT_DRAW_ORDER: Array[String] = ["s", "s2", "b", "t", "p", "h"]
 const CLOTHING_SLOT_CODES: Array[String] = ["h", "t", "b", "s", "s2", "p"]
 const LAYER_SCALE: float = 48.0 / 128.0
 const DEFAULT_HELD_OFFSET: Vector2 = Vector2(10.0, -26.0)
@@ -38,21 +38,19 @@ static func sync_held_position(ev: EntityView, flipped: bool) -> void:
 	if ev.held_view == null:
 		return
 	var grip_lift: Vector2 = Vector2(0.0, HELD_IN_HAND_Y_LIFT) if ev._held_in_hand else Vector2.ZERO
+	ev.held_view.scale = Vector2.ONE
+	ev.held_view.set_facing_flipped(flipped)
 	var hand_key: String = "hand_front" if ev._anchor_indices.has("hand_front") else ("hand_back" if ev._anchor_indices.has("hand_back") else "")
 	if hand_key != "":
 		var h_idx: int = int(ev._anchor_indices[hand_key])
 		var pose: Dictionary = get_anchor_pose(ev.body_view, h_idx)
 		var anchor_pos: Vector2 = pose.get("position", Vector2.ZERO)
 		var anchor_rot: float = float(pose.get("rotation", 0.0))
-		var world_anchor: Vector2 = Vector2(-anchor_pos.x if flipped else anchor_pos.x, anchor_pos.y) * ev._age_scale
-		var rot_rad: float = -anchor_rot if flipped else anchor_rot
-		var off: Vector2 = Vector2(-ev._held_offset.x if flipped else ev._held_offset.x, ev._held_offset.y) * ev._age_scale
-		ev.held_view.position = ev.body_view.position + world_anchor + (off + grip_lift).rotated(rot_rad)
-		ev.held_view.rotation = rot_rad
+		ev.held_view.position = anchor_pos + (ev._held_offset + grip_lift).rotated(anchor_rot)
+		ev.held_view.rotation = anchor_rot
 	else:
-		var fallback_hand: Vector2 = Vector2(-DEFAULT_HELD_OFFSET.x if flipped else DEFAULT_HELD_OFFSET.x, DEFAULT_HELD_OFFSET.y) * ev._age_scale
-		var item_off: Vector2 = Vector2(-ev._held_offset.x if flipped else ev._held_offset.x, ev._held_offset.y) * ev._age_scale if ev._has_held_offset else Vector2.ZERO
-		ev.held_view.position = ev.body_view.position + fallback_hand + item_off + grip_lift
+		var item_off: Vector2 = ev._held_offset if ev._has_held_offset else Vector2.ZERO
+		ev.held_view.position = DEFAULT_HELD_OFFSET + item_off + grip_lift
 		ev.held_view.rotation = 0.0
 
 
@@ -205,6 +203,48 @@ static func rebuild_body_anchors(
 		_resolve_arm_hand_anchors(body_view, layers, asset_loader, anchor_indices)
 
 
+	# Detect OneLife front-arm start boundary (topBackArmIndex) and real hand layers across all 24 characters & ages.
+	var resolved_body: int = int(anchor_indices.get("t", -1))
+	var resolved_head: int = int(anchor_indices.get("h", -1))
+	var upper_bound: int = resolved_head if (resolved_head > resolved_body and resolved_head >= 0) else layer_count
+	if resolved_body >= 0:
+		for require_active_arm: bool in [true, false]:
+			if anchor_indices.has("front_arm_start"):
+				break
+			for raw_idx: int in range(resolved_body + 1, upper_bound):
+				if require_active_arm and body_view.get_layer_sprite_by_source_index(raw_idx) == null:
+					continue
+				var l_v: Variant = layers[raw_idx]
+				if not (l_v is Dictionary):
+					continue
+				var layer: Dictionary = l_v
+				var sid: int = int(layer.get("sprite_id", 0))
+				var tag: String = str(asset_loader.get_sprite_meta(sid).get("tag", "")).strip_edges().to_lower()
+				if sid in [65, 66, 67, 75, 76, 77, 78, 79] or tag in ["armfront", "childarm", "babyarm"] or tag.contains("armfront"):
+					anchor_indices["front_arm_start"] = raw_idx
+					break
+
+		# Real front/back hand detection (OneLife hand sprites have invis_holding=true and tags ArmFront/ArmBack/ChildArm/BabyArm)
+		for require_active_h: bool in [true, false]:
+			if anchor_indices.has("hand_front") and anchor_indices.has("hand_back"):
+				break
+			for raw_idx: int in range(layer_count):
+				if require_active_h and body_view.get_layer_sprite_by_source_index(raw_idx) == null:
+					continue
+				var l_v: Variant = layers[raw_idx]
+				if not (l_v is Dictionary):
+					continue
+				var layer: Dictionary = l_v
+				var sid: int = int(layer.get("sprite_id", 0))
+				var invis_hold: bool = bool(layer.get("invis_holding", false))
+				if raw_idx > resolved_body and raw_idx < upper_bound and not anchor_indices.has("hand_front"):
+					if sid in [67, 79, 76] or invis_hold:
+						anchor_indices["hand_front"] = raw_idx
+				elif raw_idx < resolved_body and not anchor_indices.has("hand_back"):
+					if sid == 70 or invis_hold:
+						anchor_indices["hand_back"] = raw_idx
+
+
 static func _resolve_arm_hand_anchors(
 	body_view: LayeredObjectView,
 	layers: Array,
@@ -271,6 +311,64 @@ static func _resolve_arm_hand_anchors(
 		if best_back >= 0 and not anchor_indices.has("hand_back"):
 			anchor_indices["hand_back"] = best_back
 
+static func sync_overlay_order(ev: EntityView) -> void:
+	if ev.body_view == null:
+		return
+	var rules: Array[Dictionary] = []
+	var has_arm_start: bool = ev._anchor_indices.has("front_arm_start")
+	var arm_start_idx: int = int(ev._anchor_indices.get("front_arm_start", -1))
+	var has_head: bool = ev._anchor_indices.has("h")
+	var head_idx: int = int(ev._anchor_indices.get("h", -1))
+	var has_body: bool = ev._anchor_indices.has("t")
+	var body_idx: int = int(ev._anchor_indices.get("t", -1))
+
+	# 1. Shoes directly after their respective foot layers
+	if ev.clothing_views.has("s"):
+		if ev._anchor_indices.has("s"):
+			rules.append({"node": ev.clothing_views["s"], "mode": "after", "raw_idx": int(ev._anchor_indices["s"])})
+		elif has_arm_start:
+			rules.append({"node": ev.clothing_views["s"], "mode": "before", "raw_idx": arm_start_idx})
+		else:
+			rules.append({"node": ev.clothing_views["s"], "mode": "end", "raw_idx": -1})
+	if ev.clothing_views.has("s2"):
+		if ev._anchor_indices.has("s2"):
+			rules.append({"node": ev.clothing_views["s2"], "mode": "after", "raw_idx": int(ev._anchor_indices["s2"])})
+		elif has_arm_start:
+			rules.append({"node": ev.clothing_views["s2"], "mode": "before", "raw_idx": arm_start_idx})
+		else:
+			rules.append({"node": ev.clothing_views["s2"], "mode": "end", "raw_idx": -1})
+
+	# 2. Bottom -> Tunic -> Backpack/Cloak strictly before front arm (and behind head)
+	var torso_mode: String = "end"
+	var torso_idx: int = -1
+	if has_arm_start:
+		torso_mode = "before"
+		torso_idx = arm_start_idx
+	elif has_head:
+		torso_mode = "before"
+		torso_idx = head_idx
+	elif has_body:
+		torso_mode = "after"
+		torso_idx = body_idx
+	for code: String in ["b", "t", "p"]:
+		if ev.clothing_views.has(code):
+			rules.append({"node": ev.clothing_views[code], "mode": torso_mode, "raw_idx": torso_idx})
+
+	# 3. Held item after front hand (above clothing & front arm, below head/hat)
+	if ev.held_view != null:
+		if ev._anchor_indices.has("hand_front"):
+			rules.append({"node": ev.held_view, "mode": "after", "raw_idx": int(ev._anchor_indices["hand_front"])})
+		elif has_head:
+			rules.append({"node": ev.held_view, "mode": "before", "raw_idx": head_idx})
+		else:
+			rules.append({"node": ev.held_view, "mode": "end", "raw_idx": -1})
+
+	# 4. Hat always on top of head & front hair
+	if ev.clothing_views.has("h"):
+		rules.append({"node": ev.clothing_views["h"], "mode": "end", "raw_idx": -1})
+
+	ev.body_view.set_interleaved_overlays(rules)
+
 
 static func apply_clothing(
 	ids: Array[int],
@@ -320,13 +418,11 @@ static func apply_clothing(
 
 
 static func sync_clothing_positions(ev: EntityView, flipped: bool) -> void:
-	var bm: Color = ev.body_view.modulate
 	for code: String in SLOT_DRAW_ORDER:
 		var view: LayeredObjectView = ev.clothing_views[code]
 		if not view.visible:
 			continue
 		var base_off: Vector2 = ev._slot_offsets.get(code, Vector2.ZERO)
-		var slot_off: Vector2 = Vector2(-base_off.x if flipped else base_off.x, base_off.y) * ev._age_scale
 		var anchor_pos: Vector2 = Vector2.ZERO
 		var anchor_rot: float = 0.0
 		var anchor_alpha: float = 1.0
@@ -336,13 +432,11 @@ static func sync_clothing_positions(ev: EntityView, flipped: bool) -> void:
 			anchor_pos = pose.get("position", Vector2.ZERO)
 			anchor_rot = float(pose.get("rotation", 0.0))
 			anchor_alpha = float(pose.get("fade", 1.0))
-		var world_anchor: Vector2 = Vector2(-anchor_pos.x if flipped else anchor_pos.x, anchor_pos.y) * ev._age_scale
-		var rot_rad: float = -anchor_rot if flipped else anchor_rot
-		view.scale = Vector2(ev._age_scale, ev._age_scale)
+		view.scale = Vector2.ONE
 		view.set_facing_flipped(flipped)
-		view.position = ev.body_view.position + world_anchor + slot_off.rotated(rot_rad)
-		view.rotation = rot_rad
-		view.modulate = Color(bm.r, bm.g, bm.b, bm.a * anchor_alpha)
+		view.position = anchor_pos + base_off.rotated(anchor_rot)
+		view.rotation = anchor_rot
+		view.modulate = Color(1.0, 1.0, 1.0, anchor_alpha)
 
 
 static func sync_clothing_contained(

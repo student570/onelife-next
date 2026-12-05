@@ -97,7 +97,11 @@ func _make_slot_view(node_name: String) -> LayeredObjectView:
 	var v: LayeredObjectView = LayeredObjectView.new()
 	v.name = node_name
 	v.visible = false
-	add_child(v)
+	v.set_inherit_parent_flip(true)
+	if body_view != null:
+		body_view.add_child(v)
+	else:
+		add_child(v)
 	return v
 
 
@@ -193,6 +197,7 @@ func _rebuild_body_anchors(oid: int, asset_loader: AssetBundleLoader) -> void:
 	_anchor_oid = oid
 	_anchor_gen = body_view.rebuild_generation
 	EntityViewEquipment.rebuild_body_anchors(body_view, oid, asset_loader, _anchor_indices)
+	EntityViewEquipment.sync_overlay_order(self)
 
 
 func _apply_clothing(ids: Array[int], asset_loader: AssetBundleLoader, flipped: bool) -> void:

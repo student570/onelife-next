@@ -8,17 +8,16 @@ static func setup_nodes(ev: EntityView) -> void:
 	ev.mount_view.name = "Mount"
 	ev.mount_view.visible = false
 	ev.add_child(ev.mount_view)
-	for code: String in ["s2", "p"]:
-		ev.clothing_views[code] = ev._make_slot_view("Cloth_" + code)
 	ev.body_view = LayeredObjectView.new()
 	ev.body_view.name = "Body"
 	ev.add_child(ev.body_view)
-	for code: String in ["b", "t", "s", "h"]:
+	for code: String in EntityViewEquipment.SLOT_DRAW_ORDER:
 		ev.clothing_views[code] = ev._make_slot_view("Cloth_" + code)
 	ev.held_view = LayeredObjectView.new()
 	ev.held_view.name = "Held"
+	ev.held_view.set_inherit_parent_flip(true)
 	ev.held_view.position = EntityView.DEFAULT_HELD_OFFSET
-	ev.add_child(ev.held_view)
+	ev.body_view.add_child(ev.held_view)
 
 	var world_font: Font = UiTheme.get_font()
 	ev._name_label = Label.new()

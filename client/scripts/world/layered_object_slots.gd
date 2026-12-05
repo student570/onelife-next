@@ -97,11 +97,44 @@ static func reorder_children_for_slots(
 	active_sprites: Array[Sprite2D],
 	active_behind_flags: Array[bool],
 	contact_shadow: Node2D = null,
+	source_sprites: Array[Sprite2D] = [],
+	overlay_rules: Array[Dictionary] = [],
 ) -> void:
 	var cursor: int = 0
 	if contact_shadow != null and is_instance_valid(contact_shadow) and contact_shadow.get_parent() == owner:
 		owner.move_child(contact_shadow, 0)
 		cursor = 1
+	if not overlay_rules.is_empty():
+		var cursor_ov: int = cursor
+		var src_count: int = source_sprites.size()
+		for raw_idx: int in range(src_count):
+			for rule: Dictionary in overlay_rules:
+				if str(rule.get("mode", "")) == "before" and int(rule.get("raw_idx", -1)) == raw_idx:
+					var ov_b: Node = rule.get("node", null)
+					if ov_b != null and is_instance_valid(ov_b) and ov_b.get_parent() == owner:
+						owner.move_child(ov_b, cursor_ov)
+						cursor_ov += 1
+			var sp_raw: Sprite2D = source_sprites[raw_idx]
+			if sp_raw != null and is_instance_valid(sp_raw) and sp_raw.get_parent() == owner:
+				owner.move_child(sp_raw, cursor_ov)
+				cursor_ov += 1
+			for rule_a: Dictionary in overlay_rules:
+				if str(rule_a.get("mode", "")) == "after" and int(rule_a.get("raw_idx", -1)) == raw_idx:
+					var ov_a: Node = rule_a.get("node", null)
+					if ov_a != null and is_instance_valid(ov_a) and ov_a.get_parent() == owner:
+						owner.move_child(ov_a, cursor_ov)
+						cursor_ov += 1
+		for rule_e: Dictionary in overlay_rules:
+			var mode_e: String = str(rule_e.get("mode", "end"))
+			var ridx_e: int = int(rule_e.get("raw_idx", -1))
+			if mode_e == "end" or ridx_e < 0 or ridx_e >= src_count:
+				var ov_e: Node = rule_e.get("node", null)
+				if ov_e != null and is_instance_valid(ov_e) and ov_e.get_parent() == owner:
+					owner.move_child(ov_e, cursor_ov)
+					cursor_ov += 1
+		if contained_root != null and is_instance_valid(contained_root) and contained_root.get_parent() == owner:
+			owner.move_child(contained_root, cursor_ov)
+		return
 	if contained_root == null or not is_instance_valid(contained_root):
 		return
 	if has_behind_slots:

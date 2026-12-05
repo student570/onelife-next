@@ -33,12 +33,14 @@ var _contained_root: Node2D = null
 var _slot_views: Array[Node2D] = []
 var _slot_rest_poses: Array[Dictionary] = []
 var _no_flip: bool = false
+var _inherit_parent_flip: bool = false
 var _facing_flipped: bool = false
 var _applied_effective_flip: bool = false
 var _facing_dirty: bool = true
 var facing_sync_count: int = 0
 var _contact_shadow: Node2D = null
 var _suppress_contact_shadow: bool = false
+var _overlay_rules: Array[Dictionary] = []
 
 
 static func _get_mul_material() -> CanvasItemMaterial:
@@ -228,9 +230,22 @@ func clear_contained_items(container_node_name: String = "Contained") -> void:
 		leftover.queue_free()
 
 
+func set_interleaved_overlays(rules: Array[Dictionary]) -> void:
+	_overlay_rules = rules
+	_reorder_children_for_slots()
+
+
+func set_inherit_parent_flip(enabled: bool) -> void:
+	if _inherit_parent_flip == enabled:
+		return
+	_inherit_parent_flip = enabled
+	_facing_dirty = true
+	set_facing_flipped(_facing_flipped)
+
+
 func _reorder_children_for_slots() -> void:
 	LayeredObjectSlots.reorder_children_for_slots(
-		self, _contained_root, has_behind_slots, _active_sprites, _active_behind_flags, _contact_shadow
+		self, _contained_root, has_behind_slots, _active_sprites, _active_behind_flags, _contact_shadow, _source_sprites, _overlay_rules
 	)
 
 
@@ -252,8 +267,9 @@ func get_slot_rest_pose(slot_index: int) -> Dictionary:
 
 func set_facing_flipped(flipped: bool) -> void:
 	var effective_flip: bool = flipped and not _no_flip
+	var want_neg_scale: bool = effective_flip and not _inherit_parent_flip
 	if not _facing_dirty and flipped == _facing_flipped and effective_flip == _applied_effective_flip:
-		if (effective_flip and scale.x < 0.0) or (not effective_flip and scale.x > 0.0):
+		if (want_neg_scale and scale.x < 0.0) or (not want_neg_scale and scale.x > 0.0):
 			return
 	_facing_flipped = flipped
 	_applied_effective_flip = effective_flip
@@ -262,7 +278,7 @@ func set_facing_flipped(flipped: bool) -> void:
 	var mag: float = absf(scale.x)
 	if mag <= 0.0001:
 		mag = 1.0
-	scale.x = -mag if effective_flip else mag
+	scale.x = -mag if want_neg_scale else mag
 	_sync_no_flip_layers(effective_flip)
 	LayeredObjectShadow.sync_facing_flip(_contact_shadow, effective_flip)
 
