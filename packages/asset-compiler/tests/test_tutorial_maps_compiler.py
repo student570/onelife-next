@@ -132,8 +132,15 @@ def test_server_world_bundle_tutorial_maps_roundtrip_and_legacy_compat(tmp_path:
 
 def test_real_onelife_data7_tutorial_maps() -> None:
     env_dir = os.environ.get("ONELIFE_DATA7_DIR")
-    data_dir = Path(env_dir) if env_dir else Path("/working_dir/c_f756e8c4251ec3e1/OneLifeData7")
-    assert data_dir.is_dir(), f"OneLifeData7 directory not found at {data_dir}"
+    repo_root = Path(__file__).resolve().parents[3]
+    candidates = [
+        Path(env_dir) if env_dir else None,
+        repo_root / "OneLifeData7",
+        repo_root.parent / "OneLifeData7",
+    ]
+    data_dir = next((p for p in candidates if p is not None and p.is_dir()), None)
+    if data_dir is None:
+        pytest.skip("OneLifeData7 directory not found; set ONELIFE_DATA7_DIR to run")
 
     maps = load_tutorial_maps(data_dir)
     assert "tutorial1" in maps
